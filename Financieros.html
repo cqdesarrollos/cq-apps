@@ -1905,6 +1905,7 @@ let state = { year:'2026', month:6, data:{}, obras:[], casas:{}, obraEstados:{},
 let tendenciaChartInstances = [];
 let cqTrendAllYears = false;
 let cqTrendSelectedYears = new Set();
+let cqExecSnapshotYear = null;
 let carteraOpen = {};
 let showArchivedObras = false;
 
@@ -1921,6 +1922,8 @@ const CQ_INDICATOR_CONFIG_DEFAULT={
   liquidez:{direction:'high',green:50000,yellow:0,pg:20,py:10,pr:0},
   riesgoOp:{direction:'low',green:4,yellow:6,pg:15,py:8,pr:0},
   obrasIniciadas:{direction:'high',green:2,yellow:1,pg:0,py:0,pr:0},
+  ejecucionActiva:{direction:'low',green:6,yellow:8,pg:0,py:0,pr:0},
+  ejecucionFinalizada:{direction:'low',green:6,yellow:8,pg:0,py:0,pr:0},
   indiceCQ:{direction:'high',green:80,yellow:60,pg:0,py:0,pr:0}
 };
 function cqCloneIndicatorConfig(v){return JSON.parse(JSON.stringify(v||{}))}
@@ -1929,6 +1932,15 @@ function cqEnsureIndicatorConfig(){
   const merged={};
   Object.keys(CQ_INDICATOR_CONFIG_DEFAULT).forEach(k=>{
     merged[k]=Object.assign({},CQ_INDICATOR_CONFIG_DEFAULT[k],incoming[k]||{});
+    if(cqIsExecutionIndicator(k)){
+      const c=merged[k],d=CQ_INDICATOR_CONFIG_DEFAULT[k];
+      if(c.green===null || c.yellow===null || c.green==='' || c.yellow==='' ||
+         !Number.isFinite(Number(c.green)) || !Number.isFinite(Number(c.yellow)) ||
+         Number(c.green)<0 || Number(c.yellow)<Number(c.green)){
+        c.green=d.green;c.yellow=d.yellow;
+      } else {c.green=Number(c.green);c.yellow=Number(c.yellow);}
+      c.direction='low';c.pg=c.py=c.pr=0;
+    }
   });
   state.indicatorConfig=merged;
   return merged;
@@ -1958,7 +1970,7 @@ function cqIndicatorPoints(key,value){
 }
 function cqIndicatorMaxPoints(){
   return Object.keys(CQ_INDICATOR_CONFIG_DEFAULT)
-    .filter(k=>k!=='indiceCQ')
+    .filter(k=>k!=='indiceCQ' && !cqIsExecutionIndicator(k))
     .reduce((a,k)=>a+Math.max(0,Number(cqCfg(k).pg)||0,Number(cqCfg(k).py)||0,Number(cqCfg(k).pr)||0),0);
 }
 function cqScoreBreakdown(c){
@@ -1974,6 +1986,7 @@ function cqScoreBreakdown(c){
 
 function cqRuleText(key){
   const c=cqCfg(key),g=Number(c.green),y=Number(c.yellow);
+  if(cqIsExecutionIndicator(key))return `🟢 ≤${g} m · 🟡 >${g} a ${y} m · 🔴 >${y} m`;
   if(c.direction==='high')return `🟢 ≥${cqRuleVal(key,g)} · 🟡 ${cqRuleVal(key,y)}–${cqRuleVal(key,g)} · 🔴 <${cqRuleVal(key,y)}`;
   return `🟢 ≤${cqRuleVal(key,g)} · 🟡 ${cqRuleVal(key,g)}–${cqRuleVal(key,y)} · 🔴 >${cqRuleVal(key,y)}`;
 }
@@ -3609,6 +3622,8 @@ const CQ_CONFIG_META={
   liquidez:{em:'💵',name:'Liquidez',cat:'LIQUIDEZ'},
   riesgoOp:{em:'⚠️',name:'Riesgo operativo',cat:'RIESGO'},
   obrasIniciadas:{em:'🚧',name:'Obras iniciadas',cat:'CRECIMIENTO'},
+  ejecucionActiva:{em:'⏱️',name:'Tiempo de ejecución · En construcción',cat:'OPERACIÓN · SOLO COLORES'},
+  ejecucionFinalizada:{em:'✅',name:'Tiempo de ejecución · Finalizadas',cat:'OPERACIÓN · SOLO COLORES'},
   indiceCQ:{em:'🧠',name:'Índice CQ',cat:'RESULTADO'}
 };
 function cqConfigInputVal(key,v){
@@ -3627,7 +3642,7 @@ function renderIndicatorConfig(){
   cqEnsureIndicatorConfig();
 
   const max=cqIndicatorMaxPoints();
-  const active=Object.keys(CQ_CONFIG_META).filter(k=>k!=='indiceCQ' && Math.max(Number(cqCfg(k).pg)||0,Number(cqCfg(k).py)||0,Number(cqCfg(k).pr)||0)>0).length;
+  const active=Object.keys(CQ_CONFIG_META).filter(k=>k!=='indiceCQ' && !cqIsExecutionIndicator(k) && Math.max(Number(cqCfg(k).pg)||0,Number(cqCfg(k).py)||0,Number(cqCfg(k).pr)||0)>0).length;
   sum.innerHTML=`<div class="cq-config-summary">
     <div class="cq-config-kpi"><small>Puntaje máximo configurado</small><b>${fmtNum(max)} pts</b></div>
     <div class="cq-config-kpi"><small>Indicadores con peso</small><b>${active}/12</b></div>
@@ -3635,8 +3650,8 @@ function renderIndicatorConfig(){
 
   const keys=Object.keys(CQ_CONFIG_META);
   list.innerHTML=keys.map(key=>{
-    const m=CQ_CONFIG_META[key],c=cqCfg(key),isIndex=key==='indiceCQ';
-    const dir=c.direction==='high'?'Más alto es mejor':'Más bajo es mejor';
+    const m=CQ_CONFIG_META[key],c=cqCfg(key),isIndex=key==='indiceCQ',isExecution=cqIsExecutionIndicator(key);
+    const dir=isExecution?'Meses · sin puntaje':(c.direction==='high'?'Más alto es mejor':'Más bajo es mejor');
     const t1=c.direction==='high'?'Verde desde':'Verde hasta';
     const t2=c.direction==='high'?'Amarillo desde':'Amarillo hasta';
     return `<div class="cq-config-card ${isIndex?'cq-config-index':''}" data-cfg-key="${key}">
@@ -3645,19 +3660,25 @@ function renderIndicatorConfig(){
         <span class="cq-config-dir">${dir}</span>
       </div>
       <div class="cq-config-thresholds">
-        <div class="cq-config-field green"><label>${t1}</label><input type="number" step="${key==='pctPozo'?'1':'any'}" data-f="green" value="${cqConfigInputVal(key,c.green)}"></div>
-        <div class="cq-config-field yellow"><label>${t2}</label><input type="number" step="${key==='pctPozo'?'1':'any'}" data-f="yellow" value="${cqConfigInputVal(key,c.yellow)}"></div>
+        <div class="cq-config-field green"><label>${isExecution?'En plazo hasta (m)':t1}</label><input type="number" ${isExecution?'min="0"':''} step="${key==='pctPozo'?'1':'any'}" data-f="green" value="${cqConfigInputVal(key,c.green)}"></div>
+        <div class="cq-config-field yellow"><label>${isExecution?'Atención hasta (m)':t2}</label><input type="number" ${isExecution?'min="0"':''} step="${key==='pctPozo'?'1':'any'}" data-f="yellow" value="${cqConfigInputVal(key,c.yellow)}"></div>
       </div>
-      ${isIndex?'':`<div class="cq-config-points">
+      ${isIndex||isExecution?'':`<div class="cq-config-points">
         <div class="cq-config-field green"><label>Puntos verde</label><input type="number" min="0" step="1" data-f="pg" value="${Number(c.pg)||0}"></div>
         <div class="cq-config-field yellow"><label>Puntos amarillo</label><input type="number" min="0" step="1" data-f="py" value="${Number(c.py)||0}"></div>
         <div class="cq-config-field red"><label>Puntos rojo</label><input type="number" min="0" step="1" data-f="pr" value="${Number(c.pr)||0}"></div>
       </div>`}
-      <div class="cq-config-rule-preview">Actual: ${cqRuleText(key)}${isIndex?'':' · Aporte: 🟢 '+(Number(c.pg)||0)+' · 🟡 '+(Number(c.py)||0)+' · 🔴 '+(Number(c.pr)||0)}</div>
+      <div class="cq-config-rule-preview">Actual: ${cqRuleText(key)}${isIndex||isExecution?'':' · Aporte: 🟢 '+(Number(c.pg)||0)+' · 🟡 '+(Number(c.py)||0)+' · 🔴 '+(Number(c.pr)||0)}</div>
     </div>`;
   }).join('');
 }
 function saveIndicatorConfigFromUI(){
+  for(const key of ['ejecucionActiva','ejecucionFinalizada']){
+    const card=document.querySelector('.cq-config-card[data-cfg-key="'+key+'"]');
+    if(card && Array.from(card.querySelectorAll('input[data-f]')).some(inp=>inp.value.trim()===''||!Number.isFinite(Number(inp.value)))){
+      alert('Completá los dos límites de '+CQ_CONFIG_META[key].name+'.');return;
+    }
+  }
   const next=cqCloneIndicatorConfig(cqEnsureIndicatorConfig());
   document.querySelectorAll('.cq-config-card[data-cfg-key]').forEach(card=>{
     const key=card.dataset.cfgKey,c=next[key]||{};
@@ -3668,6 +3689,15 @@ function saveIndicatorConfigFromUI(){
     });
     next[key]=c;
   });
+  // Los límites de ejecución son informativos, nunca cambian el Índice CQ.
+  for(const key of ['ejecucionActiva','ejecucionFinalizada']){
+    const c=next[key];
+    if(!Number.isFinite(c.green)||!Number.isFinite(c.yellow)||c.green<0||c.yellow<c.green){
+      alert('Revisá '+CQ_CONFIG_META[key].name+': los plazos deben ser no negativos y el límite de Atención debe ser mayor o igual al de En plazo.');
+      return;
+    }
+    c.pg=c.py=c.pr=0;
+  }
   // Validar orden de umbrales para evitar zonas imposibles.
   for(const key of Object.keys(next)){
     const c=next[key];
@@ -4225,6 +4255,132 @@ function cqTrendZoneAnnual(ind,v){
   if(v===null||v===undefined||!Number.isFinite(Number(v))) return 'n';
   return cqIsExecutionIndicator(ind.key)?'i':cqZone(ind.key,Number(v));
 }
+// Gráficos individuales de ejecución: no dependen de promedios mensuales.
+function cqExecEscape(v){
+  return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function cqExecLimits(key,obraId){
+  const ob=state.obras.find(x=>x.id===obraId),own=ob&&ob.executionTarget;
+  if(own && own.green!==null && own.yellow!==null && own.green!=='' && own.yellow!=='' &&
+      Number.isFinite(Number(own.green)) && Number.isFinite(Number(own.yellow)) && Number(own.green)>=0 && Number(own.yellow)>=Number(own.green)){
+    return {green:Number(own.green),yellow:Number(own.yellow),custom:true};
+  }
+  const c=cqCfg(key);
+  return {green:Number(c.green),yellow:Number(c.yellow),custom:false};
+}
+function cqExecZone(months,limits){
+  return months<=limits.green?'g':months<=limits.yellow?'y':'r';
+}
+function cqExecZoneLabel(z){return z==='g'?'En plazo':z==='y'?'Atención':'Demorada';}
+function cqExecCutoff(year,multi){
+  const now=new Date(),y=Number(year);
+  if(y>now.getFullYear())return 0;
+  if(multi)return y===now.getFullYear()?now.getMonth()+1:12;
+  return Math.max(1,Math.min(Number(state.month)||1,y===now.getFullYear()?now.getMonth()+1:12));
+}
+function cqExecFinishedRows(years,multi){
+  const rows=[];
+  const nowYear=new Date().getFullYear();
+  [...new Set(years.map(String))].sort().forEach(year=>{
+    const last=multi?cqExecCutoff(year,true):(Number(year)>nowYear?0:cqTrendMonthCountForYear(year));
+    for(let m=1;m<=last;m++)rows.push(...cqExecutionAgg(year,m).finished);
+  });
+  return rows.sort((a,b)=>a.fin.ord-b.fin.ord||String(a.code).localeCompare(String(b.code),'es',{numeric:true}));
+}
+function cqExecActiveRows(year,month){
+  if(!month)return [];
+  return cqExecutionAgg(year,month).active.sort((a,b)=>b.meses-a.meses||String(a.code).localeCompare(String(b.code),'es',{numeric:true}));
+}
+function cqExecScale(rows){
+  const max=Math.max(10,...rows.map(x=>x.meses));
+  const step=Math.max(2,Math.ceil(max/10)*2);
+  return {max:Math.ceil(max/step)*step,step};
+}
+function cqExecRenderCard(wrap,ind,years,multi){
+  const active=ind.key==='ejecucionActiva';
+  const valid=years.map(String).filter(y=>/^\d{4}$/.test(y)&&cqExecCutoff(y,true)>0).sort();
+  let snapshot=multi?(valid.includes(cqExecSnapshotYear)?cqExecSnapshotYear:valid[valid.length-1]):String(years[0]);
+  const card=document.createElement('div');
+  card.className='chartcard cq-trend-card cq-trend-execution cq-exec-card';
+  wrap.appendChild(card);
+  function render(openId){
+    const month=active&&snapshot?cqExecCutoff(snapshot,multi):0;
+    const rows=active?cqExecActiveRows(snapshot,month):cqExecFinishedRows(years,multi);
+    const avg=rows.length?rows.reduce((n,x)=>n+x.meses,0)/rows.length:null;
+    const maxTime=rows.length?Math.max(...rows.map(x=>x.meses)):null;
+    const general=cqExecLimits(ind.key,null);
+    const scale=cqExecScale(rows);
+    const avgPos=avg===null?0:avg/scale.max*100;
+    const counts={g:0,y:0,r:0};
+    rows.forEach(x=>counts[cqExecZone(x.meses,cqExecLimits(ind.key,x.id))]++);
+    const period=active?(month?MESES[month-1]+' '+snapshot:'Sin período disponible'):(multi?years.join(' · '):String(years[0])+' · Ene–'+(MESES_C[cqTrendMonthCountForYear(years[0])-1]||'Dic'));
+    const current=active?maxTime:avg;
+    card.innerHTML=`
+      <div class="cq-trend-head">
+        <div class="cq-trend-title"><span class="cq-trend-icon">${ind.em}</span>
+          <div><h2>${ind.name}</h2><small>${active?'Mayor a menor antigüedad':'Por fecha de finalización'} · ${cqExecEscape(period)}</small></div>
+        </div>
+        <div class="cq-trend-head-right"><div class="cq-trend-current ${current===null?'n':'i'}"><span>${active?'Máximo':'Promedio'}</span><b>${current===null?'—':fmtMeses(current)}</b></div></div>
+      </div>
+      ${active&&multi&&valid.length?'<div class="cq-exec-select"><label>Obras activas al cierre de <select aria-label="Año de corte">'+valid.map(y=>'<option value="'+y+'" '+(snapshot===y?'selected':'')+'>'+y+'</option>').join('')+'</select></label></div>':''}
+      <div class="cq-trend-stats"><div class="cq-trend-stat total"><span>${active?'Obras en construcción':'Obras finalizadas'}</span><b>${rows.length}</b></div>
+      ${active?'':'<div class="cq-trend-stat avg"><span>Promedio de ejecución</span><b>'+(avg===null?'—':fmtMeses(avg))+'</b></div>'}</div>
+      <div class="cq-exec-legend">
+        <span class="cq-exec-g"><i></i>En plazo <b>${counts.g}</b></span>
+        <span class="cq-exec-y"><i></i>Atención <b>${counts.y}</b></span>
+        <span class="cq-exec-r"><i></i>Demorada <b>${counts.r}</b></span>
+      </div>
+      <div class="cq-exec-hint">Límites generales: en plazo hasta ${fmtNum(general.green,1)} m · atención hasta ${fmtNum(general.yellow,1)} m. Tocá una obra para ver o ajustar su plazo.</div>
+      ${rows.length?'<div class="cq-exec-chart '+(active?'cq-exec-active':'cq-exec-finished')+'" style="--exec-avg:'+avgPos+'%;--exec-grid:'+scale.step/scale.max*100+'%"><div class="cq-exec-rows"></div><div class="cq-exec-axis"><span></span><div class="cq-exec-axis-ticks"></div><span></span></div><div class="cq-exec-axis-label">Meses de ejecución</div></div>':'<div class="cq-exec-empty">'+(active?'No hay obras en construcción con inicio registrado en este período.':'No hay obras finalizadas con inicio y fin registrados en este período.')+'</div>'}
+      ${!active&&rows.length?'<div class="cq-exec-avg-key"><i></i> Promedio de ejecución: '+fmtMeses(avg)+'</div>':''}
+    `;
+    const sel=card.querySelector('select');
+    if(sel)sel.onchange=()=>{snapshot=sel.value;cqExecSnapshotYear=snapshot;render();};
+    if(!rows.length)return;
+    const axis=card.querySelector('.cq-exec-axis-ticks');
+    for(let t=0;t<=scale.max;t+=scale.step){
+      const tick=document.createElement('span');tick.style.left=t/scale.max*100+'%';tick.textContent=String(t);axis.appendChild(tick);
+    }
+    const list=card.querySelector('.cq-exec-rows');
+    let selected=null;
+    rows.forEach((ob,i)=>{
+      const limits=cqExecLimits(ind.key,ob.id),zone=cqExecZone(ob.meses,limits);
+      const row=document.createElement('div');row.className='cq-exec-row-wrap';
+      const btn=document.createElement('button');btn.type='button';btn.className='cq-exec-row';btn.setAttribute('aria-expanded','false');
+      const caption=active?'':MESES_C[ob.fin.month-1]+(multi?' '+ob.fin.year:'');
+      btn.innerHTML=`<span class="cq-exec-label">${caption?'<small>'+caption+'</small>':''}<b>${cqExecEscape(ob.code)}</b>${limits.custom?'<small class="cq-exec-custom">Personalizado</small>':''}</span>
+        <span class="cq-exec-track"><span class="cq-exec-bar cq-exec-${zone}" style="width:${ob.meses/scale.max*100}%"></span>${ob.meses===0?'<span class="cq-exec-zero cq-exec-'+zone+'"></span>':''}</span>
+        <span class="cq-exec-value cq-exec-${zone}">${fmtMeses(ob.meses)}</span>`;
+      btn.title=ob.code+' · '+fmtMeses(ob.meses)+' · '+cqExecZoneLabel(zone);
+      row.appendChild(btn);list.appendChild(row);
+      btn.onclick=()=>{
+        if(selected){selected.detail.remove();selected.btn.setAttribute('aria-expanded','false');if(selected.btn===btn){selected=null;return;}}
+        const detail=document.createElement('div');detail.className='cq-exec-detail';
+        detail.innerHTML=`<div class="cq-exec-detail-top"><strong>Obra ${cqExecEscape(ob.code)}</strong><span class="cq-exec-status cq-exec-${zone}">${cqExecZoneLabel(zone)}</span></div>
+          <div class="cq-exec-detail-dates">Inicio: ${mesOrigenTxt(ob.inicio)} · ${active?'Corte: '+MESES_C[month-1]+' '+snapshot:'Finalización: '+mesOrigenTxt(ob.fin)} · ${fmtMeses(ob.meses)}</div>
+          <div class="cq-exec-detail-note">${limits.custom?'Plazo propio de esta obra.':'Usa los límites generales.'} Si guardás un plazo propio se aplica a esta obra tanto en construcción como finalizada.</div>
+          <div class="cq-exec-inputs"><label>En plazo hasta (meses)<input type="number" min="0" step="0.1" class="cq-exec-green" value="${limits.green}"></label><label>Atención hasta (meses)<input type="number" min="0" step="0.1" class="cq-exec-yellow" value="${limits.yellow}"></label></div>
+          <div class="cq-exec-actions"><button type="button" class="cq-exec-save">Guardar para esta obra</button><button type="button" class="cq-exec-reset" ${limits.custom?'':'disabled'}>Usar límites generales</button></div><div class="cq-exec-error" role="alert"></div>`;
+        row.appendChild(detail);btn.setAttribute('aria-expanded','true');selected={btn,detail};
+        detail.querySelector('.cq-exec-save').onclick=()=>{
+          const g=detail.querySelector('.cq-exec-green'),y=detail.querySelector('.cq-exec-yellow');
+          const green=Number(g.value),yellow=Number(y.value);
+          if(g.value.trim()===''||y.value.trim()===''||!Number.isFinite(green)||!Number.isFinite(yellow)||green<0||yellow<green){
+            detail.querySelector('.cq-exec-error').textContent='Ingresá plazos válidos: Atención debe ser igual o mayor a En plazo.';return;
+          }
+          const target=state.obras.find(x=>x.id===ob.id);if(!target)return;
+          target.executionTarget={green,yellow};saveState();renderTendenciaCharts();toast('Plazo de obra guardado');
+        };
+        detail.querySelector('.cq-exec-reset').onclick=()=>{
+          const target=state.obras.find(x=>x.id===ob.id);if(!target)return;
+          delete target.executionTarget;saveState();renderTendenciaCharts();toast('Límites generales restaurados');
+        };
+      };
+      if(openId===ob.id)btn.click();
+    });
+  }
+  render();
+}
 function renderTendenciaYearSelection(years, aggregateLabel, isAll){
   const wrap=document.getElementById('tendenciaCharts');
   const hint=document.querySelector('#tab-tendencia>.hint');
@@ -4247,6 +4403,7 @@ function renderTendenciaYearSelection(years, aggregateLabel, isAll){
     : years.join(' · ');
 
   all.forEach(ind=>{
+    if(cqIsExecutionIndicator(ind.key)){cqExecRenderCard(wrap,ind,years,true);return;}
     const yearData=years.map(y=>cqTrendYearValue(ind,y));
     const aggregate=cqTrendHistoricalValue(ind,years);
     const graphLabels=years.concat([aggregateLabel]);
@@ -4390,6 +4547,7 @@ function renderTendenciaCharts(){
   const hasDatalabels = typeof ChartDataLabels !== 'undefined';
 
   all.forEach(ind=>{
+    if(cqIsExecutionIndicator(ind.key)){cqExecRenderCard(wrap,ind,[String(state.year)],false);return;}
     const {values,colors,labels,noSales,calcs,details} = buildIndicatorSeries(ind);
     const currentLabel = labels[curIdx] || 'Sin dato';
     const currentValue = values[curIdx];
@@ -6330,5 +6488,72 @@ setTimeout(startAuto,700);
 }
 </style>
 
+<style id="cq-execution-individual-bars">
+#tendenciaCharts .chartcard.cq-trend-card.cq-exec-card{height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important}
+.cq-exec-card .cq-trend-title{flex:1;min-width:0}
+.cq-exec-card .cq-trend-title h2{line-height:1.2!important;display:block!important;white-space:normal!important}
+.cq-exec-card .cq-trend-title small{white-space:normal;line-height:1.25}
+.cq-exec-card .cq-trend-stats{margin-top:7px!important}
+.cq-exec-card .cq-trend-stat span{white-space:normal!important}
+.cq-exec-legend{display:flex;justify-content:center;flex-wrap:wrap;gap:6px;padding:3px 9px 5px}
+.cq-exec-legend span{display:inline-flex;align-items:center;gap:4px;padding:4px 7px;border-radius:8px;background:#f1f6f3;font-size:9px;font-weight:700}
+.cq-exec-legend i{width:8px;height:8px;border-radius:3px;background:currentColor}
+.cq-exec-g{color:#397a56}.cq-exec-y{color:#a96c19}.cq-exec-r{color:#b44a3d}
+.cq-exec-hint{padding:3px 12px 7px;color:#7b8b82;font-size:9px;line-height:1.4}
+.cq-exec-select{padding:6px 12px;color:#5e7468;font-size:11px;font-weight:700}
+.cq-exec-select select{width:auto;min-width:90px;margin-left:4px;border:1px solid #d0dfd6;border-radius:7px;padding:5px;background:#fff;color:#1c3d35;font-size:11px}
+.cq-exec-chart{--exec-label:90px;--exec-value:44px;padding:6px 12px 3px;border-top:1px solid rgba(28,61,53,.075)}
+.cq-exec-active{--exec-label:73px}
+.cq-exec-row-wrap{min-width:0}
+.cq-exec-row,.cq-exec-axis{display:grid;grid-template-columns:var(--exec-label) minmax(0,1fr) var(--exec-value);gap:7px;align-items:center;width:100%;box-sizing:border-box}
+.cq-exec-row{min-height:35px;padding:0;border:0;background:transparent;text-align:left;cursor:pointer;color:#29483e;font-family:inherit;box-shadow:none;outline-offset:0}
+.cq-exec-row:hover,.cq-exec-row[aria-expanded="true"]{background:#eef4ef;border-radius:7px}
+.cq-exec-label{display:flex;flex-direction:column;align-items:flex-start;min-width:0;padding:3px 0;gap:1px}
+.cq-exec-label b{font-size:12px;overflow-wrap:anywhere;line-height:1.2}
+.cq-exec-label small{font-size:8.5px;color:#89978d;font-weight:700;text-transform:uppercase;line-height:1.1}
+.cq-exec-label small.cq-exec-custom{font-size:7px;color:#3575a0;text-transform:none}
+.cq-exec-track{display:flex;align-items:center;position:relative;height:35px;background:repeating-linear-gradient(to right,rgba(28,61,53,.12) 0px,rgba(28,61,53,.12) 1px,transparent 1px,transparent var(--exec-grid));border-right:1px solid rgba(28,61,53,.12)}
+.cq-exec-bar{display:block;height:23px;border-radius:5px;box-shadow:inset 0 1px 0 rgba(255,255,255,.23);max-width:100%}
+.cq-exec-bar.cq-exec-g,.cq-exec-zero.cq-exec-g{background:#4b9470}
+.cq-exec-bar.cq-exec-y,.cq-exec-zero.cq-exec-y{background:#d49a3e}
+.cq-exec-bar.cq-exec-r,.cq-exec-zero.cq-exec-r{background:#c65a4d}
+.cq-exec-zero{width:4px;height:23px;border-radius:3px}
+.cq-exec-finished .cq-exec-track::after{content:"";position:absolute;top:0;bottom:0;left:var(--exec-avg);border-left:2px dashed #b78b34;pointer-events:none}
+.cq-exec-value{text-align:right;font:800 11px/1.1 'JetBrains Mono',monospace;white-space:nowrap}
+.cq-exec-axis{height:21px;border-top:1px solid rgba(28,61,53,.08)}
+.cq-exec-axis-ticks{height:19px;position:relative}
+.cq-exec-axis-ticks span{position:absolute;top:5px;transform:translateX(-50%);font-size:9px;color:#74877d;font-weight:650}
+.cq-exec-axis-label,.cq-exec-avg-key{font-size:9px;font-weight:700;color:#71847a;text-align:center;padding:3px 10px 8px}
+.cq-exec-avg-key{display:flex;justify-content:center;align-items:center;gap:6px;padding-bottom:10px}
+.cq-exec-avg-key i{width:18px;border-top:2px dashed #b78b34}
+.cq-exec-empty{padding:20px 12px;text-align:center;color:#778980;font-size:11px}
+.cq-exec-detail{margin:3px 0 7px;padding:11px;border-radius:10px;border:1px solid #d5e3d9;background:#f3f8f4;color:#34564a;box-sizing:border-box}
+.cq-exec-detail-top{display:flex;justify-content:space-between;gap:6px;align-items:center;font-size:12px}
+.cq-exec-status{font-size:10px;font-weight:800}
+.cq-exec-detail-dates,.cq-exec-detail-note{font-size:10px;line-height:1.4;margin-top:5px}
+.cq-exec-detail-note{color:#708479}
+.cq-exec-inputs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:9px}
+.cq-exec-inputs label{font-size:10px;font-weight:700;min-width:0}
+.cq-exec-inputs input{width:100%;box-sizing:border-box;min-width:0;border:1px solid #cbdad1;border-radius:7px;padding:7px;margin-top:4px;background:#fff;color:#1c3d35;font-size:13px}
+.cq-exec-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+.cq-exec-actions button{border:1px solid #cbdad1;border-radius:7px;padding:7px 10px;font-size:10px;font-weight:800;cursor:pointer;color:#285343;background:#fff}
+.cq-exec-actions .cq-exec-save{background:#2f6c58;color:white;border-color:#2f6c58}
+.cq-exec-actions button:disabled{opacity:.45;cursor:default}
+.cq-exec-error{color:#b44a3d;font-size:10px;margin-top:4px}
+@media(max-width:420px){
+  .cq-exec-chart{--exec-label:70px;--exec-value:36px;padding-left:9px;padding-right:9px}
+  .cq-exec-active{--exec-label:60px}
+  .cq-exec-row,.cq-exec-axis{gap:5px}
+  .cq-exec-value{font-size:10px}
+  .cq-exec-label b{font-size:11px}
+}
+@media(min-width:700px){
+  .cq-exec-chart{--exec-label:112px;--exec-value:60px;padding:8px 18px 6px}
+  .cq-exec-active{--exec-label:88px}
+  .cq-exec-row{min-height:38px}
+  .cq-exec-track{height:38px}
+  .cq-exec-legend span,.cq-exec-hint{font-size:11px}
+}
+</style>
 </body>
 </html>
