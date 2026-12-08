@@ -158,6 +158,11 @@ body.cq-fin-cargando #cq-gerencia-only{visibility:visible!important;opacity:1!im
   .ind.y{background:var(--y-bg);border-color:var(--y-bd);}
   .ind.r{background:var(--r-bg);border-color:var(--r-bd);}
   .ind .rule{font-size:10px;color:var(--muted);margin-top:1px;}
+  .ind.i{background:#EEF5FA;border-color:#D0E1EE;}
+  .badge.i{background:#3575A0;}
+  table.annual td.cell.i{background:#EEF5FA;color:#285E82;}
+  .cq-trend-current.i{background:#EEF5FA!important;border-color:#D0E1EE!important;color:#285E82!important;}
+  .cq-trend-execution .cq-trend-title h2{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;}
 
   .tablewrap{overflow-x:auto;border-radius:12px;border:1px solid var(--border);}
   table.annual{border-collapse:collapse;font-family:'JetBrains Mono',monospace;font-size:11px;min-width:760px;}
@@ -1825,6 +1830,7 @@ nav.tabs button[data-tab="presentacion"]::before{content:"🎬"!important}
         <span><i style="background:var(--y);"></i>Atención</span>
         <span><i style="background:var(--r);"></i>Riesgo</span>
         <span><i style="background:var(--n);"></i>Sin datos</span>
+        <span><i style="background:#3575A0;"></i>Informativo</span>
       </div>
       <div class="tablewrap">
         <table class="annual" id="annualTable"></table>
@@ -2542,6 +2548,37 @@ function cqOperationalIsActive(ob,year,month){
   const e=getObraEffectiveStatus(ob.id,year,month);
   return !!(e && e.status==='construccion');
 }
+// Tiempo de ejecución: una observación por obra (no por unidad A/B).
+// La historia constructiva tiene precisión mensual; no se inventan días ni inicios.
+function cqExecutionAgg(year,month){
+  const active=[], finished=[];
+  if(!isFutureMonth(year,month)){
+    const target=ordOf(year,month);
+    state.obras.forEach(ob=>{
+      const entries=getObraEntriesUntil(ob.id,target);
+      const last=entries[entries.length-1];
+      if(!last)return;
+      if(last.status==='construccion'){
+        active.push({id:ob.id,code:ob.code,meses:target-last.ord,inicio:last});
+      }else if(last.status==='terminada' && last.ord===target){
+        // El cambio a Finalizada se cuenta una sola vez, en su mes real.
+        const start=entries[entries.length-2];
+        if(start && start.status==='construccion'){
+          finished.push({id:ob.id,code:ob.code,meses:last.ord-start.ord,inicio:start,fin:last});
+        }
+      }
+    });
+  }
+  const avg=items=>items.length?items.reduce((sum,x)=>sum+x.meses,0)/items.length:null;
+  return {active,finished,activeAvg:avg(active),finishedAvg:avg(finished)};
+}
+function cqIsExecutionIndicator(key){
+  return key==='ejecucionActiva'||key==='ejecucionFinalizada';
+}
+function cqExecutionDetail(ind,execution){
+  const rows=ind.key==='ejecucionActiva'?execution.active:execution.finished;
+  return rows.map(x=>String(x.code||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))+' · '+fmtMeses(x.meses)+' · '+mesOrigenTxt(x.inicio)+(x.fin?' → '+mesOrigenTxt(x.fin):' → mes consultado'));
+}
 function countObrasEnConstruccion(year,month){
   let count=0;
   state.obras.forEach(ob=>{
@@ -2688,7 +2725,7 @@ function computeCasasAgg(year,month){
     diasPozoMeses: avg(vpList),
     vt: vtCount,
     vp: vpCount,
-    stockDetail, vtDetail, vpDetail
+    stockDetail, vtDetail, vpDetail, execution:cqExecutionAgg(year,month)
   };
 }
 
@@ -2779,8 +2816,11 @@ function calc(inp, agg){
   const scoreMax=cqIndicatorMaxPoints();
   const indiceCQ=scoreMax>0?Math.max(0,Math.min(100,Math.round((scoreRaw/scoreMax)*100))):0;
 
+  const execution=agg.execution||cqExecutionAgg(agg.year||state.year,agg.month||state.month);
   return {vp,vt,ventas,stock,stockViejo,stockProm,obrasActivas,obrasIniciadas,cajaDisponible,cajaNecesidad,
-    diasTerminada,diasPozo,stockVentas,pctPozo,riesgoOp,liquidez,indiceCQ};
+    diasTerminada,diasPozo,stockVentas,pctPozo,riesgoOp,liquidez,indiceCQ,
+    ejecucionActiva:execution.activeAvg,ejecucionFinalizada:execution.finishedAvg,
+    ejecucionActivaCount:execution.active.length,ejecucionFinalizadaCount:execution.finished.length};
 }
 
 function zVentas(v){ return cqZone('ventas',v); }
@@ -2817,6 +2857,8 @@ const INDICATORS = [
   {key:'liquidez', em:'💵', name:'Liquidez', cat:'LIQUIDEZ', get:c=>c.liquidez, z:c=>zLiquidez(c.liquidez), fmt:c=>fmtUSD(c.liquidez), rule:'🟢 >50k · 🟡 0–50k · 🔴 <0'},
   {key:'riesgoOp', em:'⚠️', name:'Riesgo operativo', cat:'RIESGO', get:c=>c.riesgoOp, z:c=>zRiesgoOp(c.riesgoOp), fmt:c=>fmtRiesgo(c.riesgoOp), rule:'🟢 ≤4 · 🟡 5–6 · 🔴 ≥7'},
   {key:'obrasIniciadas', em:'🏗️', name:'Obras iniciadas', cat:'CRECIMIENTO', get:c=>c.obrasIniciadas, z:c=>zObrasIniciadas(c.obrasIniciadas), fmt:c=>fmtNum(c.obrasIniciadas), rule:'🟢 ≥2 · 🟡 =1 · 🔴 =0'},
+  {key:'ejecucionActiva', em:'⏱️', name:'Tiempo de ejecución · En construcción', cat:'OPERACIÓN', get:c=>c.ejecucionActiva, z:c=>c.ejecucionActiva===null?'n':'i', fmt:c=>fmtMeses(c.ejecucionActiva), info:c=>'Promedio transcurrido · '+c.ejecucionActivaCount+' obra(s) · auto'},
+  {key:'ejecucionFinalizada', em:'✅', name:'Tiempo de ejecución · Finalizadas', cat:'OPERACIÓN', get:c=>c.ejecucionFinalizada, z:c=>c.ejecucionFinalizada===null?'n':'i', fmt:c=>fmtMeses(c.ejecucionFinalizada), info:c=>'Promedio de las finalizadas del mes · '+c.ejecucionFinalizadaCount+' obra(s) · auto'},
 ];
 
 const AUTO_FIELDS = [
@@ -3322,16 +3364,17 @@ function simplePDFBlob(lines){
 
   text('Indicadores del mes',42,y,14,true,28,61,53); y-=20;
   const inds = lines.indicadores||[];
+  const rowStep=inds.length>12?30:34;
   inds.forEach(ind=>{
     if(y<60)return;
-    const col = ind.z==='g'?[47,143,91]:(ind.z==='y'?[200,134,43]:(ind.z==='r'?[193,71,58]:[138,143,135]));
+    const col = ind.z==='i'?[53,117,160]:(ind.z==='g'?[47,143,91]:(ind.z==='y'?[200,134,43]:(ind.z==='r'?[193,71,58]:[138,143,135])));
     rect(42,y-8,511,28,255,255,255);
     strokeRect(42,y-8,511,28,228,224,214);
     rect(42,y-8,6,28,col[0],col[1],col[2]);
     text(ind.name,58,y+7,10,true,30,38,32);
     text(ind.cat,58,y-3,7,false,115,128,122);
     text(ind.value,505,y+3,11,true,col[0],col[1],col[2]);
-    y-=34;
+    y-=rowStep;
   });
 
   text('Generado desde Indice CQ',230,24,8,false,138,143,135);
@@ -3691,7 +3734,7 @@ function renderPanel(){
         <span class="em">${ind.em}</span>
         <div>
           <div class="name">${ind.name}</div>
-          <div class="cat">${ind.cat} · <span class="rule">${cqRuleText(ind.key)}</span></div>
+          <div class="cat">${ind.cat} · <span class="rule">${ind.info?ind.info(c):cqRuleText(ind.key)}</span></div>
         </div>
       </div>
       <div class="right">
@@ -3729,7 +3772,7 @@ function renderAnnualTable(){
 }
 
 // ---------- tendencia: todos los indicadores ----------
-function zColor(zz){ return zz==='g'?'#2F8F5B':(zz==='y'?'#C8862B':(zz==='r'?'#C1473A':'#B8C1BC')); }
+function zColor(zz){ return zz==='i'?'#3575A0':zz==='g'?'#2F8F5B':(zz==='y'?'#C8862B':(zz==='r'?'#C1473A':'#B8C1BC')); }
 function cqTrendNoSalesMode(ind,c,raw){
   if(ind.key==='stockVentas') return raw===999 || raw===null || raw===undefined;
   if(ind.key==='riesgoOp') return raw===999 || Number(c.ventas||0)===0;
@@ -3785,6 +3828,10 @@ function cqTrendDetailFor(ind,agg,year,month,isCurrent){
 
   const inp=(state.data[year] && state.data[year][month]) || DEFAULT_INPUT();
   const c=calc(inp,agg);
+
+  if(cqIsExecutionIndicator(ind.key)){
+    return cqExecutionDetail(ind,agg.execution||cqExecutionAgg(year,month));
+  }
 
   if(ind.key==='ventas'){
     return cqTrendWrapTokens(
@@ -3913,15 +3960,22 @@ function cqTrendFmtStat(ind,v){
   if(v===null||v===undefined||!Number.isFinite(Number(v))) return '—';
   if(ind.key==='pctPozo') return Math.round(Number(v)*100)+'%';
   if(ind.key==='liquidez') return fmtUSD(v);
-  if(['stockViejo','stockProm','diasTerminada','diasPozo'].includes(ind.key)) return fmtNum(v,1)+' m';
+  if(cqIsExecutionIndicator(ind.key)||['stockViejo','stockProm','diasTerminada','diasPozo'].includes(ind.key)) return fmtNum(v,1)+' m';
   if(ind.key==='stockVentas') return fmtNum(v,2)+'x';
   if(ind.key==='riesgoOp') return fmtNum(v,2);
   return fmtNum(v,1);
 }
-function cqTrendStats(ind,values){
+function cqTrendStats(ind,values,calcs){
   const avg=cqTrendAverage(values), total=cqTrendTotal(values);
   const months=cqTrendMonthCountForYear(state.year);
   const avgPeriodo=(total===null?null:total/months);
+  if(ind.key==='ejecucionActiva') return [{cls:'avg',label:'Promedio mensual',value:cqTrendFmtStat(ind,avg)}];
+  if(ind.key==='ejecucionFinalizada'){
+    const count=calcs.reduce((n,c)=>n+c.ejecucionFinalizadaCount,0);
+    const sum=calcs.reduce((n,c)=>n+(c.ejecucionFinalizada||0)*c.ejecucionFinalizadaCount,0);
+    return [{cls:'avg',label:'Promedio de obras finalizadas',value:cqTrendFmtStat(ind,count?sum/count:null)},
+      {cls:'total',label:'Obras con registro',value:fmtNum(count,0)}];
+  }
   if(ind.key==='indiceCQ') return [{cls:'avg',label:'Promedio anual',value:fmtNum(avg,1)}];
   if(ind.key==='ventas') return [
     {cls:'total',label:'Ventas año',value:fmtNum(total,0)},
@@ -3957,7 +4011,7 @@ function cqTrendShowPointPopup(card,ind,monthLabel,valueLabel,detail){
     <div class="cq-trend-popup-divider"></div>
     <div class="cq-trend-popup-detail">${lines.filter(Boolean).flatMap(x=>{
       const s=String(x);
-      if(['pctPozo','stockVentas','riesgoOp','indiceCQ'].includes(ind.key)) return [s];
+      if(cqIsExecutionIndicator(ind.key)||['pctPozo','stockVentas','riesgoOp','indiceCQ'].includes(ind.key)) return [s];
       return s.split(' · ').filter(Boolean);
     }).map((x,i)=>`<div class="cq-trend-popup-line cq-trend-popup-color-${i%8}">${x}</div>`).join('')}</div>
   `;
@@ -3972,6 +4026,7 @@ function cqTrendYears(){
   return Array.from(ys).filter(y=>/^\d{4}$/.test(String(y))).sort();
 }
 function cqTrendYearAggregationMode(ind){
+  if(ind.key==='ejecucionFinalizada') return 'avgCompleted';
   if(ind.key==='ventas' || ind.key==='obrasIniciadas') return 'sum';
   if(ind.key==='pctPozo') return 'ratio';
   return 'avg';
@@ -4005,6 +4060,9 @@ function cqTrendUniqueLines(lines){
 }
 function cqTrendDetailFromRows(ind,rows){
   const period=r=>MESES_C[r.m-1]+' '+r.year;
+  if(cqIsExecutionIndicator(ind.key)){
+    return rows.flatMap(r=>cqExecutionDetail(ind,r.agg.execution).map(line=>period(r)+' · '+line));
+  }
   const unit=x=>cqTrendUnitToken(x&&x.code,x&&x.letra);
   const lines=[];
 
@@ -4117,6 +4175,10 @@ function cqTrendAggregateRows(ind,rows){
       .filter(v=>v!==null&&v!==undefined&&Number.isFinite(Number(v))&&Number(v)!==999)
       .map(Number);
     value=nums.length?nums.reduce((a,b)=>a+b,0):null;
+  }else if(mode==='avgCompleted'){
+    // Ponderar por obras, no por promedios mensuales: cada finalización pesa igual.
+    const items=rows.flatMap(r=>r.agg.execution.finished);
+    value=items.length?items.reduce((sum,x)=>sum+x.meses,0)/items.length:null;
   }else if(mode==='ratio'){
     const ventas=rows.reduce((a,r)=>a+Number(r.c.ventas||0),0);
     const vp=rows.reduce((a,r)=>a+Number(r.c.vp||0),0);
@@ -4153,7 +4215,7 @@ function cqTrendFormatYearValue(ind,v){
   if(v===null||v===undefined||!Number.isFinite(Number(v))) return '—';
   if(ind.key==='pctPozo') return Math.round(Number(v)*100)+'%';
   if(ind.key==='liquidez') return fmtUSD(v);
-  if(['stockViejo','stockProm','diasTerminada','diasPozo'].includes(ind.key)) return fmtNum(v,1)+' m';
+  if(cqIsExecutionIndicator(ind.key)||['stockViejo','stockProm','diasTerminada','diasPozo'].includes(ind.key)) return fmtNum(v,1)+' m';
   if(ind.key==='stockVentas') return fmtNum(v,2)+'x';
   if(ind.key==='riesgoOp') return fmtNum(v,2);
   if(ind.key==='ventas'||ind.key==='obrasIniciadas') return fmtNum(v,0);
@@ -4161,7 +4223,7 @@ function cqTrendFormatYearValue(ind,v){
 }
 function cqTrendZoneAnnual(ind,v){
   if(v===null||v===undefined||!Number.isFinite(Number(v))) return 'n';
-  return cqZone(ind.key,Number(v));
+  return cqIsExecutionIndicator(ind.key)?'i':cqZone(ind.key,Number(v));
 }
 function renderTendenciaYearSelection(years, aggregateLabel, isAll){
   const wrap=document.getElementById('tendenciaCharts');
@@ -4202,7 +4264,7 @@ function renderTendenciaYearSelection(years, aggregateLabel, isAll){
     const modeLabel=(mode==='sum'?'Suma ':(mode==='ratio'?'% ':'Promedio '))+(isAll?'histórico':'selección');
 
     const card=document.createElement('div');
-    card.className='chartcard cq-trend-card';
+    card.className='chartcard cq-trend-card'+(cqIsExecutionIndicator(ind.key)?' cq-trend-execution':'');
     card.innerHTML=`
       <div class="cq-trend-head">
         <div class="cq-trend-title">
@@ -4254,7 +4316,7 @@ function renderTendenciaYearSelection(years, aggregateLabel, isAll){
       type:'line',
       data:{labels:graphLabels,datasets:[{
         data:values,borderColor:'#2F6C58',backgroundColor:areaGradient,fill:true,tension:.34,
-        cubicInterpolationMode:'monotone',spanGaps:true,borderWidth:2.35,
+        cubicInterpolationMode:'monotone',spanGaps:!cqIsExecutionIndicator(ind.key),borderWidth:2.35,
         pointBackgroundColor:colors,pointBorderColor,pointBorderWidth,pointRadius,pointHoverRadius:pointRadius,pointHitRadius:10
       }]},
       plugins:[currentBand],
@@ -4333,10 +4395,10 @@ function renderTendenciaCharts(){
     const currentValue = values[curIdx];
     const currentCalc = calcs[curIdx] || calc(DEFAULT_INPUT(),computeCasasAgg(state.year,Math.min(lastMonth,Number(state.month)||1)));
     const currentZone = noSales[curIdx] ? 'n' : (currentValue===null ? 'n' : ind.z(currentCalc));
-    const stats=cqTrendStats(ind,values);
+    const stats=cqTrendStats(ind,values,calcs);
 
     const card = document.createElement('div');
-    card.className='chartcard cq-trend-card';
+    card.className='chartcard cq-trend-card'+(cqIsExecutionIndicator(ind.key)?' cq-trend-execution':'');
     card.innerHTML = `
       <div class="cq-trend-head">
         <div class="cq-trend-title">
@@ -4420,7 +4482,7 @@ function renderTendenciaCharts(){
         fill:true,
         tension:.34,
         cubicInterpolationMode:'monotone',
-        spanGaps:true,
+        spanGaps:!cqIsExecutionIndicator(ind.key),
         borderWidth:2.35,
         pointBackgroundColor:colors,
         pointBorderColor:pointBorderColor,
