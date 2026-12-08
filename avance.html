@@ -2794,8 +2794,8 @@ window.cqRevealInitialScreen=function(){
     <div class="cq-delay-controls"><label>Ver <select id="cq-delay-filter" onchange="renderResumenAtrasos()"><option value="active">En curso</option><option value="all">Todas las obras</option><option value="finished">Terminadas</option></select></label><button class="btn-sm" type="button" id="cq-delay-refresh" onclick="cqRefreshResumenAtrasos()">↻ Actualizar</button></div>
     <div id="cq-delay-kpis" class="cq-delay-kpis"></div>
     <div id="cq-delay-sync" class="cq-delay-sync" role="status"></div>
-    <div class="cq-delay-table"><div class="cq-delay-table-head"><span>Obra / constructor</span><span>Avance</span><span>Atraso actual</span></div><div id="cq-delay-rows"></div></div>
-    <div class="cq-delay-foot">Tocá una obra para abrir sus avances. Sin certificados no se puede determinar el atraso.</div>
+    <div class="cq-delay-table"><div id="cq-delay-rows"></div></div>
+    <div class="cq-delay-foot">Tocá una obra para abrir sus avances. Ejecución: desde la primera certificación hasta hoy (terminadas: hasta la última certificación). Sin certificados no se puede determinar el atraso ni el tiempo de ejecución.</div>
   </div>
 </div>
 
@@ -6111,6 +6111,54 @@ function cqAtrasoCode(value){
 let cqAtrasosTimer=null,cqAtrasosRunning=false,cqAtrasosAll=false,cqAtrasosForce=false;
 const cqAtrasosPending=new Set();
 let cqAtrasosSharedRows=null,cqAtrasosSyncState='pendiente',cqAtrasosUpdatedAt='';
+// Fechas civiles: admite las fechas ISO originales y las fechas dd/mm/aaaa editadas.
+function cqCertCivilDate(value){
+  const str=String(value??'').trim();
+  let m=str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:T[^ ]+)?$/),y,mo,d;
+  if(m){y=Number(m[1]);mo=Number(m[2]);d=Number(m[3]);}
+  else{
+    m=str.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})$/);
+    if(!m)return null;
+    d=Number(m[1]);mo=Number(m[2]);y=Number(m[3]);
+  }
+  if(y<1900||y>9999||mo<1||mo>12||d<1||d>31)return null;
+  const utc=new Date(Date.UTC(y,mo-1,d));
+  if(utc.getUTCFullYear()!==y||utc.getUTCMonth()!==mo-1||utc.getUTCDate()!==d)return null;
+  return utc.toISOString().slice(0,10);
+}
+function cqCertDateRange(raw){
+  const dates=(Array.isArray(raw?.certificados)?raw.certificados:[]).map(c=>cqCertCivilDate(c?.fecha)).filter(Boolean).sort();
+  return {firstCertDate:dates[0]||null,lastCertDate:dates.at(-1)||null};
+}
+function cqCertToday(now=new Date()){
+  const parts=new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'America/Argentina/Cordoba'}).formatToParts(now);
+  const pick=t=>parts.find(p=>p.type===t)?.value;
+  return pick('year')+'-'+pick('month')+'-'+pick('day');
+}
+function cqExecutionFromCert(row,today=cqCertToday()){
+  const first=cqCertCivilDate(row.firstCertDate);
+  const end=row.finished?cqCertCivilDate(row.lastCertDate):cqCertCivilDate(today);
+  if(!first||!end||first>end||end>today){
+    return {text:row.status==='no_cert'?'Sin certif.':'Sin fecha',title:'No hay fechas de certificación válidas para calcular el tiempo de ejecución.'};
+  }
+  // Días calendario, sin efecto de horario de verano; meses de 30,4375 días.
+  const days=Math.round((Date.parse(end+'T00:00:00Z')-Date.parse(first+'T00:00:00Z'))/86400000);
+  const months=days/30.4375;
+  const fmtDate=x=>x.split('-').reverse().join('/');
+  return {text:months.toLocaleString('es-AR',{minimumFractionDigits:1,maximumFractionDigits:1})+' meses',
+    title:'Primera certificación: '+fmtDate(first)+' · '+(row.finished?'Última certificación: ':'Al día de hoy: ')+fmtDate(end)+' · '+days+' días calendario',days,months};
+}
+function cqAtrasoCardColors(rows){
+  const groups=new Map(),colors=new Map();
+  for(const o of obrasConfig){
+    const key=String(o.constructorId||'');
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(o);
+  }
+  for(const group of groups.values())for(const [id,color] of cqObraCardColors(group))colors.set(id,color);
+  for(const [id,color] of cqObraCardColors(rows.filter(r=>!colors.has(String(r.id)))))colors.set(id,color);
+  return colors;
+}
 function cqAtrasoRecord(meta,raw,constructores=[]){
   const id=String(meta.id||'');
   const code=cqAtrasoCode(meta.obraNum)||cqAtrasoCode(meta.label)||cqAtrasoCode(id);
@@ -6118,7 +6166,7 @@ function cqAtrasoRecord(meta,raw,constructores=[]){
   // La carpeta Terminadas es la autoridad de estado: obra archivada
   // individualmente o constructor archivado (sus obras salen del listado activo).
   const finished=!!(meta.terminado||c?.terminado);
-  const base={id,code,label:String(meta.label||meta.obraNum||id),constructor:String(c?.nombre||meta.constructor||''),finished};
+  const base={id,code,label:String(meta.label||meta.obraNum||id),constructor:String(c?.nombre||meta.constructor||''),finished,...cqCertDateRange(raw)};
   if(!raw||typeof raw!=='object'||!raw.items||typeof raw.items!=='object')return {...base,pct:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
   const previous=state,previousId=curObraId,previousMeta=cqAtrasoCalcMeta,previousCache=cqAtrasoCachedBase;
   try{
@@ -6161,7 +6209,7 @@ function showResumenAtrasos(){
   const hb=document.getElementById('header-home-btn');if(hb)hb.style.display='inline-flex';
   document.getElementById('view-atrasos').style.display='block';
   setHeaderForHome();renderResumenAtrasos();
-  if(isFirebaseEnabled()&&cqAtrasosSyncState!=='ok')cqScheduleAtrasosPublish();
+  if(isFirebaseEnabled()&&(cqAtrasosSyncState!=='ok'||cqAtrasosSharedRows?.some(r=>!Object.prototype.hasOwnProperty.call(r,'firstCertDate')||!Object.prototype.hasOwnProperty.call(r,'lastCertDate'))))cqScheduleAtrasosPublish();
 }
 function renderResumenAtrasos(){
   const body=document.getElementById('cq-delay-rows');if(!body||currentScreen!=='atrasos')return;
@@ -6179,7 +6227,19 @@ function renderResumenAtrasos(){
   sync.textContent=!isFirebaseEnabled()?'Modo prueba · no se comparte con Financieros':cqAtrasosSyncState==='ok'?'● Vinculado a Financieros'+(cqAtrasosUpdatedAt?' · '+new Date(cqAtrasosUpdatedAt).toLocaleString('es-AR'):''):cqAtrasosSyncState==='error'?'No se pudo actualizar el vínculo. Tocá Actualizar para reintentar.':'Sincronizando resumen con Financieros…';
   sync.className='cq-delay-sync '+(!isFirebaseEnabled()?'local':cqAtrasosSyncState);
   const refresh=document.getElementById('cq-delay-refresh');if(refresh)refresh.disabled=cqAtrasosRunning;
-  body.innerHTML=visible.map((r,i)=>`<button type="button" class="cq-delay-row" data-delay-index="${i}"><span class="cq-delay-ob"><b>${escHtml(r.code||r.label)}</b><small>${escHtml(r.constructor||'Sin constructor')}${r.finished?' · Terminada':''}</small></span><span class="cq-delay-pct">${r.pct===null?'—':Number(r.pct).toLocaleString('es-AR',{maximumFractionDigits:1})+'%'}</span><span class="cq-delay-badge ${r.finished?'finished':['late','ok','no_cert','missing'].includes(r.status)?r.status:'missing'}">${cqAtrasoText(r)}</span></button>`).join('')||'<div class="empty">No hay obras en esta selección.</div>';
+  const today=cqCertToday(),colors=cqAtrasoCardColors(rows);
+  body.innerHTML=visible.map((r,i)=>{
+    const pct=r.pct==null?null:Number(r.pct), safePct=Number.isFinite(pct)?Math.max(0,Math.min(100,pct)):0;
+    const pctText=Number.isFinite(pct)?pct.toLocaleString('es-AR',{maximumFractionDigits:1})+'%':'—';
+    const elapsed=cqExecutionFromCert(r,today),color=colors.get(String(r.id))||'#82a99c';
+    const status=r.finished?'finished':['late','ok','no_cert','missing'].includes(r.status)?r.status:'missing';
+    return `<button type="button" class="cq-delay-row cq-delay-card-circle" style="--delay-work-color:${color}" data-delay-index="${i}">
+      <span class="cq-delay-ring" aria-label="Avance ${pctText}"><svg aria-hidden="true" viewBox="0 0 56 56" width="50" height="50"><circle cx="28" cy="28" r="23" fill="none" stroke="#e6ebe7" stroke-width="4.5"/>${safePct>0?`<circle cx="28" cy="28" r="23" fill="none" stroke="var(--delay-work-color)" stroke-width="4.5" pathLength="100" stroke-dasharray="${safePct} 100" stroke-linecap="round" transform="rotate(-90 28 28)"/>`:''}</svg><strong>${pctText}</strong></span>
+      <span class="cq-delay-ob"><b>${escHtml(r.code||r.label)}</b><small>${escHtml(r.constructor||'Sin constructor')}${r.finished?' · Terminada':''}</small></span>
+      <span class="cq-delay-time" title="${escHtml(elapsed.title)}"><small>Ejecución</small><strong>${escHtml(elapsed.text)}</strong></span>
+      <span class="cq-delay-badge cq-delay-status-block ${status}"><small>${r.finished?'Estado':'Atraso'}</small><strong>${cqAtrasoText(r)}</strong></span>
+    </button>`;
+  }).join('')||'<div class="empty">No hay obras en esta selección.</div>';
   body.querySelectorAll('[data-delay-index]').forEach(btn=>btn.onclick=()=>{
     const r=visible[Number(btn.dataset.delayIndex)],ob=obrasConfig.find(o=>String(o.id)===r?.id);
     if(!ob){alert('La obra no está en el listado local. Recargá Avances.');return;}
@@ -6222,7 +6282,7 @@ async function cqPublishAtrasos(){
       for(const o of meta){
         const id=String(o.id),prev=oldMap.get(id);
         const baseline=cqRemoteObraBaselines.has(o.id)?cqRemoteObraBaselines.get(o.id):undefined;
-        const check=force||full||requested.has(id)||!prev;
+        const check=force||full||requested.has(id)||!prev||!Object.prototype.hasOwnProperty.call(prev,'firstCertDate')||!Object.prototype.hasOwnProperty.call(prev,'lastCertDate');
         if(!check&&prev){rows.push(prev);continue;}
         const candidate=!force&&prev&&baseline!==undefined?cqAtrasoRecord(o,baseline,cons):null;
         if(!force&&prev&&candidate&&cqSame(candidate,prev)){rows.push(prev);continue;}
@@ -12886,5 +12946,41 @@ body .header .header-right #firebase-status.local{background:#eff2f0!important;c
 #view-constructor #constructor-obras > .cq-obra-card-compact::before{
   content:"";position:absolute;left:0;top:6px;bottom:6px;width:5px;
   border-radius:0 3px 3px 0;background:var(--obra-color,#6796c9);pointer-events:none;
+}
+</style>
+
+<style id="cq-resumen-atrasos-circular-v2">
+/* Opción C: progreso circular, obra, tiempo de ejecución y atraso. */
+#view-atrasos #cq-delay-rows{display:grid;grid-template-columns:1fr;gap:6px}
+#view-atrasos .cq-delay-row.cq-delay-card-circle{
+  display:grid;grid-template-columns:52px minmax(0,1fr) minmax(75px,.65fr) minmax(83px,.7fr);
+  gap:8px;align-items:center;min-height:65px;padding:7px 9px;box-sizing:border-box;
+  border:1px solid #dce5de;border-radius:10px;background:#fff;
+}
+#view-atrasos .cq-delay-row.cq-delay-card-circle:hover{background:#f5f9f6;border-color:#bfd4c6}
+#view-atrasos .cq-delay-card-circle .cq-delay-ring{position:relative;width:50px;height:50px;display:grid;place-items:center;color:#263e33}
+#view-atrasos .cq-delay-card-circle .cq-delay-ring svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+#view-atrasos .cq-delay-card-circle .cq-delay-ring strong{position:relative;font-size:10px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+#view-atrasos .cq-delay-card-circle .cq-delay-ob b{font-size:14px;line-height:1.15}
+#view-atrasos .cq-delay-card-circle .cq-delay-ob small{font-size:10px;line-height:1.2}
+#view-atrasos .cq-delay-card-circle .cq-delay-time{display:flex;flex-direction:column;gap:4px;align-items:center;text-align:center;min-width:0}
+#view-atrasos .cq-delay-card-circle .cq-delay-time small,#view-atrasos .cq-delay-card-circle .cq-delay-status-block small{font-size:8px;font-weight:700;line-height:1;text-transform:uppercase;letter-spacing:.02em}
+#view-atrasos .cq-delay-card-circle .cq-delay-time small{color:#829489}
+#view-atrasos .cq-delay-card-circle .cq-delay-time strong{font-size:12px;color:#32648a;font-weight:800;line-height:1.2;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#view-atrasos .cq-delay-card-circle .cq-delay-status-block{display:flex;flex-direction:column;gap:4px;border-radius:8px;padding:6px 4px;min-height:38px;box-sizing:border-box;text-align:center;white-space:normal}
+#view-atrasos .cq-delay-card-circle .cq-delay-status-block strong{font-size:11px;font-weight:800;line-height:1.1}
+@media(max-width:700px){
+  #view-atrasos .cq-delay-row.cq-delay-card-circle{grid-template-columns:46px minmax(0,1fr) 67px 74px;gap:5px;padding:6px;min-height:60px}
+  #view-atrasos .cq-delay-card-circle .cq-delay-ring{width:46px;height:46px}
+  #view-atrasos .cq-delay-card-circle .cq-delay-ring strong{font-size:9.5px}
+  #view-atrasos .cq-delay-card-circle .cq-delay-ob b{font-size:13px}
+  #view-atrasos .cq-delay-card-circle .cq-delay-time strong{font-size:11px}
+  #view-atrasos .cq-delay-card-circle .cq-delay-status-block strong{font-size:10px}
+}
+@media(max-width:350px){
+  #view-atrasos .cq-delay-row.cq-delay-card-circle{grid-template-columns:42px minmax(0,1fr) 61px 66px;gap:4px;padding:5px}
+  #view-atrasos .cq-delay-card-circle .cq-delay-ring{width:42px;height:42px}
+  #view-atrasos .cq-delay-card-circle .cq-delay-ring strong{font-size:9px}
+  #view-atrasos .cq-delay-card-circle .cq-delay-time small,#view-atrasos .cq-delay-card-circle .cq-delay-status-block small{font-size:7px}
 }
 </style>
