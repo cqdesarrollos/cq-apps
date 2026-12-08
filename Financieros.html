@@ -4341,7 +4341,7 @@ window.__cqFinAtrasosUpdate=function(status,data){
   cqAtrasosLink={state:status,rows:status==='ok'&&Array.isArray(data?.rows)?data.rows:[],updatedAt:status==='ok'?String(data?.updatedAt||''):''};
   cqFinPaintAtrasos();
 };
-function cqExecRenderCard(wrap,ind,years,multi){
+function cqExecRenderCard(wrap,ind,years,multi,readOnly=false){
   const active=ind.key==='ejecucionActiva';
   const valid=years.map(String).filter(y=>/^\d{4}$/.test(y)&&cqExecCutoff(y,true)>0).sort();
   let snapshot=multi?(valid.includes(cqExecSnapshotYear)?cqExecSnapshotYear:valid[valid.length-1]):String(years[0]);
@@ -4378,7 +4378,7 @@ function cqExecRenderCard(wrap,ind,years,multi){
         <span class="cq-exec-y"><i></i>Atención <b>${counts.y}</b></span>
         <span class="cq-exec-r"><i></i>Demorada <b>${counts.r}</b></span>
       </div>
-      <div class="cq-exec-hint">Límites generales: en plazo hasta ${fmtNum(general.green,1)} m · atención hasta ${fmtNum(general.yellow,1)} m. Tocá una obra para ver o ajustar su plazo.</div>
+      <div class="cq-exec-hint">Límites generales: en plazo hasta ${fmtNum(general.green,1)} m · atención hasta ${fmtNum(general.yellow,1)} m.${readOnly?'':' Tocá una obra para ver o ajustar su plazo.'}</div>
       ${active?(liveDelay?'<div class="cq-exec-delay-sync" role="status"></div>':'<div class="cq-exec-delay-historical">Atraso actual disponible en el mes en curso (sin histórico de semanas).</div>'):''}
       ${rows.length?'<div class="cq-exec-chart '+(active?'cq-exec-active':'cq-exec-finished')+'" style="--exec-avg:'+avgPos+'%;--exec-grid:'+scale.step/scale.max*100+'%">'+(liveDelay?'<div class="cq-exec-delay-head"><span>Atraso</span></div>':'')+'<div class="cq-exec-rows"></div><div class="cq-exec-axis"><span></span><div class="cq-exec-axis-ticks"></div><span></span>'+(liveDelay?'<span></span>':'')+'</div><div class="cq-exec-axis-label">Meses de ejecución</div></div>':'<div class="cq-exec-empty">'+(active?'No hay obras en construcción con inicio registrado en este período.':'No hay obras finalizadas con inicio y fin registrados en este período.')+'</div>'}
       ${!active&&rows.length?'<div class="cq-exec-avg-key"><i></i> Promedio de ejecución: '+fmtMeses(avg)+'</div>':''}
@@ -4395,7 +4395,7 @@ function cqExecRenderCard(wrap,ind,years,multi){
     rows.forEach((ob,i)=>{
       const limits=cqExecLimits(ind.key,ob.id),zone=cqExecZone(ob.meses,limits);
       const row=document.createElement('div');row.className='cq-exec-row-wrap';
-      const btn=document.createElement('button');btn.type='button';btn.className='cq-exec-row';btn.setAttribute('aria-expanded','false');
+      const btn=document.createElement(readOnly?'div':'button');btn.className='cq-exec-row';if(!readOnly){btn.type='button';btn.setAttribute('aria-expanded','false');}
       const caption=active?'':MESES_C[ob.fin.month-1]+(multi?' '+ob.fin.year:'');
       btn.innerHTML=`<span class="cq-exec-label">${caption?'<small>'+caption+'</small>':''}<b>${cqExecEscape(ob.code)}</b>${limits.custom?'<small class="cq-exec-custom">Personalizado</small>':''}</span>
         <span class="cq-exec-track"><span class="cq-exec-bar cq-exec-${zone}" style="width:${ob.meses/scale.max*100}%"></span>${ob.meses===0?'<span class="cq-exec-zero cq-exec-'+zone+'"></span>':''}</span>
@@ -4403,6 +4403,7 @@ function cqExecRenderCard(wrap,ind,years,multi){
         ${liveDelay?'<span class="cq-exec-delay-chip unknown" data-delay-code="'+cqExecEscape(ob.code)+'">Leyendo…</span>':''}`;
       btn.title=ob.code+' · '+fmtMeses(ob.meses)+' · '+cqExecZoneLabel(zone);
       row.appendChild(btn);list.appendChild(row);
+      if(readOnly)return;
       btn.onclick=()=>{
         if(selected){selected.detail.remove();selected.btn.setAttribute('aria-expanded','false');if(selected.btn===btn){selected=null;return;}}
         const detail=document.createElement('div');detail.className='cq-exec-detail';
@@ -4861,17 +4862,26 @@ function renderPresentacion(){
 
     '<div class="cq-pres-slide-card"><div class="cq-pres-slide-num">06 · FINANZAS</div><h3>Liquidez</h3><div class="cq-pres-sub">Caja disponible frente a necesidad financiera</div><div class="cq-pres-metrics">'+cqPresMetric('Liquidez actual',fmtUSD(c.liquidez))+cqPresMetric('Promedio',fmtUSD(cqPresAvg(liquidez)))+cqPresMetric('Caja disponible',fmtUSD(c.cajaDisponible))+cqPresMetric('Necesidad',fmtUSD(c.cajaNecesidad))+'</div>'+cqPresTrend('Evolución de liquidez',liquidez,fmtUSD(c.liquidez))+'</div>',
 
-    '<div class="cq-pres-slide-card hero-pres"><div class="cq-pres-slide-num">07 · CIERRE</div><h3>Foto actual de CQ</h3><div class="cq-pres-sub">'+periodo+'</div><div class="cq-pres-metrics">'+cqPresMetric('Índice CQ',fmtNum(c.indiceCQ,0)+'/100')+cqPresMetric('Ventas año',fmtNum(cqPresSum(ventas),0))+cqPresMetric('Stock',fmtNum(c.stock,0))+cqPresMetric('Obras activas',fmtNum(c.obrasActivas,0))+cqPresMetric('Liquidez',fmtUSD(c.liquidez))+cqPresMetric('Riesgo',fmtRiesgo(c.riesgoOp))+'</div><div class="cq-pres-note" style="background:rgba(255,255,255,.09);color:#D8E5DF;border:1px solid rgba(255,255,255,.12)">La presentación se actualiza automáticamente cuando cambian el mes, la cartera o cualquiera de los datos financieros.</div></div>'
+    '<div class="cq-pres-slide-card cq-pres-execution"><div class="cq-pres-slide-num">07 · EJECUCIÓN Y ATRASOS</div><div class="cq-pres-exec-chart" data-exec="ejecucionActiva"></div></div>',
+
+    '<div class="cq-pres-slide-card cq-pres-execution"><div class="cq-pres-slide-num">08 · EJECUCIÓN FINALIZADA</div><div class="cq-pres-exec-chart" data-exec="ejecucionFinalizada"></div></div>',
+
+    '<div class="cq-pres-slide-card hero-pres"><div class="cq-pres-slide-num">09 · CIERRE</div><h3>Foto actual de CQ</h3><div class="cq-pres-sub">'+periodo+'</div><div class="cq-pres-metrics">'+cqPresMetric('Índice CQ',fmtNum(c.indiceCQ,0)+'/100')+cqPresMetric('Ventas año',fmtNum(cqPresSum(ventas),0))+cqPresMetric('Stock',fmtNum(c.stock,0))+cqPresMetric('Obras activas',fmtNum(c.obrasActivas,0))+cqPresMetric('Liquidez',fmtUSD(c.liquidez))+cqPresMetric('Riesgo',fmtRiesgo(c.riesgoOp))+'</div><div class="cq-pres-note" style="background:rgba(255,255,255,.09);color:#D8E5DF;border:1px solid rgba(255,255,255,.12)">La presentación se actualiza automáticamente cuando cambian el mes, la cartera o cualquiera de los datos financieros.</div></div>'
   ];
 
+  if(cqPresIndex>=slides.length)cqPresIndex=0;
   wrap.innerHTML=slides.map((s,i)=>'<div class="cq-pres-slide'+(i===cqPresIndex?' active':'')+'" data-i="'+i+'">'+s+'</div>').join('');
   const dots=document.getElementById('cqPresDots');
   if(dots)dots.innerHTML=slides.map((_,i)=>'<button type="button" class="cq-pres-dot'+(i===cqPresIndex?' active':'')+'" data-i="'+i+'" aria-label="Ir a diapositiva '+(i+1)+'"></button>').join('');
-  if(cqPresIndex>=slides.length)cqPresIndex=0;
+  const execMount=wrap.querySelector('.cq-pres-slide.active .cq-pres-exec-chart');
+  if(execMount){
+    const ind=INDICATORS.find(x=>x.key===execMount.dataset.exec);
+    if(ind)cqExecRenderCard(execMount,ind,[String(state.year)],false,true);
+  }
   document.querySelectorAll('.cq-pres-dot').forEach(b=>b.onclick=()=>{cqPresIndex=Number(b.dataset.i)||0;renderPresentacion();});
 }
 function cqPresMove(dir){
-  const n=document.querySelectorAll('#cqPresSlides .cq-pres-slide').length||7;
+  const n=document.querySelectorAll('#cqPresSlides .cq-pres-slide').length||9;
   cqPresIndex=(cqPresIndex+dir+n)%n;
   renderPresentacion();
 }
@@ -6722,53 +6732,69 @@ nav.tabs button:focus-visible,.selector .chip:focus-visible,.selector .cq-config
 }
 /* Tendencia: tarjetas más compactas, sin recortar gráficos, leyendas o valores. */
 #tab-tendencia>.hint{margin:3px 0 7px!important;background:#eaf5ee!important;border-color:#dcece1!important;color:#45665a!important;font-size:10px!important;padding:7px 9px!important;box-shadow:none!important}
-#tendenciaCharts{gap:9px!important}
-#tendenciaCharts .chartcard.cq-trend-card{
+:is(#tendenciaCharts,#cqPresSlides){gap:9px!important}
+:is(#tendenciaCharts,#cqPresSlides) .chartcard.cq-trend-card{
   height:auto!important;min-height:0!important;max-height:none!important;
   border:1px solid #dbe5df!important;border-radius:12px!important;background:#fff!important;
   box-shadow:0 2px 8px rgba(28,61,53,.055)!important;overflow:visible!important;
 }
-#tendenciaCharts .cq-trend-head{
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-head{
   min-height:48px!important;height:auto!important;padding:6px 8px!important;gap:6px!important;
   background:#f1f7fa!important;border-radius:11px 11px 0 0!important;border-bottom:0!important
 }
-#tendenciaCharts .cq-trend-title{gap:6px!important;flex:1 1 auto!important;min-width:0!important}
-#tendenciaCharts .cq-trend-title h2{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;font-size:12px!important;line-height:1.2!important}
-#tendenciaCharts .cq-trend-title small{font-size:8.5px!important;color:#526b61!important;white-space:normal!important;line-height:1.2!important}
-#tendenciaCharts .cq-trend-icon{width:29px!important;height:29px!important;min-width:29px!important;border-radius:8px!important;background:#fff!important;border-color:#e2e9e5!important;box-shadow:none!important}
-#tendenciaCharts .cq-trend-head-right{min-width:0!important;flex:0 0 auto!important}
-#tendenciaCharts .cq-trend-current{min-width:52px!important;max-width:150px!important;padding:5px 7px!important;border-radius:8px!important;box-shadow:none!important;text-align:center!important}
-#tendenciaCharts .cq-trend-current b{font-size:12px!important;text-overflow:clip!important;overflow:visible!important}
-#tendenciaCharts .cq-trend-current span{font-size:7.5px!important}
-#tendenciaCharts .cq-trend-stats{margin:0!important;padding:5px 8px 6px!important;gap:5px!important}
-#tendenciaCharts .cq-trend-stat{padding:5px 7px!important;border-radius:8px!important;gap:5px!important;min-width:0!important}
-#tendenciaCharts .cq-trend-stat span{white-space:normal!important;line-height:1.15!important;font-size:8px!important}
-#tendenciaCharts .cq-trend-stat.avg{background:#e7f3e9!important;border-color:#d6e8d9!important;color:#42634b!important}
-#tendenciaCharts .cq-trend-stat b{font-size:11px!important}
-#tendenciaCharts .cq-trend-canvas{
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-title{gap:6px!important;flex:1 1 auto!important;min-width:0!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-title h2{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;font-size:12px!important;line-height:1.2!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-title small{font-size:8.5px!important;color:#526b61!important;white-space:normal!important;line-height:1.2!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-icon{width:29px!important;height:29px!important;min-width:29px!important;border-radius:8px!important;background:#fff!important;border-color:#e2e9e5!important;box-shadow:none!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-head-right{min-width:0!important;flex:0 0 auto!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-current{min-width:52px!important;max-width:150px!important;padding:5px 7px!important;border-radius:8px!important;box-shadow:none!important;text-align:center!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-current b{font-size:12px!important;text-overflow:clip!important;overflow:visible!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-current span{font-size:7.5px!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-stats{margin:0!important;padding:5px 8px 6px!important;gap:5px!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-stat{padding:5px 7px!important;border-radius:8px!important;gap:5px!important;min-width:0!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-stat span{white-space:normal!important;line-height:1.15!important;font-size:8px!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-stat.avg{background:#e7f3e9!important;border-color:#d6e8d9!important;color:#42634b!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-stat b{font-size:11px!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-canvas{
   height:175px!important;min-height:175px!important;max-height:none!important;
   padding:4px 5px!important;border-top:0!important;overflow:visible!important
 }
-#tendenciaCharts .cq-trend-canvas::after{display:none!important}
-#tendenciaCharts .cq-trend-canvas canvas{height:167px!important;min-height:167px!important;max-height:167px!important;margin:0!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-canvas::after{display:none!important}
+:is(#tendenciaCharts,#cqPresSlides) .cq-trend-canvas canvas{height:167px!important;min-height:167px!important;max-height:167px!important;margin:0!important}
 @media(min-width:380px){
   /* Un único promedio se presenta junto al dato del mes, como en el boceto. */
-  #tendenciaCharts .cq-trend-card:not(.cq-exec-card):has(>.cq-trend-stats>.cq-trend-stat.avg:only-child){
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-card:not(.cq-exec-card):has(>.cq-trend-stats>.cq-trend-stat.avg:only-child){
     display:grid!important;grid-template-columns:minmax(0,1fr) auto!important
   }
-  #tendenciaCharts .cq-trend-card:not(.cq-exec-card):has(>.cq-trend-stats>.cq-trend-stat.avg:only-child)>.cq-trend-head{grid-column:1;grid-row:1;border-radius:11px 0 0 0!important}
-  #tendenciaCharts .cq-trend-card:not(.cq-exec-card):has(>.cq-trend-stats>.cq-trend-stat.avg:only-child)>.cq-trend-stats{grid-column:2;grid-row:1;background:#f1f7fa!important;border-radius:0 11px 0 0!important;padding:6px 7px 6px 0!important}
-  #tendenciaCharts .cq-trend-card:not(.cq-exec-card):has(>.cq-trend-stats>.cq-trend-stat.avg:only-child)>.cq-trend-stats>.cq-trend-stat{flex-direction:column!important;justify-content:center!important;text-align:center!important;max-width:105px!important}
-  #tendenciaCharts .cq-trend-card:not(.cq-exec-card):has(>.cq-trend-stats>.cq-trend-stat.avg:only-child)>.cq-trend-canvas{grid-column:1/-1}
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-card:not(.cq-exec-card):has(>.cq-trend-stats>.cq-trend-stat.avg:only-child)>.cq-trend-head{grid-column:1;grid-row:1;border-radius:11px 0 0 0!important}
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-card:not(.cq-exec-card):has(>.cq-trend-stats>.cq-trend-stat.avg:only-child)>.cq-trend-stats{grid-column:2;grid-row:1;background:#f1f7fa!important;border-radius:0 11px 0 0!important;padding:6px 7px 6px 0!important}
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-card:not(.cq-exec-card):has(>.cq-trend-stats>.cq-trend-stat.avg:only-child)>.cq-trend-stats>.cq-trend-stat{flex-direction:column!important;justify-content:center!important;text-align:center!important;max-width:105px!important}
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-card:not(.cq-exec-card):has(>.cq-trend-stats>.cq-trend-stat.avg:only-child)>.cq-trend-canvas{grid-column:1/-1}
 }
 @media(min-width:700px){
-  #tendenciaCharts .cq-trend-head{padding:9px 12px!important}
-  #tendenciaCharts .cq-trend-title h2{font-size:15px!important}
-  #tendenciaCharts .cq-trend-title small{font-size:10px!important}
-  #tendenciaCharts .cq-trend-current b{font-size:15px!important}
-  #tendenciaCharts .cq-trend-stat b{font-size:13px!important}
-  #tendenciaCharts .cq-trend-canvas{height:230px!important;min-height:230px!important}
-  #tendenciaCharts .cq-trend-canvas canvas{height:222px!important;min-height:222px!important;max-height:222px!important}
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-head{padding:9px 12px!important}
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-title h2{font-size:15px!important}
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-title small{font-size:10px!important}
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-current b{font-size:15px!important}
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-stat b{font-size:13px!important}
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-canvas{height:230px!important;min-height:230px!important}
+  :is(#tendenciaCharts,#cqPresSlides) .cq-trend-canvas canvas{height:222px!important;min-height:222px!important;max-height:222px!important}
+}
+</style>
+
+
+<style id="cq-pres-execution-charts-v1">
+#tab-tendencia>.hint{display:none!important}
+#cqPresSlides .cq-pres-slide-card.cq-pres-execution{padding:7px;min-height:0;overflow:visible;background:#fff}
+#cqPresSlides .cq-pres-execution .cq-pres-slide-num{margin:3px 3px 8px;color:#566f64}
+#cqPresSlides .cq-pres-exec-chart .cq-exec-card{margin:0!important;padding:0!important}
+#cqPresSlides .cq-exec-row{cursor:default}
+#cqPresSlides .cq-exec-row:hover{background:transparent}
+#cqPresSlides .cq-pres-slide.active:has(.cq-pres-execution){min-height:0}
+.cq-pres-shell:has(.cq-pres-slide.active .cq-pres-execution){padding:7px}
+@media(min-width:700px){
+  #cqPresSlides .cq-pres-slide-card.cq-pres-execution{padding:12px}
+  .cq-pres-shell:has(.cq-pres-slide.active .cq-pres-execution){padding:12px}
 }
 </style>
 
