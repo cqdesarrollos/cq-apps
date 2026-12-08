@@ -4296,6 +4296,51 @@ function cqExecScale(rows){
   const step=Math.max(2,Math.ceil(max/10)*2);
   return {max:Math.ceil(max/step)*step,step};
 }
+function cqAtrasoCode(value){
+  let s=String(value??'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  s=s.replace(/^obra[_\s-]+/,'').trim();
+  const m=s.match(/^(?:lote\s*|l\s*)?(\d+)\s*(?:[./_-]|manzana|mz|m)\s*(\d+)$/);
+  if(m)return String(Number(m[1]))+'.'+String(Number(m[2]));
+  if(!s||/^\d+$/.test(s))return '';
+  return /^[a-z][a-z0-9 ._-]*$/.test(s)?s.replace(/\s+/g,' '):'';
+}
+let cqAtrasosLink={state:'loading',rows:[],updatedAt:''};
+function cqFinAtrasoFor(code){
+  if(cqAtrasosLink.state!=='ok')return {cls:'unknown',text:cqAtrasosLink.state==='loading'?'Leyendo…':cqAtrasosLink.state==='missing'?'Sin resumen':cqAtrasosLink.state==='offline'?'Sin conexión':'Sin conexión',title:'Atraso de Avances no disponible'};
+  const key=cqAtrasoCode(code);
+  const matches=key?cqAtrasosLink.rows.filter(r=>r&&r.code===key):[];
+  if(matches.length!==1)return {cls:'unknown',text:matches.length>1?'Duplicada':'Sin vínculo',title:matches.length>1?'Más de una obra coincide con el código':'No se encontró este código en Avances'};
+  const r=matches[0];
+  if(r.finished)return {cls:'unknown',text:'Terminada',title:'La obra figura terminada en Avances'};
+  const val=Number(r.delay);
+  if(r.status==='late'&&r.delay!==null&&Number.isFinite(val)&&val>0)return {cls:'late',text:val.toLocaleString('es-AR',{minimumFractionDigits:1,maximumFractionDigits:1})+' sem.',title:'Atraso actual según Avances'};
+  if(r.status==='ok'&&r.delay!==null&&Number.isFinite(val)&&val===0)return {cls:'ok',text:'Al día',title:'Sin atraso según Avances'};
+  if(r.status==='no_cert')return {cls:'unknown',text:'Sin certif.',title:'Sin certificados de avance'};
+  return {cls:'unknown',text:'Sin datos',title:'No hay un cálculo válido de atraso en Avances'};
+}
+function cqFinPaintAtrasos(){
+  document.querySelectorAll('.cq-exec-delay-chip[data-delay-code]').forEach(el=>{
+    const x=cqFinAtrasoFor(el.dataset.delayCode);
+    el.className='cq-exec-delay-chip '+x.cls;el.textContent=x.text;el.title=x.title;
+  });
+  document.querySelectorAll('.cq-exec-delay-sync').forEach(el=>{
+    const st=cqAtrasosLink.state;
+    el.classList.toggle('linked',st==='ok');
+    el.textContent=st==='ok'?'● Avances vinculado · atraso actual':st==='loading'?'Leyendo atrasos de Avances…':st==='missing'?'Sin resumen publicado · abrí Avances y sincronizá': 'Atrasos de Avances no disponibles';
+    if(st==='ok'&&cqAtrasosLink.updatedAt){
+      const date=new Date(cqAtrasosLink.updatedAt);
+      if(Number.isFinite(date.getTime())){
+        el.title='Último cambio del resumen: '+date.toLocaleString('es-AR');
+        el.textContent+=' · '+date.toLocaleDateString('es-AR',{day:'numeric',month:'numeric'})+' '+date.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit'});
+      }
+    }
+    else el.removeAttribute('title');
+  });
+}
+window.__cqFinAtrasosUpdate=function(status,data){
+  cqAtrasosLink={state:status,rows:status==='ok'&&Array.isArray(data?.rows)?data.rows:[],updatedAt:status==='ok'?String(data?.updatedAt||''):''};
+  cqFinPaintAtrasos();
+};
 function cqExecRenderCard(wrap,ind,years,multi){
   const active=ind.key==='ejecucionActiva';
   const valid=years.map(String).filter(y=>/^\d{4}$/.test(y)&&cqExecCutoff(y,true)>0).sort();
@@ -4305,6 +4350,9 @@ function cqExecRenderCard(wrap,ind,years,multi){
   wrap.appendChild(card);
   function render(openId){
     const month=active&&snapshot?cqExecCutoff(snapshot,multi):0;
+    const now=new Date();
+    const liveDelay=active&&Number(snapshot)===now.getFullYear()&&month===now.getMonth()+1;
+    card.classList.toggle('cq-exec-with-delay',liveDelay);
     const rows=active?cqExecActiveRows(snapshot,month):cqExecFinishedRows(years,multi);
     const avg=rows.length?rows.reduce((n,x)=>n+x.meses,0)/rows.length:null;
     const maxTime=rows.length?Math.max(...rows.map(x=>x.meses)):null;
@@ -4331,12 +4379,13 @@ function cqExecRenderCard(wrap,ind,years,multi){
         <span class="cq-exec-r"><i></i>Demorada <b>${counts.r}</b></span>
       </div>
       <div class="cq-exec-hint">Límites generales: en plazo hasta ${fmtNum(general.green,1)} m · atención hasta ${fmtNum(general.yellow,1)} m. Tocá una obra para ver o ajustar su plazo.</div>
-      ${rows.length?'<div class="cq-exec-chart '+(active?'cq-exec-active':'cq-exec-finished')+'" style="--exec-avg:'+avgPos+'%;--exec-grid:'+scale.step/scale.max*100+'%"><div class="cq-exec-rows"></div><div class="cq-exec-axis"><span></span><div class="cq-exec-axis-ticks"></div><span></span></div><div class="cq-exec-axis-label">Meses de ejecución</div></div>':'<div class="cq-exec-empty">'+(active?'No hay obras en construcción con inicio registrado en este período.':'No hay obras finalizadas con inicio y fin registrados en este período.')+'</div>'}
+      ${active?(liveDelay?'<div class="cq-exec-delay-sync" role="status"></div>':'<div class="cq-exec-delay-historical">Atraso actual disponible en el mes en curso (sin histórico de semanas).</div>'):''}
+      ${rows.length?'<div class="cq-exec-chart '+(active?'cq-exec-active':'cq-exec-finished')+'" style="--exec-avg:'+avgPos+'%;--exec-grid:'+scale.step/scale.max*100+'%"><div class="cq-exec-rows"></div><div class="cq-exec-axis"><span></span><div class="cq-exec-axis-ticks"></div><span></span>'+(liveDelay?'<span></span>':'')+'</div><div class="cq-exec-axis-label">Meses de ejecución</div></div>':'<div class="cq-exec-empty">'+(active?'No hay obras en construcción con inicio registrado en este período.':'No hay obras finalizadas con inicio y fin registrados en este período.')+'</div>'}
       ${!active&&rows.length?'<div class="cq-exec-avg-key"><i></i> Promedio de ejecución: '+fmtMeses(avg)+'</div>':''}
     `;
     const sel=card.querySelector('select');
     if(sel)sel.onchange=()=>{snapshot=sel.value;cqExecSnapshotYear=snapshot;render();};
-    if(!rows.length)return;
+    if(!rows.length){if(liveDelay)cqFinPaintAtrasos();return;}
     const axis=card.querySelector('.cq-exec-axis-ticks');
     for(let t=0;t<=scale.max;t+=scale.step){
       const tick=document.createElement('span');tick.style.left=t/scale.max*100+'%';tick.textContent=String(t);axis.appendChild(tick);
@@ -4350,7 +4399,8 @@ function cqExecRenderCard(wrap,ind,years,multi){
       const caption=active?'':MESES_C[ob.fin.month-1]+(multi?' '+ob.fin.year:'');
       btn.innerHTML=`<span class="cq-exec-label">${caption?'<small>'+caption+'</small>':''}<b>${cqExecEscape(ob.code)}</b>${limits.custom?'<small class="cq-exec-custom">Personalizado</small>':''}</span>
         <span class="cq-exec-track"><span class="cq-exec-bar cq-exec-${zone}" style="width:${ob.meses/scale.max*100}%"></span>${ob.meses===0?'<span class="cq-exec-zero cq-exec-'+zone+'"></span>':''}</span>
-        <span class="cq-exec-value cq-exec-${zone}">${fmtMeses(ob.meses)}</span>`;
+        <span class="cq-exec-value cq-exec-${zone}">${fmtMeses(ob.meses)}</span>
+        ${liveDelay?'<span class="cq-exec-delay-chip unknown" data-delay-code="'+cqExecEscape(ob.code)+'">Leyendo…</span>':''}`;
       btn.title=ob.code+' · '+fmtMeses(ob.meses)+' · '+cqExecZoneLabel(zone);
       row.appendChild(btn);list.appendChild(row);
       btn.onclick=()=>{
@@ -4378,6 +4428,7 @@ function cqExecRenderCard(wrap,ind,years,multi){
       };
       if(openId===ob.id)btn.click();
     });
+    if(liveDelay)cqFinPaintAtrasos();
   }
   render();
 }
@@ -5246,7 +5297,7 @@ const cfg={apiKey:"AIzaSyAf7vM8Og4jSe7QGHQUK-afvuXka9MCKU8",authDomain:"cq-mano-
 const app=getApps().length?getApp():initializeApp(cfg);
 const db=getFirestore(app);
 const ref=doc(db,"cq_gerencia_datos","financieros");
-let unsub=null,started=false,writing=false;
+let unsub=null,started=false,writing=false,unsubAtrasos=null;
 
 function status(txt,cls=""){
   let el=document.getElementById("cq-fin-fb-status");
@@ -5322,6 +5373,16 @@ async function start(){
     status("Firebase · sincronizado","ok");
     // Sólo liberar la pantalla después de aplicar el estado recuperado.
     finLoadingReady();
+    if(!unsubAtrasos){
+      try{
+        unsubAtrasos=onSnapshot(doc(db,"avance_meta","atrasos_resumen_v1"),{includeMetadataChanges:true},s=>{
+          if(typeof window.__cqFinAtrasosUpdate!=="function")return;
+          if(s.metadata.fromCache){window.__cqFinAtrasosUpdate("offline");return;}
+          if(!s.exists()||s.data()?.schema!==1||!Array.isArray(s.data()?.rows)){window.__cqFinAtrasosUpdate("missing");return;}
+          window.__cqFinAtrasosUpdate("ok",s.data());
+        },e=>{console.warn("Financieros: resumen de atrasos",e);window.__cqFinAtrasosUpdate?.("error");});
+      }catch(e){console.warn("Financieros: vínculo de atrasos",e);window.__cqFinAtrasosUpdate?.("error");}
+    }
   }catch(e){
     console.warn("Financieros Firebase",e);
     started=false; // permitir reintentar la lectura fallida
@@ -5333,7 +5394,7 @@ async function start(){
 document.addEventListener("cq-auth-ready",start,{once:true});
 if(window._cqAuthProfile)setTimeout(start,0);
 setTimeout(()=>{if(window._cqAuthProfile)start()},900);
-window.addEventListener("beforeunload",()=>{if(unsub)unsub()});
+window.addEventListener("beforeunload",()=>{if(unsub)unsub();if(unsubAtrasos)unsubAtrasos();});
 </script>
 
 
@@ -6554,6 +6615,18 @@ setTimeout(startAuto,700);
   .cq-exec-track{height:38px}
   .cq-exec-legend span,.cq-exec-hint{font-size:11px}
 }
+</style>
+<style id="cq-fin-atrasos-vinculados-v1">
+.cq-exec-with-delay .cq-exec-row,.cq-exec-with-delay .cq-exec-axis{grid-template-columns:var(--exec-label) minmax(0,1fr) var(--exec-value) 85px}
+.cq-exec-with-delay .cq-exec-chart{--exec-label:62px;--exec-value:34px}
+.cq-exec-delay-sync,.cq-exec-delay-historical{padding:4px 12px 7px;color:#7c8b82;font-size:9px;font-weight:700;line-height:1.35}
+.cq-exec-delay-sync.linked{color:#26784d}
+.cq-exec-delay-chip{display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:999px;min-height:20px;padding:3px 4px;white-space:nowrap;font-size:10px;font-weight:800;line-height:1.1}
+.cq-exec-delay-chip.late{background:#fff0ee;border-color:#f5cfcb;color:#ad3932}
+.cq-exec-delay-chip.ok{background:#e5f4ea;border-color:#cbe7d4;color:#176a46}
+.cq-exec-delay-chip.unknown{background:#eff1ef;border-color:#dde2dd;color:#78837c}
+@media(max-width:420px){.cq-exec-with-delay .cq-exec-row,.cq-exec-with-delay .cq-exec-axis{grid-template-columns:52px minmax(0,1fr) 30px 67px;gap:4px}.cq-exec-delay-chip{font-size:8.5px;padding:3px 2px}.cq-exec-with-delay .cq-exec-axis-ticks span{font-size:8px}}
+@media(min-width:700px){.cq-exec-with-delay .cq-exec-row,.cq-exec-with-delay .cq-exec-axis{grid-template-columns:90px minmax(0,1fr) 55px 115px;gap:8px}.cq-exec-delay-chip{font-size:11px}.cq-exec-delay-sync,.cq-exec-delay-historical{font-size:11px}}
 </style>
 </body>
 </html>
