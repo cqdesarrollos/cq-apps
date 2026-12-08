@@ -5563,13 +5563,19 @@ function currentConstructor(){ return constructoresConfig.find(c=>c.id===current
 function getConstructorObras(cid){ return obrasConfig.filter(o=>o.constructorId===cid); }
 function constructorStats(cid){
   const obs=getConstructorObras(cid);
-  let pctSum=0, saldoSum=0;
+  const constructorTerminado=!!constructoresConfig.find(c=>c.id===cid)?.terminado;
+  let pctSum=0, saldoSum=0, activeCount=0;
   obs.forEach(o=>{
     const os=obraStats(o);
-    pctSum += os.pct || 0;
+    // El avance promedio solo incluye obras que no están en la carpeta Terminadas.
+    if(!constructorTerminado && !o.terminado){
+      pctSum += os.pct || 0;
+      activeCount++;
+    }
+    // Conservar el saldo y el total de obras asignadas sin alterar su alcance.
     saldoSum += os.saldo || 0;
   });
-  return {count:obs.length, avg:obs.length ? pctSum/obs.length : 0, saldo:saldoSum};
+  return {count:obs.length, avg:activeCount ? pctSum/activeCount : null, saldo:saldoSum};
 }
 function obraStats(o){
   const st=estadosObras[o.id] || normalizeState(null,o),oldState=state,oldMeta=cqAtrasoCalcMeta,oldCache=cqAtrasoCachedBase;
@@ -7148,16 +7154,24 @@ function renderHome(){
   const activos=constructoresConfig.filter(c=>!c.terminado);
   el.innerHTML = activos.map(c=>{
     const st=constructorStats(c.id);
-    return `<div class="home-card" style="--card-color:${c.color}"
+    const pct=st.avg===null?null:Math.max(0,Math.min(100,st.avg*100));
+    const pctText=st.avg===null?'—':(st.avg*100).toFixed(1)+'%';
+    const initial=Array.from(String(c.nombre||'').trim())[0]||'C';
+    return `<div class="home-card cq-constructor-card" style="--card-color:${c.color}"
       onmousedown="lpStart(event,'constructor','${c.id}')" onmouseup="lpCancel()" onmouseleave="lpCancel()" onmousemove="lpMove(event)"
       ontouchstart="lpStart(event,'constructor','${c.id}')" ontouchend="lpCancel()" ontouchcancel="lpCancel()" ontouchmove="lpMove(event)">
-      <div class="home-card-title"><span class="home-dot"></span>${escHtml(c.nombre)}</div>
-      <div class="home-card-meta">${st.count} obra${st.count===1?'':'s'} asignada${st.count===1?'':'s'}</div>
-      <div class="home-card-kpis">
-        <div class="mini-kpi"><div class="mini-kpi-l">Avance prom.</div><div class="mini-kpi-v">${(st.avg*100).toFixed(1)}%</div></div>
-        <div class="mini-kpi"><div class="mini-kpi-l">Saldo</div><div class="mini-kpi-v">${fmt(st.saldo)}</div></div>
+      <div class="cq-constructor-head">
+        <span class="cq-constructor-avatar" aria-hidden="true">${escHtml(initial.toLocaleUpperCase('es-AR'))}</span>
+        <span class="cq-constructor-heading"><strong>${escHtml(c.nombre)}</strong><small>${st.count} obra${st.count===1?'':'s'} asignada${st.count===1?'':'s'}</small></span>
+        <button type="button" class="cq-constructor-open" onclick="if(_lpFired){_lpFired=false;return;} openConstructor('${c.id}')" title="Ver obras de ${escHtml(c.nombre)}" aria-label="Ver obras de ${escHtml(c.nombre)}">Ver obras <svg aria-hidden="true" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 5 5-5 5"/></svg></button>
       </div>
-      <button class="btn-sm ver-obras-btn" onclick="openConstructor('${c.id}')" title="Ver obras"><span>Ver obras</span><span class="ver-obras-arrow">➜</span></button>
+      <div class="cq-constructor-kpis">
+        <div class="cq-constructor-progress">
+          <span class="cq-constructor-kpi-label">Avance prom.</span><strong>${pctText}</strong>
+          <span class="cq-constructor-track" aria-hidden="true"><span style="width:${pct??0}%"></span></span>
+        </div>
+        <div class="cq-constructor-saldo"><span class="cq-constructor-kpi-label">Saldo pendiente</span><strong>${fmt(st.saldo)}</strong></div>
+      </div>
     </div>`;
   }).join('') || '<div class="empty">Sin constructores cargados.</div>';
 }
@@ -7189,13 +7203,19 @@ function openConstructor(cid){
     const atrasoTitle=semanasPrevistas>0
       ? `${semanasPrevistas} certificados · ${numeroAR(semanasEjecutadas)} semanas equivalentes ejecutadas (incluye avances parciales)`
       : 'Sin certificados';
-    return `<div class="obra-card" style="--obra-color:${c?.color || o.color || '#E8A838'}" onclick="if(_lpFired){_lpFired=false;return;} switchObra('${o.id}')"
+    const pct=Math.max(0,Math.min(100,Number(st.pct)*100||0));
+    return `<div class="obra-card cq-obra-card-executive" style="--obra-color:${c?.color || o.color || '#E8A838'}" role="button" tabindex="0" aria-label="Ver obra ${escHtml(o.label)}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" onclick="if(_lpFired){_lpFired=false;return;} switchObra('${o.id}')"
       onmousedown="lpStart(event,'obra','${o.id}')" onmouseup="lpCancel()" onmouseleave="lpCancel()" onmousemove="lpMove(event)"
       ontouchstart="lpStart(event,'obra','${o.id}')" ontouchend="lpCancel()" ontouchcancel="lpCancel()" ontouchmove="lpMove(event)">
-      <div class="obra-card-title">${escHtml(o.label)}</div>
-      <div class="obra-card-sub">${escHtml(o.constructor || c?.nombre || '')} · saldo ${fmt(st.saldo)}</div>
-      <div class="obra-card-progress"><div style="width:${(st.pct*100).toFixed(0)}%"></div></div>
-      <div class="home-card-meta obra-card-meta-line"><span>Avance ${(st.pct*100).toFixed(1)}%</span>${atrasoTexto?`<span class="obra-atraso-chip ${atraso>0?'is-late':'is-on-time'}" title="${escHtml(atrasoTitle)}">${atrasoTexto}</span>`:''}</div>
+      <div class="cq-obra-exec-head">
+        <div class="cq-obra-exec-title"><span aria-hidden="true"></span><strong>${escHtml(o.label)}</strong></div>
+        <div class="cq-obra-exec-status">${atrasoTexto?`<span class="obra-atraso-chip ${atraso>0?'is-late':'is-on-time'}" title="${escHtml(atrasoTitle)}">${atrasoTexto}</span>`:''}<svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="#82998e" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 5 5-5 5"/></svg></div>
+      </div>
+      <div class="cq-obra-exec-kpis">
+        <div class="cq-obra-exec-advance"><span>Avance</span><strong>${(st.pct*100).toFixed(1)}%</strong></div>
+        <div class="cq-obra-exec-balance"><span>Saldo pendiente</span><strong>${fmt(st.saldo)}</strong></div>
+      </div>
+      <div class="cq-obra-exec-track" aria-hidden="true"><div style="width:${pct}%"></div></div>
     </div>`;
   }).join('') || '<div class="empty">Este constructor todavía no tiene obras asignadas.</div>';
 }
@@ -12145,6 +12165,73 @@ body.cq-constructor-mode #tab-reporte{
 .cq-delay-kpi.finished,.cq-delay-badge.finished{background:#E8F0F7;color:#325A7B;border-color:#CCDCEC}
 .cq-delay-foot{text-align:center;font-size:10px;color:#788a7e;margin-top:12px}
 @media(max-width:700px){#view-atrasos.home-view{padding:10px 9px 22px}.cq-delay-panel{padding:12px 9px}.cq-delay-head h2{font-size:16px}.cq-delay-head p{font-size:10px}.cq-delay-head .btn{font-size:10px;padding:7px}.cq-delay-kpis{gap:4px}.cq-delay-kpi span{font-size:8px}.cq-delay-kpi b{font-size:18px}.cq-delay-table-head,.cq-delay-row{grid-template-columns:minmax(0,1fr) 54px 87px;gap:4px;padding-left:5px;padding-right:5px}.cq-delay-table-head{font-size:8.5px}.cq-delay-badge{font-size:9.5px;padding:4px}.cq-delay-pct{font-size:11px}}
+</style>
+<style id="cq-tarjetas-ejecutivas">
+/* Constructores opción 2 y obras opción B. Solo las tarjetas de estas dos pantallas. */
+#view-home #constructores-grid > .cq-constructor-card{
+  padding:12px!important;border:1px solid #dce4df!important;border-radius:13px!important;overflow:hidden;
+  background:#fff!important;box-shadow:0 2px 7px rgba(28,61,53,.06)!important;
+}
+#view-home #constructores-grid .cq-constructor-head{display:flex;align-items:center;gap:9px;min-width:0;padding-bottom:10px;border-bottom:1px solid #e9eeea}
+#view-home #constructores-grid .cq-constructor-avatar{
+  display:grid;place-items:center;width:37px;height:37px;flex:0 0 37px;border-radius:11px;
+  color:var(--card-color,#2e7d5e);background:#eaf2ed;background:color-mix(in srgb,var(--card-color,#2e7d5e) 12%,white);
+  font-size:18px;font-weight:800;
+}
+#view-home #constructores-grid .cq-constructor-heading{display:flex;flex:1 1 auto;flex-direction:column;gap:3px;min-width:0}
+#view-home #constructores-grid .cq-constructor-heading strong{font-size:16px;font-weight:800;color:#22382e;line-height:1.15;overflow-wrap:anywhere}
+#view-home #constructores-grid .cq-constructor-heading small{font-size:10px;font-weight:500;color:#84958b;line-height:1.2}
+#view-home #constructores-grid .cq-constructor-open{
+  display:flex;align-items:center;justify-content:center;gap:4px;flex:0 0 auto;min-height:32px;
+  border:0;border-radius:8px;margin:0;padding:5px 9px;box-sizing:border-box;
+  color:#205a49;background:#e8f4ed;font-family:inherit;font-size:10px;font-weight:700;white-space:nowrap;cursor:pointer;
+}
+#view-home #constructores-grid .cq-constructor-open:hover{background:#d8ebdf}
+#view-home #constructores-grid .cq-constructor-open:focus-visible{outline:2px solid #205a49;outline-offset:2px}
+#view-home #constructores-grid .cq-constructor-kpis{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);align-items:stretch;gap:12px;padding:11px 0 3px;box-sizing:border-box}
+#view-home #constructores-grid .cq-constructor-progress,#view-home #constructores-grid .cq-constructor-saldo{display:flex;flex-direction:column;gap:5px;min-width:0}
+#view-home #constructores-grid .cq-constructor-kpi-label{color:#74887c;font-weight:700;font-size:9px;line-height:1.3;letter-spacing:.025em;text-transform:uppercase}
+#view-home #constructores-grid .cq-constructor-progress strong{color:#263e33;font-size:21px;line-height:1.15;font-weight:800;font-variant-numeric:tabular-nums}
+#view-home #constructores-grid .cq-constructor-track{display:block;width:100%;height:7px;background:#e4ebe6;border-radius:99px;overflow:hidden;margin-top:4px}
+#view-home #constructores-grid .cq-constructor-track span{height:100%;display:block;background:var(--card-color,#2e7d5e);border-radius:99px}
+#view-home #constructores-grid .cq-constructor-saldo{border-left:1px solid #e9eeea;padding-left:12px}
+#view-home #constructores-grid .cq-constructor-saldo strong{color:#263e33;font-size:clamp(13px,3.8vw,17px);font-weight:800;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.2}
+#view-constructor #constructor-obras > .cq-obra-card-executive{
+  padding:12px!important;border:1px solid #dce5de!important;border-radius:12px!important;background:#fff;
+  min-height:0!important;box-shadow:0 2px 7px rgba(28,61,53,.05);box-sizing:border-box;
+}
+#view-constructor #constructor-obras .cq-obra-exec-head{
+  display:flex;align-items:center;justify-content:space-between;gap:7px;padding-bottom:10px;border-bottom:1px solid #e4ebe6;min-width:0;
+}
+#view-constructor #constructor-obras .cq-obra-exec-title{display:flex;align-items:center;gap:7px;flex:1 1 auto;min-width:0}
+#view-constructor #constructor-obras .cq-obra-exec-title > span{flex:0 0 4px;width:4px;height:19px;border-radius:2px;background:var(--obra-color,#2e7d5e)}
+#view-constructor #constructor-obras .cq-obra-exec-title strong{font-size:15px;font-weight:800;color:#223c31;line-height:1.2;overflow-wrap:anywhere}
+#view-constructor #constructor-obras .cq-obra-exec-status{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+#view-constructor #constructor-obras .cq-obra-exec-status .obra-atraso-chip{font-size:10px!important;padding:4px 6px!important;border-radius:7px!important}
+#view-constructor #constructor-obras .cq-obra-exec-kpis{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.08fr);gap:11px;padding:11px 0 10px}
+#view-constructor #constructor-obras .cq-obra-exec-kpis > div{display:flex;flex-direction:column;gap:4px;min-width:0}
+#view-constructor #constructor-obras .cq-obra-exec-kpis span{font-size:9px;line-height:1.25;color:#74887c;text-transform:uppercase;font-weight:700;letter-spacing:.025em}
+#view-constructor #constructor-obras .cq-obra-exec-kpis strong{color:#263e33;font-weight:800;line-height:1.2;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#view-constructor #constructor-obras .cq-obra-exec-advance strong{font-size:22px}
+#view-constructor #constructor-obras .cq-obra-exec-balance strong{font-size:clamp(13px,4.1vw,17px)}
+#view-constructor #constructor-obras .cq-obra-exec-track{height:7px;background:#e7ede9;border-radius:99px;overflow:hidden}
+#view-constructor #constructor-obras .cq-obra-exec-track > div{height:100%;background:var(--obra-color,#2e7d5e);border-radius:99px}
+#view-constructor #constructor-obras > .cq-obra-card-executive:focus-visible{outline:2px solid var(--obra-color,#2e7d5e);outline-offset:2px}
+@media(min-width:701px){
+  #view-home #constructores-grid .cq-constructor-saldo strong,#view-constructor #constructor-obras .cq-obra-exec-balance strong{font-size:15px}
+  #view-home #constructores-grid .cq-constructor-head{gap:6px}
+  #view-home #constructores-grid .cq-constructor-avatar{flex-basis:32px;width:32px;height:32px;font-size:16px}
+  #view-home #constructores-grid .cq-constructor-heading strong{font-size:15px}
+  #view-home #constructores-grid .cq-constructor-open{padding:5px 6px}
+}
+@media(max-width:350px){
+  #view-home #constructores-grid > .cq-constructor-card,#view-constructor #constructor-obras > .cq-obra-card-executive{padding:9px!important}
+  #view-home #constructores-grid .cq-constructor-head{gap:6px}
+  #view-home #constructores-grid .cq-constructor-heading strong{font-size:14px}
+  #view-home #constructores-grid .cq-constructor-kpis{gap:8px}
+  #view-home #constructores-grid .cq-constructor-saldo{padding-left:8px}
+  #view-home #constructores-grid .cq-constructor-open{padding:5px 6px}
+}
 </style>
 </body>
 </html>
