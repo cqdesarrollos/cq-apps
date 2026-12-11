@@ -2795,7 +2795,7 @@ window.cqRevealInitialScreen=function(){
     <div id="cq-delay-kpis" class="cq-delay-kpis"></div>
     <div id="cq-delay-sync" class="cq-delay-sync" role="status"></div>
     <div class="cq-delay-table"><div id="cq-delay-rows"></div></div>
-    <div class="cq-delay-legend"><span class="cq-delay-legend-ok">✓ Avance igual o mayor al consumo</span><span class="cq-delay-legend-warn"><svg class="cq-delay-warning-triangle" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.25 3.1a2 2 0 0 1 3.5 0l9 16A2 2 0 0 1 21 22H3a2 2 0 0 1-1.75-2.9z" fill="currentColor"/><path d="M12 8v5.8" stroke="white" stroke-width="2.3" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.2" fill="white"/></svg> Consumo superior al avance</span><span>— Sin datos</span></div>
+    <div class="cq-delay-legend"><span class="cq-control-diff-legend">Dif. = Avance − Conforme retirado (pp). Importe calculado sobre el total de Conforme.</span><span class="cq-delay-legend-ok">✓ Avance igual o mayor al consumo</span><span class="cq-delay-legend-warn"><svg class="cq-delay-warning-triangle" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.25 3.1a2 2 0 0 1 3.5 0l9 16A2 2 0 0 1 21 22H3a2 2 0 0 1-1.75-2.9z" fill="currentColor"/><path d="M12 8v5.8" stroke="white" stroke-width="2.3" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.2" fill="white"/></svg> Consumo superior al avance</span><span>— Sin datos</span></div>
     <div class="cq-delay-foot">Tocá una obra para abrir sus avances. Ejecución: desde la primera certificación hasta hoy (terminadas: hasta la última certificación). Sin certificados no se puede determinar el atraso ni el tiempo de ejecución.</div>
   </div>
 </div>
@@ -2826,7 +2826,7 @@ window.cqRevealInitialScreen=function(){
       </button>
     </div>
   </div>
-  <div class="cq-tablet-obras-header" aria-hidden="true"><span>Obra</span><span>Saldo</span><span>Avance</span><span>Ejecución</span><span>Atraso</span></div>
+  <div class="cq-tablet-obras-header" aria-hidden="true"><span>Obra</span><span>Saldo</span><span>Avance</span><span>Ejecución</span><span>Atraso</span><span>Dif. Conforme</span></div>
   <div class="obra-cards" id="constructor-obras"></div>
 </div>
 
@@ -5579,14 +5579,17 @@ function constructorStats(cid){
   });
   return {count:obs.length, activeCount, avg:activeCount ? pctSum/activeCount : null, saldo:saldoSum};
 }
-function obraStats(o){
+function obraStats(o,incluirConforme=false){
   const st=estadosObras[o.id] || normalizeState(null,o),oldState=state,oldMeta=cqAtrasoCalcMeta,oldCache=cqAtrasoCachedBase;
   try{
     state=st;cqAtrasoCalcMeta=o;cqAtrasoCachedBase=null;
     cqAtrasoCachedBase=calcConformeBase();
-    const t=calcTotal(),pf=calcPagosFuera(),cert=sumCertificados(),atrasoInfo=getAtrasoInfoActualObra();
+    const ctx=buildCalcContext();
+    const t=calcTotal(ctx),pf=calcPagosFuera(),cert=sumCertificados(),atrasoInfo=getAtrasoInfoActualObra();
     const saldo=(st.acuerdo||0)-(cert+pf.neto);
-    return {pct:t.pctTotal||0,saldo,atrasoInfo};
+    const conforme=incluirConforme&&estadosObras[o.id]?.items
+      ?cqConformeControlValues(ctx,t.pctTotal):null;
+    return {pct:t.pctTotal||0,saldo,atrasoInfo,conforme};
   }finally{state=oldState;cqAtrasoCalcMeta=oldMeta;cqAtrasoCachedBase=oldCache;}
 }
 
@@ -6181,7 +6184,7 @@ function cqAtrasoRecord(meta,raw,constructores=[]){
   // individualmente o constructor archivado (sus obras salen del listado activo).
   const finished=!!(meta.terminado||c?.terminado);
   const base={id,code,label:String(meta.label||meta.obraNum||id),constructor:String(c?.nombre||meta.constructor||''),finished,avanceFisicoVersion:1,...cqCertDateRange(raw)};
-  if(!raw||typeof raw!=='object'||!raw.items||typeof raw.items!=='object')return {...base,pct:null,conformePct:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
+  if(!raw||typeof raw!=='object'||!raw.items||typeof raw.items!=='object')return {...base,pct:null,conformePct:null,diferenciaConformePesos:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
   const previous=state,previousId=curObraId,previousMeta=cqAtrasoCalcMeta,previousCache=cqAtrasoCachedBase;
   try{
     cqAtrasoCalcMeta=cqClone(meta);curObraId=meta.id;
@@ -6192,18 +6195,14 @@ function cqAtrasoRecord(meta,raw,constructores=[]){
     cqAtrasoCachedBase=calcConformeBase();
     const info=getAtrasoInfoActualObra(),certs=getCertificados().length;
     const ctx=buildCalcContext();
-    const pct=Number((calcTotal(ctx).pctTotal*100).toFixed(1));
-    // Mismo avance efectivo que muestra el campo Conforme de obra:
-    // incluye pagos fuera de avance y brecha certificada, sin limitar a 100%.
-    const co=calcConformeObra(ctx.brecha);
-    const conformePct=co.semNum!=null&&Number.isFinite(co.avEfectivo)?Math.round(co.avEfectivo*10000)/100:null;
+    const {pct,conformePct,diferenciaConformePesos}=cqConformeControlValues(ctx,calcTotal(ctx).pctTotal);
     const expected=Number(info.semanasPrevistas),executed=Math.round(Number(info.semanasEjecutadas)*10)/10;
     const delay=Number(info.atrasoMostrado);
     if(![expected,executed,delay,pct].every(Number.isFinite))throw new Error('Atraso inválido');
-    return {...base,pct,conformePct,delay:!finished&&certs>0?delay:null,expected,executed,status:finished?'finished':certs>0?(delay>0?'late':'ok'):'no_cert'};
+    return {...base,pct,conformePct,diferenciaConformePesos,delay:!finished&&certs>0?delay:null,expected,executed,status:finished?'finished':certs>0?(delay>0?'late':'ok'):'no_cert'};
   }catch(e){
     console.warn('Resumen atraso: obra sin cálculo',id,e);
-    return {...base,pct:null,conformePct:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
+    return {...base,pct:null,conformePct:null,diferenciaConformePesos:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
   }finally{state=previous;curObraId=previousId;cqAtrasoCalcMeta=previousMeta;cqAtrasoCachedBase=previousCache;}
 }
 function cqAtrasoSort(rows){
@@ -6228,16 +6227,40 @@ function showResumenAtrasos(){
   const hb=document.getElementById('header-home-btn');if(hb)hb.style.display='inline-flex';
   document.getElementById('view-atrasos').style.display='block';
   setHeaderForHome();renderResumenAtrasos();
-  if(isFirebaseEnabled()&&(cqAtrasosSyncState!=='ok'||cqAtrasosSharedRows?.some(r=>!Object.prototype.hasOwnProperty.call(r,'firstCertDate')||!Object.prototype.hasOwnProperty.call(r,'lastCertDate')||!Object.prototype.hasOwnProperty.call(r,'conformePct')||r.avanceFisicoVersion!==1)))cqScheduleAtrasosPublish();
+  if(isFirebaseEnabled()&&(cqAtrasosSyncState!=='ok'||cqAtrasosSharedRows?.some(r=>!Object.prototype.hasOwnProperty.call(r,'firstCertDate')||!Object.prototype.hasOwnProperty.call(r,'lastCertDate')||!Object.prototype.hasOwnProperty.call(r,'conformePct')||!Object.prototype.hasOwnProperty.call(r,'diferenciaConformePesos')||r.avanceFisicoVersion!==1)))cqScheduleAtrasosPublish();
 }
 function cqCompareConforme(row){
   const pct=row.pct==null?null:Number(row.pct);
   const consumed=row.conformePct==null?null:Number(row.conformePct);
   // Comparar los mismos valores visibles; si faltan datos no emitir juicio.
-  if(!Number.isFinite(pct)||!Number.isFinite(consumed))return {cls:'unknown',symbol:'—',title:'Sin datos suficientes para comparar'};
-  return pct>=consumed
-    ?{cls:'ok',symbol:'✓',title:'Avance igual o mayor al consumo de Conforme'}
-    :{cls:'warn',symbol:'⚠',title:'Consumo de Conforme superior al avance de obra'};
+  if(!Number.isFinite(pct)||!Number.isFinite(consumed))return {cls:'unknown',symbol:'—',title:'Sin datos suficientes para comparar',difference:null};
+  // Restar en centésimas de punto porcentual para evitar errores de coma flotante
+  // y conservar exactamente los mismos porcentajes que se muestran en la tabla.
+  const difference=(Math.round(pct*100)-Math.round(consumed*100))/100;
+  return difference>=0
+    ?{cls:'ok',symbol:'✓',title:'Avance igual o mayor al Conforme retirado',difference}
+    :{cls:'warn',symbol:'⚠',title:'Conforme retirado superior al avance de obra',difference};
+}
+function cqConformeControlValues(ctx,avanceFisico){
+  const pct=Number((avanceFisico*100).toFixed(1));
+  // Mismo avance efectivo que muestra el campo Conforme de obra:
+  // incluye pagos fuera de avance y brecha certificada, sin limitar a 100%.
+  const co=calcConformeObra(ctx.brecha);
+  const conformePct=co.semNum!=null&&Number.isFinite(co.avEfectivo)?Math.round(co.avEfectivo*10000)/100:null;
+  const diferenciaConformePesos=cqConformeDifferencePesos({pct,conformePct},co.montoConforme);
+  return {pct,conformePct,diferenciaConformePesos};
+}
+function cqConformeMoneyText(value){
+  return Number.isFinite(value)?(value>0?'+ ':value<0?'− ':'')+fmt(Math.abs(value)):'—';
+}
+function cqConformeDifferencePesos(row,montoConforme){
+  const diferencia=cqCompareConforme(row).difference;
+  const base=montoConforme==null?null:Number(montoConforme);
+  if(diferencia===null||!Number.isFinite(base)||base<=0)return null;
+  // Equivalente en pesos de los puntos porcentuales visibles, sobre la base
+  // total automática del Conforme (NO el saldo pendiente, ni el acuerdo total).
+  const valor=Math.abs(diferencia)*base/100;
+  return Number.isFinite(valor)?Math.sign(diferencia)*Math.round(valor):null;
 }
 function renderResumenAtrasos(){
   const body=document.getElementById('cq-delay-rows');if(!body||currentScreen!=='atrasos')return;
@@ -6269,6 +6292,10 @@ function renderResumenAtrasos(){
     const consumed=r.conformePct==null?null:Number(r.conformePct);
     const consumedText=Number.isFinite(consumed)?consumed.toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2})+'%':'—';
     const comparison=cqCompareConforme(r);
+    const difference=comparison.difference;
+    const diffText=difference===null?'—':(difference>0?'+':difference<0?'−':'')+Math.abs(difference).toLocaleString('es-AR',{maximumFractionDigits:2});
+    const diffMoney=difference===null||r.diferenciaConformePesos==null?null:Number(r.diferenciaConformePesos);
+    const diffMoneyText=cqConformeMoneyText(diffMoney);
     const elapsed=cqExecutionFromCert(r,today);
     const status=r.finished?'finished':['late','ok','no_cert','missing'].includes(r.status)?r.status:'missing';
     const indicator=comparison.cls==='warn'? '<svg class="cq-delay-warning-triangle" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.25 3.1a2 2 0 0 1 3.5 0l9 16A2 2 0 0 1 21 22H3a2 2 0 0 1-1.75-2.9z" fill="currentColor"/><path d="M12 8v5.8" stroke="white" stroke-width="2.3" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.2" fill="white"/></svg>' :comparison.cls==='ok'?'<span class="cq-control-check" aria-hidden="true">✓</span>':'';
@@ -6277,10 +6304,11 @@ function renderResumenAtrasos(){
       <span class="cq-control-execution" title="${escHtml(elapsed.title)}">${escHtml(elapsed.text)}</span>
       <span class="cq-control-delay ${status}">${escHtml(cqAtrasoText(r))}</span>
       <span class="cq-control-progress">${pctText}</span>
-      <span class="cq-control-consumed ${comparison.cls}" title="${escHtml(comparison.title)}"><strong>${consumedText}</strong>${indicator? `<span class="cq-control-symbol" role="img" aria-label="${escHtml(comparison.title)}">${indicator}</span>`:''}</span>
+      <span class="cq-control-consumed"><strong>${consumedText}</strong></span>
+      <span class="cq-control-difference ${comparison.cls}" title="${escHtml(comparison.title)}"><span class="cq-control-diff-main"><strong>${diffText}</strong>${indicator? `<span class="cq-control-symbol" role="img" aria-label="${escHtml(comparison.title)}">${indicator}</span>`:''}</span><small class="cq-control-diff-money" title="${Number.isFinite(diffMoney)?'Equivalente de la diferencia sobre el total de Conforme de obra':'Importe de Conforme no disponible'}">${diffMoneyText}</small></span>
     </button>`;
   }).join('')||'<div class="empty">No hay obras en esta selección.</div>';
-  if(visible.length)body.innerHTML=`<div class="cq-control-table-heading cq-control-grouped-head"><span class="cq-control-head-work">Obra</span><span class="cq-control-head-plazos">Atrasos</span><span class="cq-control-head-conforme">Control de Conforme</span><span class="cq-control-head-ejec">Ejec.</span><span class="cq-control-head-atraso">Atraso</span><span class="cq-control-head-avance">Avance</span><span class="cq-control-head-retirado">Conforme retirado</span></div>`+body.innerHTML;
+  if(visible.length)body.innerHTML=`<div class="cq-control-table-heading cq-control-grouped-head"><span class="cq-control-head-work">Obra</span><span class="cq-control-head-plazos">Atrasos</span><span class="cq-control-head-conforme">Control de Conforme</span><span class="cq-control-head-ejec">Ejec.</span><span class="cq-control-head-atraso">Atraso</span><span class="cq-control-head-avance">Avance</span><span class="cq-control-head-retirado">Conforme retirado</span><span class="cq-control-head-diff" title="Diferencia: avance menos Conforme retirado, en puntos porcentuales">Dif. (pp)</span></div>`+body.innerHTML;
   body.querySelectorAll('[data-delay-index]').forEach(btn=>btn.onclick=()=>{
     const r=visible[Number(btn.dataset.delayIndex)],ob=obrasConfig.find(o=>String(o.id)===r?.id);
     if(!ob){alert('La obra no está en el listado local. Recargá Avances.');return;}
@@ -6323,7 +6351,7 @@ async function cqPublishAtrasos(){
       for(const o of meta){
         const id=String(o.id),prev=oldMap.get(id);
         const baseline=cqRemoteObraBaselines.has(o.id)?cqRemoteObraBaselines.get(o.id):undefined;
-        const check=force||full||requested.has(id)||!prev||!Object.prototype.hasOwnProperty.call(prev,'firstCertDate')||!Object.prototype.hasOwnProperty.call(prev,'lastCertDate')||!Object.prototype.hasOwnProperty.call(prev,'conformePct')||prev.avanceFisicoVersion!==1;
+        const check=force||full||requested.has(id)||!prev||!Object.prototype.hasOwnProperty.call(prev,'firstCertDate')||!Object.prototype.hasOwnProperty.call(prev,'lastCertDate')||!Object.prototype.hasOwnProperty.call(prev,'conformePct')||!Object.prototype.hasOwnProperty.call(prev,'diferenciaConformePesos')||prev.avanceFisicoVersion!==1;
         if(!check&&prev){rows.push(prev);continue;}
         const candidate=!force&&prev&&baseline!==undefined?cqAtrasoRecord(o,baseline,cons):null;
         if(!force&&prev&&candidate&&cqSame(candidate,prev)){rows.push(prev);continue;}
@@ -7317,7 +7345,12 @@ function openConstructor(cid){
   const el=document.getElementById('constructor-obras');
   const today=cqCertToday();
   el.innerHTML = obs.map(o=>{
-    const st=obraStats(o);
+    const st=obraStats(o,true);
+    const diffMoney=st.conforme?.diferenciaConformePesos??null;
+    const comparison=Number.isFinite(diffMoney)?cqCompareConforme(st.conforme):cqCompareConforme({});
+    const diffMoneyText=cqConformeMoneyText(diffMoney);
+    const diffTitle=comparison.cls==='unknown'?'Importe de Conforme no disponible':comparison.cls==='warn'?'Conforme retirado por encima del avance · importe en contra':'Avance igual o mayor al Conforme retirado · importe a favor';
+    const diffIcon=comparison.cls==='warn'?'<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.25 3.1a2 2 0 0 1 3.5 0l9 16A2 2 0 0 1 21 22H3a2 2 0 0 1-1.75-2.9z" fill="currentColor"/><path d="M12 8v5.8" stroke="white" stroke-width="2.3" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.2" fill="white"/></svg>':comparison.cls==='ok'?'<span class="cq-obra-conforme-check" aria-hidden="true">✓</span>':'';
     // Los mismos certificados y la misma fórmula del Resumen de atrasos.
     const raw=estadosObras[o.id]||null;
     const elapsed=cqExecutionFromCert({...cqCertDateRange(raw),finished:false,status:raw&&(!Array.isArray(raw.certificados)||!raw.certificados.length)?'no_cert':'missing'},today);
@@ -7341,6 +7374,7 @@ function openConstructor(cid){
         <div class="cq-obra-compact-saldo">Saldo: ${fmt(st.saldo)}</div>
         <span class="cq-obra-compact-execution" title="${escHtml(elapsed.title)}"><svg aria-hidden="true" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 6.5V12l4.5 2.5"/></svg><span>Ejecución: ${escHtml(elapsed.text)}</span></span>
       </div>
+      <div class="cq-obra-compact-conforme"><span class="cq-obra-conforme-chip ${comparison.cls}" title="${escHtml(diffTitle)}" aria-label="Diferencia de Conforme: ${escHtml(diffMoneyText)}. ${escHtml(diffTitle)}">${diffIcon}<span class="cq-obra-conforme-label">Dif. Conforme:</span><strong>${diffMoneyText}</strong></span></div>
       <div class="cq-obra-compact-progress"><div class="cq-obra-compact-track" aria-hidden="true"><div style="width:${pct}%"></div></div><strong aria-label="Avance ${(st.pct*100).toFixed(1)}%">${(st.pct*100).toFixed(1)}%</strong></div>
     </div>`;
   }).join('') || '<div class="empty">Este constructor todavía no tiene obras asignadas.</div>';
@@ -13390,7 +13424,7 @@ body .header .header-right #firebase-status.local{background:#eff2f0!important;c
   grid-column:1;grid-row:1 / 3;justify-content:flex-start;text-align:left;padding-left:6px;background:#e4ece7;color:#385448
 }
 #view-atrasos .cq-control-head-plazos{grid-column:2 / 4;grid-row:1;background:var(--cq-control-color-plazos);color:white}
-#view-atrasos .cq-control-head-conforme{grid-column:4 / 6;grid-row:1;background:var(--cq-control-color-conforme);color:white}
+#view-atrasos .cq-control-head-conforme{grid-column:4 / 7;grid-row:1;background:var(--cq-control-color-conforme);color:white}
 #view-atrasos .cq-control-head-ejec{grid-column:2;grid-row:2;background:var(--cq-control-bg-plazos);color:#38685f}
 #view-atrasos .cq-control-head-atraso{grid-column:3;grid-row:2;background:var(--cq-control-bg-plazos);color:#38685f}
 #view-atrasos .cq-control-head-avance{grid-column:4;grid-row:2;background:var(--cq-control-bg-conforme);color:#334e62}
@@ -13418,17 +13452,82 @@ body .header .header-right #firebase-status.local{background:#eff2f0!important;c
 <style id="cq-control-obras-alineacion">
 /* Rejilla única: las divisiones de los cuadros superiores y las columnas de
    abajo coinciden en cualquier ancho, sin depender de porcentajes separados. */
-#view-atrasos{--cq-control-cols:minmax(0,1.12fr) minmax(0,.89fr) minmax(0,.83fr) minmax(0,.86fr) minmax(0,1.42fr)}
+#view-atrasos{--cq-control-cols:minmax(0,1.12fr) minmax(0,.89fr) minmax(0,.83fr) minmax(0,.86fr) minmax(0,1.2fr) minmax(0,1.46fr)}
 #view-atrasos #cq-delay-kpis.cq-delay-kpis{
   grid-template-columns:var(--cq-control-cols);gap:0;width:100%;box-sizing:border-box;
   padding-inline:1px;
 }
 #view-atrasos .cq-control-kpi-group.plazos{grid-column:1 / 4;margin-inline-end:10px}
-#view-atrasos .cq-control-kpi-group.conforme{grid-column:4 / 6}
+#view-atrasos .cq-control-kpi-group.conforme{grid-column:4 / 7}
 #view-atrasos .cq-control-table-heading.cq-control-grouped-head,
 #view-atrasos .cq-control-table-row{padding-inline:0}
 @media(max-width:700px){
-  #view-atrasos{--cq-control-cols:minmax(0,1.1fr) minmax(0,.86fr) minmax(0,.83fr) minmax(0,.84fr) minmax(0,1.43fr)}
+  #view-atrasos{--cq-control-cols:minmax(0,1.05fr) minmax(0,.84fr) minmax(0,.78fr) minmax(0,.83fr) minmax(0,1.20fr) minmax(0,1.48fr)}
   #view-atrasos .cq-control-kpi-group.plazos{margin-inline-end:8px}
+}
+</style>
+
+<style id="cq-control-obras-diferencia">
+/* La diferencia concentra el semáforo: ambas columnas de origen quedan neutras. */
+#view-atrasos .cq-control-head-diff{grid-column:6;grid-row:2;background:var(--cq-control-bg-conforme);color:#334e62;text-align:center;line-height:1.12}
+#view-atrasos .cq-control-table-row .cq-control-consumed{color:#334e62;background:#f5f7fa;border-radius:0;border-left:1px solid #edf1ed}
+#view-atrasos .cq-control-table-row .cq-control-difference{gap:4px;border-radius:6px;padding:5px 2px;border-left:0}
+#view-atrasos .cq-control-difference strong{font-weight:800;min-width:0;overflow-wrap:anywhere}
+#view-atrasos .cq-control-difference.ok{color:#176a46;background:#e8f5ec}
+#view-atrasos .cq-control-difference.warn{color:#b52f35;background:#fce9e7}
+#view-atrasos .cq-control-difference.unknown{color:#7c887f}
+#view-atrasos .cq-control-diff-legend{flex-basis:100%;text-align:center;font-weight:700}
+@media(max-width:700px){
+  #view-atrasos .cq-control-table-row .cq-control-difference{flex-direction:column;gap:3px;padding:3px 1px}
+  #view-atrasos .cq-control-head-diff{font-size:8.5px}
+}
+@media(max-width:350px){
+  #view-atrasos .cq-control-head-diff{font-size:8px}
+}
+</style>
+
+<style id="cq-control-obras-diferencia-pesos">
+#view-atrasos .cq-control-table-row .cq-control-difference{flex-direction:column;gap:4px;justify-content:center}
+#view-atrasos .cq-control-diff-main{display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:wrap;max-width:100%}
+#view-atrasos .cq-control-diff-money{display:block;max-width:100%;font-size:11px;line-height:1.15;font-weight:750;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;text-align:center}
+@media(max-width:700px){
+  #view-atrasos .cq-control-diff-money{font-size:9px}
+  #view-atrasos .cq-control-diff-main{gap:2px}
+  #view-atrasos .cq-control-table-row .cq-control-difference{gap:3px}
+}
+@media(max-width:350px){
+  #view-atrasos .cq-control-diff-money{font-size:8px}
+}
+@media(min-width:701px) and (any-pointer:coarse){
+  #view-atrasos .cq-control-diff-money{font-size:13px}
+}
+</style>
+
+<style id="cq-obra-diferencia-conforme-pesos">
+/* Tercera línea de estado a la derecha, sin modificar el saldo ni el avance. */
+#view-constructor #constructor-obras .cq-obra-compact-conforme{
+  display:flex;justify-content:flex-end;align-items:center;margin-top:3px;min-width:0;
+}
+#view-constructor #constructor-obras .cq-obra-conforme-chip{
+  display:inline-flex;justify-content:center;align-items:center;gap:4px;max-width:100%;min-width:0;
+  padding:3px 6px;border-radius:6px;font-size:9px;font-weight:700;line-height:1.2;box-sizing:border-box;
+  font-variant-numeric:tabular-nums;text-align:center;
+}
+#view-constructor #constructor-obras .cq-obra-conforme-chip strong{font-weight:800;overflow-wrap:anywhere;min-width:0}
+#view-constructor #constructor-obras .cq-obra-conforme-chip.ok{background:#e8f5ec;color:#176a46}
+#view-constructor #constructor-obras .cq-obra-conforme-chip.warn{background:#fce9e7;color:#b52f35}
+#view-constructor #constructor-obras .cq-obra-conforme-chip.unknown{background:#eff2ef;color:#77877f}
+#view-constructor #constructor-obras .cq-obra-conforme-chip svg{width:13px;height:13px;flex:0 0 13px}
+#view-constructor #constructor-obras .cq-obra-conforme-check{font-weight:900;font-size:12px;line-height:1}
+@media(max-width:350px){
+  #view-constructor #constructor-obras .cq-obra-conforme-chip{font-size:8.5px;padding:3px 4px}
+}
+@media(min-width:701px) and (max-width:1700px) and (any-pointer:coarse){
+  #view-constructor{--cq-tablet-obras-cols:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1.5fr) minmax(0,1.05fr) minmax(0,.9fr) minmax(0,1.3fr)}
+  #view-constructor #constructor-obras .cq-obra-compact-conforme{
+    grid-column:6;grid-row:1;justify-self:center;max-width:100%;width:100%;justify-content:center;margin:0;
+  }
+  #view-constructor #constructor-obras .cq-obra-conforme-label{display:none}
+  #view-constructor #constructor-obras .cq-obra-conforme-chip{font-size:clamp(11px,1.15vw,15px);padding:6px 5px}
 }
 </style>
