@@ -2777,7 +2777,7 @@ window.cqRevealInitialScreen=function(){
     <span class="home-main-actions" style="display:flex;gap:8px;flex-wrap:wrap">
       <button type="button" class="btn-sm home-action-btn cq-delay-home-btn" onclick="showResumenAtrasos()">
         <span class="cq-delay-home-icon"><svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 6.5V12l4.5 2.5"/></svg></span>
-        <span class="cq-delay-home-copy"><strong>Resumen de atrasos</strong><small>Seguimiento de plazos de obra</small></span>
+        <span class="cq-delay-home-copy"><strong>Control de obras</strong><small>Atrasos, avance y consumo de Conforme</small></span>
         <span class="cq-delay-home-arrow"><svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m6 3 5 5-5 5"/></svg></span>
       </button>
       <button class="btn-sm home-action-btn admin" onclick="openConstructorAdmin()"><span>⚙️</span> Administrar</button>
@@ -2790,11 +2790,12 @@ window.cqRevealInitialScreen=function(){
 
 <div id="view-atrasos" class="home-view">
   <div class="cq-delay-panel">
-    <div class="cq-delay-head"><div><h2>Resumen de atrasos</h2><p>Todas las obras · atraso en semanas según certificados</p></div><button type="button" class="btn btn-secondary" onclick="showHome()">← Volver</button></div>
+    <div class="cq-delay-head"><div><h2>Control de obras</h2><p>Plazos de ejecución y consumo de Conforme de obra</p></div><button type="button" class="btn btn-secondary" onclick="showHome()">← Volver</button></div>
     <div class="cq-delay-controls"><label>Ver <select id="cq-delay-filter" onchange="renderResumenAtrasos()"><option value="active">En curso</option><option value="all">Todas las obras</option><option value="finished">Terminadas</option></select></label><button class="btn-sm" type="button" id="cq-delay-refresh" onclick="cqRefreshResumenAtrasos()">↻ Actualizar</button></div>
     <div id="cq-delay-kpis" class="cq-delay-kpis"></div>
     <div id="cq-delay-sync" class="cq-delay-sync" role="status"></div>
     <div class="cq-delay-table"><div id="cq-delay-rows"></div></div>
+    <div class="cq-delay-legend"><span class="cq-delay-legend-ok">✓ Avance igual o mayor al consumo</span><span class="cq-delay-legend-warn"><svg class="cq-delay-warning-triangle" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.25 3.1a2 2 0 0 1 3.5 0l9 16A2 2 0 0 1 21 22H3a2 2 0 0 1-1.75-2.9z" fill="currentColor"/><path d="M12 8v5.8" stroke="white" stroke-width="2.3" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.2" fill="white"/></svg> Consumo superior al avance</span><span>— Sin datos</span></div>
     <div class="cq-delay-foot">Tocá una obra para abrir sus avances. Ejecución: desde la primera certificación hasta hoy (terminadas: hasta la última certificación). Sin certificados no se puede determinar el atraso ni el tiempo de ejecución.</div>
   </div>
 </div>
@@ -6168,7 +6169,7 @@ function cqAtrasoRecord(meta,raw,constructores=[]){
   // individualmente o constructor archivado (sus obras salen del listado activo).
   const finished=!!(meta.terminado||c?.terminado);
   const base={id,code,label:String(meta.label||meta.obraNum||id),constructor:String(c?.nombre||meta.constructor||''),finished,...cqCertDateRange(raw)};
-  if(!raw||typeof raw!=='object'||!raw.items||typeof raw.items!=='object')return {...base,pct:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
+  if(!raw||typeof raw!=='object'||!raw.items||typeof raw.items!=='object')return {...base,pct:null,conformePct:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
   const previous=state,previousId=curObraId,previousMeta=cqAtrasoCalcMeta,previousCache=cqAtrasoCachedBase;
   try{
     cqAtrasoCalcMeta=cqClone(meta);curObraId=meta.id;
@@ -6178,14 +6179,19 @@ function cqAtrasoRecord(meta,raw,constructores=[]){
     cqAtrasoCachedBase=null;
     cqAtrasoCachedBase=calcConformeBase();
     const info=getAtrasoInfoActualObra(),certs=getCertificados().length;
-    const pct=Math.round((Number(calcTotal().pctTotal)||0)*1000)/10;
+    const ctx=buildCalcContext();
+    const pct=Number((calcTotal(ctx).pctTotal*100).toFixed(1));
+    // Mismo avance efectivo que muestra el campo Conforme de obra:
+    // incluye pagos fuera de avance y brecha certificada, sin limitar a 100%.
+    const co=calcConformeObra(ctx.brecha);
+    const conformePct=co.semNum!=null&&Number.isFinite(co.avEfectivo)?Math.round(co.avEfectivo*10000)/100:null;
     const expected=Number(info.semanasPrevistas),executed=Math.round(Number(info.semanasEjecutadas)*10)/10;
     const delay=Number(info.atrasoMostrado);
     if(![expected,executed,delay,pct].every(Number.isFinite))throw new Error('Atraso inválido');
-    return {...base,pct,delay:!finished&&certs>0?delay:null,expected,executed,status:finished?'finished':certs>0?(delay>0?'late':'ok'):'no_cert'};
+    return {...base,pct,conformePct,delay:!finished&&certs>0?delay:null,expected,executed,status:finished?'finished':certs>0?(delay>0?'late':'ok'):'no_cert'};
   }catch(e){
     console.warn('Resumen atraso: obra sin cálculo',id,e);
-    return {...base,pct:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
+    return {...base,pct:null,conformePct:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
   }finally{state=previous;curObraId=previousId;cqAtrasoCalcMeta=previousMeta;cqAtrasoCachedBase=previousCache;}
 }
 function cqAtrasoSort(rows){
@@ -6210,7 +6216,16 @@ function showResumenAtrasos(){
   const hb=document.getElementById('header-home-btn');if(hb)hb.style.display='inline-flex';
   document.getElementById('view-atrasos').style.display='block';
   setHeaderForHome();renderResumenAtrasos();
-  if(isFirebaseEnabled()&&(cqAtrasosSyncState!=='ok'||cqAtrasosSharedRows?.some(r=>!Object.prototype.hasOwnProperty.call(r,'firstCertDate')||!Object.prototype.hasOwnProperty.call(r,'lastCertDate'))))cqScheduleAtrasosPublish();
+  if(isFirebaseEnabled()&&(cqAtrasosSyncState!=='ok'||cqAtrasosSharedRows?.some(r=>!Object.prototype.hasOwnProperty.call(r,'firstCertDate')||!Object.prototype.hasOwnProperty.call(r,'lastCertDate')||!Object.prototype.hasOwnProperty.call(r,'conformePct'))))cqScheduleAtrasosPublish();
+}
+function cqCompareConforme(row){
+  const pct=row.pct==null?null:Number(row.pct);
+  const consumed=row.conformePct==null?null:Number(row.conformePct);
+  // Comparar los mismos valores visibles; si faltan datos no emitir juicio.
+  if(!Number.isFinite(pct)||!Number.isFinite(consumed))return {cls:'unknown',symbol:'—',title:'Sin datos suficientes para comparar'};
+  return pct>=consumed
+    ?{cls:'ok',symbol:'✓',title:'Avance igual o mayor al consumo de Conforme'}
+    :{cls:'warn',symbol:'⚠',title:'Consumo de Conforme superior al avance de obra'};
 }
 function renderResumenAtrasos(){
   const body=document.getElementById('cq-delay-rows');if(!body||currentScreen!=='atrasos')return;
@@ -6218,29 +6233,42 @@ function renderResumenAtrasos(){
   const scope=document.getElementById('cq-delay-filter').value;
   const visible=cqAtrasoSort(rows.filter(x=>scope==='all'||(scope==='active'&&!x.finished)||(scope==='finished'&&x.finished)));
   const late=visible.filter(x=>!x.finished&&x.status==='late').length,ok=visible.filter(x=>!x.finished&&x.status==='ok').length;
-  const finishedCount=visible.filter(x=>x.finished).length,unknown=visible.length-late-ok-finishedCount;
-  const kpis=scope==='finished'?[['Terminadas',finishedCount,'finished']]:[
-    [scope==='active'?'En curso':'Obras',visible.length,'total'],['Atrasadas',late,'late'],['Al día',ok,'ok'],['Sin datos / certif.',unknown,'unknown'],
+  const finishedCount=visible.filter(x=>x.finished).length;
+  // Los dos indicadores de Conforme usan exactamente el criterio por obra.
+  const exceeded=visible.filter(x=>cqCompareConforme(x).cls==='warn').length;
+  const conformeOk=visible.filter(x=>cqCompareConforme(x).cls==='ok').length;
+  const plazos=scope==='finished'?[['Terminadas',finishedCount,'finished']]:[
+    [scope==='active'?'En curso':'Obras',visible.length,'total'],['Atrasadas',late,'late'],['Al día',ok,'ok'],
     ...(scope==='all'?[['Terminadas',finishedCount,'finished']]:[])
   ];
-  document.getElementById('cq-delay-kpis').innerHTML=kpis.map(([name,n,cls])=>`<div class="cq-delay-kpi ${cls}"><span>${name}</span><b>${n}</b></div>`).join('');
+  const conforme=[['Conforme al día',conformeOk,'consumption-ok'],['Conforme excedido',exceeded,'consumption-warn']];
+  const renderKpi=([name,n,cls])=>`<div class="cq-delay-kpi ${cls}"${cls==='consumption-warn'?' title="Cantidad de obras cuyo consumo de Conforme supera al avance. Solo obras con ambos porcentajes disponibles."':cls==='consumption-ok'?' title="Cantidad de obras cuyo avance es igual o superior al consumo de Conforme. Solo obras con ambos porcentajes disponibles."':''}><span>${name}</span><b>${n}</b></div>`;
+  const kpiContainer=document.getElementById('cq-delay-kpis');
+  kpiContainer.dataset.count=String(plazos.length+conforme.length);
+  kpiContainer.innerHTML=`<div class="cq-control-kpi-group plazos"><div class="cq-control-kpi-heading">Plazos</div><div class="cq-control-kpi-grid" style="--cq-kpi-cols:${plazos.length}">${plazos.map(renderKpi).join('')}</div></div><div class="cq-control-kpi-group conforme"><div class="cq-control-kpi-heading">Conforme</div><div class="cq-control-kpi-grid" style="--cq-kpi-cols:2">${conforme.map(renderKpi).join('')}</div></div>`;
   const sync=document.getElementById('cq-delay-sync');
   sync.textContent=!isFirebaseEnabled()?'Modo prueba · no se comparte con Financieros':cqAtrasosSyncState==='ok'?'● Vinculado a Financieros'+(cqAtrasosUpdatedAt?' · '+new Date(cqAtrasosUpdatedAt).toLocaleString('es-AR'):''):cqAtrasosSyncState==='error'?'No se pudo actualizar el vínculo. Tocá Actualizar para reintentar.':'Sincronizando resumen con Financieros…';
   sync.className='cq-delay-sync '+(!isFirebaseEnabled()?'local':cqAtrasosSyncState);
   const refresh=document.getElementById('cq-delay-refresh');if(refresh)refresh.disabled=cqAtrasosRunning;
-  const today=cqCertToday(),colors=cqAtrasoCardColors(rows);
+  const today=cqCertToday();
   body.innerHTML=visible.map((r,i)=>{
-    const pct=r.pct==null?null:Number(r.pct), safePct=Number.isFinite(pct)?Math.max(0,Math.min(100,pct)):0;
-    const pctText=Number.isFinite(pct)?pct.toLocaleString('es-AR',{maximumFractionDigits:1})+'%':'—';
-    const elapsed=cqExecutionFromCert(r,today),color=colors.get(String(r.id))||'#82a99c';
+    const pct=r.pct==null?null:Number(r.pct);
+    const pctText=Number.isFinite(pct)?pct.toLocaleString('es-AR',{minimumFractionDigits:1,maximumFractionDigits:1})+'%':'—';
+    const consumed=r.conformePct==null?null:Number(r.conformePct);
+    const consumedText=Number.isFinite(consumed)?consumed.toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2})+'%':'—';
+    const comparison=cqCompareConforme(r);
+    const elapsed=cqExecutionFromCert(r,today);
     const status=r.finished?'finished':['late','ok','no_cert','missing'].includes(r.status)?r.status:'missing';
-    return `<button type="button" class="cq-delay-row cq-delay-card-circle" style="--delay-work-color:${color}" data-delay-index="${i}">
-      <span class="cq-delay-ring" aria-label="Avance ${pctText}"><svg aria-hidden="true" viewBox="0 0 56 56" width="50" height="50"><circle cx="28" cy="28" r="23" fill="none" stroke="#e6ebe7" stroke-width="4.5"/>${safePct>0?`<circle cx="28" cy="28" r="23" fill="none" stroke="var(--delay-work-color)" stroke-width="4.5" pathLength="100" stroke-dasharray="${safePct} 100" stroke-linecap="round" transform="rotate(-90 28 28)"/>`:''}</svg><strong>${pctText}</strong></span>
-      <span class="cq-delay-ob"><b>${escHtml(r.code||r.label)}</b><small>${escHtml(r.constructor||'Sin constructor')}${r.finished?' · Terminada':''}</small></span>
-      <span class="cq-delay-time" title="${escHtml(elapsed.title)}"><small>Ejecución</small><strong>${escHtml(elapsed.text)}</strong></span>
-      <span class="cq-delay-badge cq-delay-status-block ${status}"><small>${r.finished?'Estado':'Atraso'}</small><strong>${cqAtrasoText(r)}</strong></span>
+    const indicator=comparison.cls==='warn'? '<svg class="cq-delay-warning-triangle" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.25 3.1a2 2 0 0 1 3.5 0l9 16A2 2 0 0 1 21 22H3a2 2 0 0 1-1.75-2.9z" fill="currentColor"/><path d="M12 8v5.8" stroke="white" stroke-width="2.3" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.2" fill="white"/></svg>' :comparison.cls==='ok'?'<span class="cq-control-check" aria-hidden="true">✓</span>':'';
+    return `<button type="button" class="cq-control-table-row" data-delay-index="${i}">
+      <span class="cq-control-work"><b>${escHtml(r.code||r.label)}</b><small>${escHtml(r.constructor||'Sin constructor')}</small></span>
+      <span class="cq-control-execution" title="${escHtml(elapsed.title)}">${escHtml(elapsed.text)}</span>
+      <span class="cq-control-delay ${status}">${escHtml(cqAtrasoText(r))}</span>
+      <span class="cq-control-progress">${pctText}</span>
+      <span class="cq-control-consumed ${comparison.cls}" title="${escHtml(comparison.title)}"><strong>${consumedText}</strong>${indicator? `<span class="cq-control-symbol" role="img" aria-label="${escHtml(comparison.title)}">${indicator}</span>`:''}</span>
     </button>`;
   }).join('')||'<div class="empty">No hay obras en esta selección.</div>';
+  if(visible.length)body.innerHTML=`<div class="cq-control-table-heading"><span>Obra</span><span>Ejec.</span><span>Atraso</span><span>Avance</span><span>Conforme</span></div>`+body.innerHTML;
   body.querySelectorAll('[data-delay-index]').forEach(btn=>btn.onclick=()=>{
     const r=visible[Number(btn.dataset.delayIndex)],ob=obrasConfig.find(o=>String(o.id)===r?.id);
     if(!ob){alert('La obra no está en el listado local. Recargá Avances.');return;}
@@ -6283,7 +6311,7 @@ async function cqPublishAtrasos(){
       for(const o of meta){
         const id=String(o.id),prev=oldMap.get(id);
         const baseline=cqRemoteObraBaselines.has(o.id)?cqRemoteObraBaselines.get(o.id):undefined;
-        const check=force||full||requested.has(id)||!prev||!Object.prototype.hasOwnProperty.call(prev,'firstCertDate')||!Object.prototype.hasOwnProperty.call(prev,'lastCertDate');
+        const check=force||full||requested.has(id)||!prev||!Object.prototype.hasOwnProperty.call(prev,'firstCertDate')||!Object.prototype.hasOwnProperty.call(prev,'lastCertDate')||!Object.prototype.hasOwnProperty.call(prev,'conformePct');
         if(!check&&prev){rows.push(prev);continue;}
         const candidate=!force&&prev&&baseline!==undefined?cqAtrasoRecord(o,baseline,cons):null;
         if(!force&&prev&&candidate&&cqSame(candidate,prev)){rows.push(prev);continue;}
@@ -13157,5 +13185,174 @@ body .header .header-right #firebase-status.local{background:#eff2f0!important;c
 /* Separar el panel de acciones de las tarjetas solo en tablet. */
 @media (min-width:701px) and (max-width:1700px) and (any-pointer:coarse){
   #view-home > .section-title{margin-bottom:16px!important}
+}
+</style>
+
+<style id="cq-control-obras-consumo">
+/* Solo el resumen: dos indicadores comparables y plazos existentes. */
+#view-atrasos .cq-delay-row.cq-delay-card-circle{
+  grid-template-columns:minmax(0,1.15fr) minmax(70px,.8fr) minmax(78px,.85fr) minmax(80px,.85fr) minmax(116px,1.05fr)!important;
+  gap:8px!important;padding:7px 9px!important;
+}
+#view-atrasos .cq-delay-progress-cell,#view-atrasos .cq-delay-consumed-cell{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-width:0;text-align:center;
+}
+#view-atrasos .cq-delay-progress-cell>small,#view-atrasos .cq-delay-consumed-cell>small{
+  color:#71867a;font-size:10px;font-weight:750;text-transform:uppercase;line-height:1.15;letter-spacing:.01em;
+}
+#view-atrasos .cq-delay-consumed-cell{border-radius:8px;border:1px solid #dde5df;background:#f4f6f4;padding:7px 5px;box-sizing:border-box}
+#view-atrasos .cq-delay-consumed-cell.ok{background:#e5f4ea;border-color:#cbe7d4;color:#176a46}
+#view-atrasos .cq-delay-consumed-cell.warn{background:#fce9e7;border-color:#efc3bf;color:#b52f35}
+#view-atrasos .cq-delay-consumed-cell.unknown{color:#78837c}
+#view-atrasos .cq-delay-consumed-cell small{color:inherit}
+#view-atrasos .cq-delay-consumed-value{display:flex;gap:5px;align-items:center;justify-content:center;flex-wrap:wrap;line-height:1.15}
+#view-atrasos .cq-delay-consumed-value strong{font-size:15px;font-weight:800;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#view-atrasos .cq-delay-compare-icon{font-size:17px;font-weight:900;line-height:1}
+#view-atrasos .cq-delay-legend{display:flex;flex-wrap:wrap;justify-content:center;gap:5px 15px;font-size:11px;font-weight:650;color:#788a7e;margin-top:13px}
+#view-atrasos .cq-delay-legend-ok{color:#176a46}
+#view-atrasos .cq-delay-legend-warn{color:#b52f35}
+@media(min-width:701px) and (max-width:1700px) and (any-pointer:coarse){
+  #view-atrasos .cq-delay-progress-cell>small,#view-atrasos .cq-delay-consumed-cell>small{font-size:12px}
+  #view-atrasos .cq-delay-consumed-value strong{font-size:19px}
+  #view-atrasos .cq-delay-compare-icon{font-size:21px}
+}
+@media(max-width:550px){
+  #view-atrasos .cq-delay-row.cq-delay-card-circle{
+    grid-template-columns:repeat(6,minmax(0,1fr))!important;gap:6px!important;padding:8px!important;
+  }
+  #view-atrasos .cq-delay-ob,#view-atrasos .cq-delay-time,#view-atrasos .cq-delay-status-block{grid-column:span 2;grid-row:1}
+  #view-atrasos .cq-delay-progress-cell,#view-atrasos .cq-delay-consumed-cell{grid-column:span 3;grid-row:2;min-height:45px}
+  #view-atrasos .cq-delay-progress-cell{flex-direction:row;gap:6px;background:#f4f7f5;border:1px solid #dde5df;border-radius:8px;padding:3px 5px}
+  #view-atrasos .cq-delay-progress-cell>small,#view-atrasos .cq-delay-consumed-cell>small{font-size:9px}
+  #view-atrasos .cq-delay-card-circle .cq-delay-ring{flex:0 0 43px;width:43px;height:43px}
+  #view-atrasos .cq-delay-consumed-cell{padding:5px}
+  #view-atrasos .cq-delay-consumed-value strong{font-size:15px}
+}
+</style>
+
+<style id="cq-control-obras-indicador-conforme">
+/* Cinco indicadores en una sola fila para obras en curso. */
+#view-atrasos .cq-delay-kpis[data-count="5"]{grid-template-columns:repeat(5,minmax(0,1fr))}
+#view-atrasos .cq-delay-kpi.consumption-warn{background:#fce9e7;border-color:#efc3bf;color:#b52f35}
+#view-atrasos .cq-delay-kpi{display:flex;flex-direction:column;align-items:center;justify-content:space-between;gap:3px}
+#view-atrasos .cq-delay-kpi span{overflow-wrap:anywhere}
+#view-atrasos .cq-delay-consumed-cell.warn .cq-delay-compare-icon{font-size:20px;color:#c52e35}
+@media(max-width:550px){
+  #view-atrasos .cq-delay-kpis[data-count="5"] .cq-delay-kpi{min-height:58px;padding:7px 2px;box-sizing:border-box}
+  #view-atrasos .cq-delay-kpis[data-count="5"] .cq-delay-kpi span{font-size:8px;line-height:1.15}
+  #view-atrasos .cq-delay-kpis[data-count="5"] .cq-delay-kpi b{font-size:19px;margin-top:0}
+}
+</style>
+
+<style id="cq-control-obras-alerta-roja">
+#view-atrasos .cq-delay-warning-triangle{display:block;width:21px;height:21px;flex-shrink:0;color:#c52e35}
+#view-atrasos .cq-delay-consumed-cell.warn .cq-delay-compare-icon{display:inline-flex;align-items:center;justify-content:center}
+@media(min-width:701px) and (any-pointer:coarse){#view-atrasos .cq-delay-warning-triangle{width:26px;height:26px}}
+</style>
+
+<style id="cq-control-obras-seis-kpis">
+#view-atrasos .cq-delay-kpi.consumption-ok{background:#e5f4ea;border-color:#cbe7d4;color:#176a46}
+#view-atrasos .cq-delay-kpis[data-count="6"]{grid-template-columns:repeat(6,minmax(0,1fr))}
+@media(max-width:550px){
+  #view-atrasos .cq-delay-kpis[data-count="6"]{grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+  #view-atrasos .cq-delay-kpis[data-count="6"] .cq-delay-kpi{min-height:58px;padding:7px 4px;box-sizing:border-box}
+  #view-atrasos .cq-delay-kpis[data-count="6"] .cq-delay-kpi span{font-size:9px;line-height:1.15}
+  #view-atrasos .cq-delay-kpis[data-count="6"] .cq-delay-kpi b{font-size:20px;margin-top:0}
+}
+</style>
+
+<style id="cq-control-obras-opcion-a">
+/* Tabla compacta: una fila por obra y dos grupos de indicadores. */
+#view-atrasos #cq-delay-kpis.cq-delay-kpis{
+  display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:7px;
+}
+#view-atrasos .cq-control-kpi-group{min-width:0;overflow:hidden;border:1px solid #d7e4dc;border-radius:9px;background:#f5f8f6}
+#view-atrasos .cq-control-kpi-heading{text-transform:uppercase;text-align:center;font-size:11px;font-weight:800;color:#254537;line-height:1.3;background:#e0eee7;padding:6px 3px}
+#view-atrasos .cq-control-kpi-group.conforme .cq-control-kpi-heading{background:#d8efe1}
+#view-atrasos .cq-control-kpi-grid{display:grid;grid-template-columns:repeat(var(--cq-kpi-cols),minmax(0,1fr))}
+#view-atrasos #cq-delay-kpis .cq-delay-kpi{
+  min-height:56px;box-sizing:border-box;border:0;border-right:1px solid #e1e8e2;border-radius:0;padding:6px 2px;
+  justify-content:space-between;gap:3px;
+}
+#view-atrasos #cq-delay-kpis .cq-delay-kpi:last-child{border-right:0}
+#view-atrasos #cq-delay-kpis .cq-delay-kpi span{font-size:9px;line-height:1.15;overflow-wrap:anywhere}
+#view-atrasos #cq-delay-kpis .cq-delay-kpi b{font-size:22px;line-height:1;margin:0}
+#view-atrasos #cq-delay-rows{
+  display:block;--cq-control-cols:minmax(0,1.12fr) minmax(0,.89fr) minmax(0,.83fr) minmax(0,.86fr) minmax(0,1.42fr);
+  border:1px solid #dce5de;border-radius:9px;overflow:hidden;
+}
+#view-atrasos .cq-control-table-heading,#view-atrasos .cq-control-table-row{
+  display:grid;grid-template-columns:var(--cq-control-cols);gap:0;align-items:stretch;box-sizing:border-box;width:100%;text-align:center;
+}
+#view-atrasos .cq-control-table-heading{
+  padding:0 4px;background:#eaf1ed;color:#50665a;font-size:11px;font-weight:800;text-transform:uppercase;
+}
+#view-atrasos .cq-control-table-heading>span{padding:9px 2px;min-width:0}
+#view-atrasos .cq-control-table-heading>span:first-child{text-align:left;padding-left:6px}
+#view-atrasos .cq-control-table-row{
+  font:inherit;color:#254537;background:#fff;padding:5px 4px;border:0;border-bottom:1px solid #e5ebe6;border-radius:0;min-height:57px;cursor:pointer;
+}
+#view-atrasos .cq-control-table-row:last-child{border-bottom:0}
+#view-atrasos .cq-control-table-row:hover{background:#f4f9f6}
+#view-atrasos .cq-control-table-row:focus-visible{outline:2px solid #2e7d5e;outline-offset:-2px}
+#view-atrasos .cq-control-table-row>span{
+  min-width:0;display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:5px 3px;line-height:1.15;font-size:13px;
+  font-weight:750;font-variant-numeric:tabular-nums;overflow-wrap:normal;
+}
+#view-atrasos .cq-control-table-row>span+span{border-left:1px solid #edf1ed}
+#view-atrasos .cq-control-table-row .cq-control-work{
+  flex-direction:column;align-items:flex-start;text-align:left;gap:4px;padding-left:6px;
+}
+#view-atrasos .cq-control-work>b{font-size:15px;font-weight:800;overflow-wrap:anywhere;max-width:100%}
+#view-atrasos .cq-control-work>small{font-size:11px;color:#788a7e;font-weight:500;overflow-wrap:anywhere;max-width:100%}
+#view-atrasos .cq-control-execution{color:#32648a;text-wrap:wrap}
+#view-atrasos .cq-control-delay.late{color:#b52f35}
+#view-atrasos .cq-control-delay.ok{color:#176a46}
+#view-atrasos .cq-control-delay.finished{color:#325a7b}
+#view-atrasos .cq-control-delay.no_cert,#view-atrasos .cq-control-delay.missing{color:#78837c}
+#view-atrasos .cq-control-table-row .cq-control-progress{color:#263e33}
+#view-atrasos .cq-control-table-row .cq-control-consumed{gap:4px;border-radius:6px;padding:5px 2px;border-left:0}
+#view-atrasos .cq-control-consumed strong{font-weight:800;min-width:0;overflow-wrap:anywhere}
+#view-atrasos .cq-control-consumed.ok{color:#176a46;background:#e8f5ec}
+#view-atrasos .cq-control-consumed.warn{color:#b52f35;background:#fce9e7}
+#view-atrasos .cq-control-consumed.unknown{color:#7c887f}
+#view-atrasos .cq-control-symbol{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+#view-atrasos .cq-control-check{display:grid;place-items:center;width:17px;height:17px;background:#27854d;color:white;border-radius:50%;font-size:12px;font-weight:900;line-height:1}
+#view-atrasos .cq-control-symbol .cq-delay-warning-triangle{width:17px;height:17px}
+#view-atrasos .cq-delay-legend-warn{display:inline-flex;align-items:center;gap:3px}
+#view-atrasos .cq-delay-legend-warn .cq-delay-warning-triangle{width:12px;height:12px}
+@media(max-width:700px){
+  #view-atrasos #cq-delay-rows{--cq-control-cols:minmax(0,1.1fr) minmax(0,.86fr) minmax(0,.83fr) minmax(0,.84fr) minmax(0,1.43fr)}
+  #view-atrasos .cq-control-table-heading{font-size:9px;padding:0 2px}
+  #view-atrasos .cq-control-table-row{padding:4px 2px;min-height:51px}
+  #view-atrasos .cq-control-table-row>span{font-size:11px;padding:4px 2px}
+  #view-atrasos .cq-control-work>b{font-size:13px}
+  #view-atrasos .cq-control-work>small{font-size:10px}
+  #view-atrasos .cq-control-table-row .cq-control-work{padding-left:4px}
+  #view-atrasos .cq-control-table-row .cq-control-consumed{gap:3px;padding:4px 1px}
+  #view-atrasos .cq-control-symbol .cq-delay-warning-triangle,#view-atrasos .cq-control-check{width:14px;height:14px}
+  #view-atrasos .cq-control-check{font-size:10px}
+  #view-atrasos #cq-delay-kpis .cq-delay-kpi span{font-size:8px}
+  #view-atrasos #cq-delay-kpis .cq-delay-kpi b{font-size:19px}
+  #view-atrasos #cq-delay-kpis .cq-delay-kpi{min-height:50px}
+}
+@media(max-width:350px){
+  #view-atrasos .cq-control-table-row>span{font-size:10px}
+  #view-atrasos .cq-control-work>b{font-size:12px}
+  #view-atrasos .cq-control-work>small{font-size:9px}
+  #view-atrasos .cq-control-table-heading{font-size:8px}
+  #view-atrasos .cq-control-symbol .cq-delay-warning-triangle,#view-atrasos .cq-control-check{width:13px;height:13px}
+}
+@media(min-width:701px) and (any-pointer:coarse){
+  #view-atrasos .cq-control-table-heading{font-size:14px}
+  #view-atrasos .cq-control-table-row>span{font-size:17px}
+  #view-atrasos .cq-control-work>b{font-size:19px}
+  #view-atrasos .cq-control-work>small{font-size:14px}
+  #view-atrasos .cq-control-table-row{min-height:65px}
+  #view-atrasos .cq-control-symbol .cq-delay-warning-triangle,#view-atrasos .cq-control-check{width:22px;height:22px}
+  #view-atrasos .cq-control-check{font-size:15px}
+  #view-atrasos #cq-delay-kpis .cq-delay-kpi span{font-size:12px}
+  #view-atrasos #cq-delay-kpis .cq-delay-kpi b{font-size:24px}
+  #view-atrasos .cq-control-kpi-heading{font-size:13px}
 }
 </style>
