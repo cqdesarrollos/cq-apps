@@ -5808,17 +5808,32 @@ function setAv(snum,idx,val){
 function fmt(n){ return '$ ' + Math.round(n).toLocaleString('es-AR'); }
 
 // ─── CÁLCULOS ─────────────────────────────────────────────────────────────
+// El valor acordado de las tareas físicas conserva su ponderación original.
+// Conforme es un fondo residual, no una actividad ejecutada: no entra en el
+// numerador ni en el denominador del avance físico.
+function esTareaFisica(semNum,idx,it,conformeRef){
+  return !(conformeRef&&Number(conformeRef.semNum)===Number(semNum)&&conformeRef.idx===idx)
+    && !esNombreConforme(it&&it.desc);
+}
+function porcentajeFisico(dev,total){
+  return total>0?Math.max(0,Math.min(1,dev/total)):0;
+}
 function calcTotalRaw(){
-  let totalDev=0, obraTotal=0;
+  let totalDev=0, obraTotal=0, avanceDev=0, avanceTotal=0;
+  const conformeRef=findConformeTaskRef();
   getSemanas().forEach(s=>{
     getItems(s.num).forEach((it,i)=>{
       const av=getAv(s.num,i);
       const m=getMonto(s.num,i);
       totalDev+=m*av;
       obraTotal+=m;
+      if(esTareaFisica(s.num,i,it,conformeRef)){
+        avanceDev+=m*av;
+        avanceTotal+=m;
+      }
     });
   });
-  return { totalDev, obraTotal };
+  return { totalDev, obraTotal, avanceDev, avanceTotal };
 }
 function calcBrechaCertificada(rawPrecalculado){
   // Si hay dinero ya certificado que la estructura histórica de tareas no logra
@@ -5835,40 +5850,36 @@ function buildCalcContext(){
   return {raw,brecha};
 }
 function calcSemana(s, brechaPrecalculada){
-  let totalMonto=0, devengado=0;
+  let totalMonto=0, devengado=0, avanceDev=0, avanceTotal=0, tareasFisicas=0;
   let tieneConforme=false;
+  const conformeRef=findConformeTaskRef();
   getItems(s.num).forEach((it,i)=>{
     const av=getAv(s.num,i);
     const m=getMonto(s.num,i);
     totalMonto+=m;
     devengado+=m*av;
-    if(isConformeTask(s.num,i)) tieneConforme=true;
+    // La conciliación financiera conserva la misma tarea residual y fórmula.
+    if(conformeRef&&conformeRef.semNum===s.num&&conformeRef.idx===i) tieneConforme=true;
+    if(esTareaFisica(s.num,i,it,conformeRef)){
+      avanceDev+=m*av;
+      avanceTotal+=m;
+      tareasFisicas++;
+    }
   });
   if(tieneConforme) devengado += (brechaPrecalculada==null ? calcBrechaCertificada() : brechaPrecalculada);
   const devSeguro=Math.min(totalMonto,devengado);
-  return { totalMonto, devengado:devSeguro, pctSem: totalMonto>0?devSeguro/totalMonto:0 };
+  // Una semana exclusivamente de Conforme no tiene porcentaje de obra física.
+  const soloConforme=tieneConforme&&tareasFisicas===0;
+  return { totalMonto, devengado:devSeguro, avanceDev, avanceTotal,
+    pctSem:soloConforme?null:porcentajeFisico(avanceDev,avanceTotal), soloConforme };
 }
 function calcTotal(ctx){
   const c=ctx || buildCalcContext();
   const raw=c.raw;
+  // El devengado financiero mantiene exactamente su cálculo y conciliación.
   const totalDev=Math.min(raw.obraTotal, raw.totalDev + c.brecha);
-  let pctTotal=raw.obraTotal>0?totalDev/raw.obraTotal:0;
-  // El Conforme puede estar al 100% efectivo aunque su avance manual sea menor
-  // por adelantos descontados. Conciliar únicamente el porcentaje visual si
-  // el acuerdo está cancelado y toda la diferencia queda cubierta por el adelanto.
-  // Nunca alterar devengado, certificados, pagos, locks ni saldo contable.
-  if(pctTotal<1 && raw.obraTotal>0 && Number(state.acuerdo)>0 && Array.isArray(state.pagosFuera)){
-    const neto=Number(calcPagosFuera().neto)||0;
-    if(neto>0 && sumCertificados()+neto>=Number(state.acuerdo)-0.5 && totalDev+neto>=raw.obraTotal-0.5){
-      const co=calcConformeObra(c.brecha);
-      // Un adelanto no termina por sí solo una obra: las otras tareas con
-      // importe deben estar ejecutadas; sólo se corrige el residual de Conforme.
-      const restoCompleto=co.semNum!=null && getSemanas().every(sem=>getItems(sem.num).every((it,i)=>
-        (sem.num===co.semNum&&i===co.idx)||Math.abs(getMontoRaw(sem.num,i))<=0.5||getAv(sem.num,i)>=0.99));
-      if(restoCompleto && co.saldoAjustado<=0.5 && Number(co.avEfectivo)>=0.999) pctTotal=1;
-    }
-  }
-  return { totalDev, obraTotal:raw.obraTotal, pctTotal };
+  const pctTotal=porcentajeFisico(raw.avanceDev,raw.avanceTotal);
+  return { totalDev, obraTotal:raw.obraTotal, pctTotal, avanceDev:raw.avanceDev, avanceTotal:raw.avanceTotal };
 }
 
 // ─── CERTIFICADOS DE AVANCE ───────────────────────────────────────────────
@@ -6093,6 +6104,7 @@ function getAtrasoInfoActualObra(){
   semanas.forEach(s=>{
     // Avance físico real de la semana. Los ajustes financieros no cuentan como obra ejecutada.
     const real=calcSemana(s,0).pctSem;
+    if(real===null)return; // Solo Conforme: no es semana de ejecución física.
     if(real>=0.99) semComp++;
     else if(real>0) semParcial++;
     progresoSemanalReal.push(real);
@@ -6168,7 +6180,7 @@ function cqAtrasoRecord(meta,raw,constructores=[]){
   // La carpeta Terminadas es la autoridad de estado: obra archivada
   // individualmente o constructor archivado (sus obras salen del listado activo).
   const finished=!!(meta.terminado||c?.terminado);
-  const base={id,code,label:String(meta.label||meta.obraNum||id),constructor:String(c?.nombre||meta.constructor||''),finished,...cqCertDateRange(raw)};
+  const base={id,code,label:String(meta.label||meta.obraNum||id),constructor:String(c?.nombre||meta.constructor||''),finished,avanceFisicoVersion:1,...cqCertDateRange(raw)};
   if(!raw||typeof raw!=='object'||!raw.items||typeof raw.items!=='object')return {...base,pct:null,conformePct:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
   const previous=state,previousId=curObraId,previousMeta=cqAtrasoCalcMeta,previousCache=cqAtrasoCachedBase;
   try{
@@ -6216,7 +6228,7 @@ function showResumenAtrasos(){
   const hb=document.getElementById('header-home-btn');if(hb)hb.style.display='inline-flex';
   document.getElementById('view-atrasos').style.display='block';
   setHeaderForHome();renderResumenAtrasos();
-  if(isFirebaseEnabled()&&(cqAtrasosSyncState!=='ok'||cqAtrasosSharedRows?.some(r=>!Object.prototype.hasOwnProperty.call(r,'firstCertDate')||!Object.prototype.hasOwnProperty.call(r,'lastCertDate')||!Object.prototype.hasOwnProperty.call(r,'conformePct'))))cqScheduleAtrasosPublish();
+  if(isFirebaseEnabled()&&(cqAtrasosSyncState!=='ok'||cqAtrasosSharedRows?.some(r=>!Object.prototype.hasOwnProperty.call(r,'firstCertDate')||!Object.prototype.hasOwnProperty.call(r,'lastCertDate')||!Object.prototype.hasOwnProperty.call(r,'conformePct')||r.avanceFisicoVersion!==1)))cqScheduleAtrasosPublish();
 }
 function cqCompareConforme(row){
   const pct=row.pct==null?null:Number(row.pct);
@@ -6311,7 +6323,7 @@ async function cqPublishAtrasos(){
       for(const o of meta){
         const id=String(o.id),prev=oldMap.get(id);
         const baseline=cqRemoteObraBaselines.has(o.id)?cqRemoteObraBaselines.get(o.id):undefined;
-        const check=force||full||requested.has(id)||!prev||!Object.prototype.hasOwnProperty.call(prev,'firstCertDate')||!Object.prototype.hasOwnProperty.call(prev,'lastCertDate')||!Object.prototype.hasOwnProperty.call(prev,'conformePct');
+        const check=force||full||requested.has(id)||!prev||!Object.prototype.hasOwnProperty.call(prev,'firstCertDate')||!Object.prototype.hasOwnProperty.call(prev,'lastCertDate')||!Object.prototype.hasOwnProperty.call(prev,'conformePct')||prev.avanceFisicoVersion!==1;
         if(!check&&prev){rows.push(prev);continue;}
         const candidate=!force&&prev&&baseline!==undefined?cqAtrasoRecord(o,baseline,cons):null;
         if(!force&&prev&&candidate&&cqSame(candidate,prev)){rows.push(prev);continue;}
@@ -6516,6 +6528,7 @@ function renderKPIs(ctx){
 // ─── SEMANAS ──────────────────────────────────────────────────────────────
 
 function semStatus(pctSem){
+  if(pctSem===null)return {cls:'',badgeCls:'badge-pendiente',label:'Solo Conforme'};
   if(pctSem>=0.99) return {cls:'completa',badgeCls:'badge-completa',label:'Completa'};
   if(pctSem>0)     return {cls:'activa',  badgeCls:'badge-parcial', label:'En curso'};
   return             {cls:'',            badgeCls:'badge-pendiente',label:'Pendiente'};
@@ -6566,7 +6579,7 @@ function renderSemanas(){
         <button class="task-mini del" onclick="event.stopPropagation();marcarSemana(${s.num},0)">↺</button>
         <span class="chevron" id="chev-${s.num}">▼</span>
       </div>
-      <div class="semana-progbar"><div class="semana-progfill ${pctSem>=0.99?'completa':''}" style="width:${(pctSem*100).toFixed(0)}%"></div></div>
+      <div class="semana-progbar" style="${pctSem===null?'display:none':''}"><div class="semana-progfill ${pctSem>=0.99?'completa':''}" style="width:${(pctSem*100).toFixed(0)}%"></div></div>
       <div class="semana-items" id="si-${s.num}">
         <div class="week-value-row" onclick="event.stopPropagation()">
           <div class="week-value-copy">
@@ -6761,6 +6774,7 @@ function refreshSemana(snum,ctx){
   }
 
   const fill=block.querySelector('.semana-progfill');
+  fill.parentElement.style.display=pctSem===null?'none':'';
   fill.style.width=(pctSem*100).toFixed(0)+'%';
   fill.className='semana-progfill'+(pctSem>=0.99?' completa':'');
 }
@@ -7052,16 +7066,15 @@ function renderFinanzas(){
       <td class="r mono" style="color:${done?'#0A6E3A':'#2E7D5E'}">${fmt(devengado)}</td>
       <td class="r mono" style="color:#A8BFA8">${fmt(saldo)}</td>
       <td>
-        <span class="mono" style="font-size:11px;color:${done?'#0A6E3A':'#2E7D5E'}">${(pctSem*100).toFixed(0)}%</span>
+        ${pctSem===null?'—':`<span class="mono" style="font-size:11px;color:${done?'#0A6E3A':'#2E7D5E'}">${(pctSem*100).toFixed(0)}%</span>
         <div style="height:4px;background:#DDE8DE;border-radius:2px;margin-top:3px;overflow:hidden">
           <div style="height:100%;border-radius:2px;width:${(pctSem*100).toFixed(0)}%;background:${done?'#0A6E3A':'#2E7D5E'}"></div>
-        </div>
+        </div>`}
       </td>
     </tr>`;
   }).join('');
 
-  const avanceTotalSemanas = totalPagoMaxSemanas>0 ? totalDevengadoSemanas/totalPagoMaxSemanas : 0;
-  const avanceTotalPct = Math.max(0, Math.min(100, avanceTotalSemanas*100));
+  const avanceTotalPct = calcTotal(finCalcCtx).pctTotal*100;
 
   table.innerHTML = `<thead><tr>
     <th>Sem.</th><th>Etapa</th><th class="r">Pago máx.</th><th class="r">Devengado</th><th class="r">Saldo</th><th style="min-width:110px">Avance</th>
@@ -7073,8 +7086,8 @@ function renderFinanzas(){
     <td class="r mono pagos-total-num">${fmt(totalDevengadoSemanas)}</td>
     <td class="r mono pagos-total-num">${fmt(totalSaldoSemanas)}</td>
     <td class="pagos-total-avance">
-      <span class="mono pagos-total-pct">${avanceTotalPct.toFixed(0)}%</span>
-      <div class="pagos-total-bar"><div style="width:${avanceTotalPct.toFixed(0)}%"></div></div>
+      <span class="mono pagos-total-pct">${avanceTotalPct.toFixed(1)}%</span>
+      <div class="pagos-total-bar"><div style="width:${avanceTotalPct.toFixed(1)}%"></div></div>
     </td>
   </tr></tfoot>`;
 }
@@ -7098,13 +7111,13 @@ function construirDetalleSemanasShare(){
     const c=calcSemana(s,shareCalcCtx.brecha);
     const pagoMax=getPagoMax(s.num);
     const saldo=pagoMax-c.devengado;
-    const pct=Math.max(0,Math.min(1,c.pctSem||0));
+    const pct=c.pctSem;
     totalPagoMax+=pagoMax;
     totalDev+=c.devengado;
     totalSaldo+=saldo;
     return {sem:'S'+(s.displayNum||s.num),etapa:s.etapa||'',pagoMax,devengado:c.devengado,saldo,pct};
   });
-  const totalPct=totalPagoMax>0?Math.max(0,Math.min(1,totalDev/totalPagoMax)):0;
+  const totalPct=calcTotal(shareCalcCtx).pctTotal;
 
   const hoja=document.createElement('div');
   hoja.className='cq-fin-share-sheet';
@@ -7130,14 +7143,14 @@ function construirDetalleSemanasShare(){
           <td class="num money">${fmt(f.pagoMax)}</td>
           <td class="num money dev">${fmt(f.devengado)}</td>
           <td class="num money saldo">${fmt(f.saldo)}</td>
-          <td><div class="cq-fin-share-progress"><span class="cq-fin-share-pct">${Math.round(f.pct*100)}%</span><span class="cq-fin-share-bar"><span style="width:${Math.round(f.pct*100)}%"></span></span></div></td>
+          <td>${f.pct===null?'—':`<div class="cq-fin-share-progress"><span class="cq-fin-share-pct">${Math.round(f.pct*100)}%</span><span class="cq-fin-share-bar"><span style="width:${Math.round(f.pct*100)}%"></span></span></div>`}</td>
         </tr>`).join('')}</tbody>
         <tfoot><tr>
           <td></td><td class="etapa">TOTAL</td>
           <td class="num money">${fmt(totalPagoMax)}</td>
           <td class="num money">${fmt(totalDev)}</td>
           <td class="num money">${fmt(totalSaldo)}</td>
-          <td><div class="cq-fin-share-progress"><span class="cq-fin-share-pct">${Math.round(totalPct*100)}%</span><span class="cq-fin-share-bar"><span style="width:${Math.round(totalPct*100)}%"></span></span></div></td>
+          <td><div class="cq-fin-share-progress"><span class="cq-fin-share-pct">${(totalPct*100).toFixed(1)}%</span><span class="cq-fin-share-bar"><span style="width:${(totalPct*100).toFixed(1)}%"></span></span></div></td>
         </tr></tfoot>
       </table>
     </div>
@@ -7507,14 +7520,15 @@ function reportCalcForObra(o){
   const totalPagado=cert + pf.neto;
   const saldo=(st.acuerdo||0)-totalPagado;
   const semanas=getSemanas();
-  let completas=0;
+  let completas=0,totalSemanasFisicas=0;
   const rubros=[];
   semanas.forEach(s=>{
     const c=calcSemana(s,reportCtx.brecha);
+    if(c.pctSem!==null)totalSemanasFisicas++;
     if(c.pctSem>=0.99) completas++;
     if(c.devengado>0) rubros.push({nombre:s.etapa||('Semana '+s.num),devengado:c.devengado,total:c.totalMonto,pct:c.pctSem});
   });
-  return {obra:o,state:st,totalDev:total.totalDev,obraTotal:total.obraTotal,pct:total.pctTotal||0,pf,totalPagado,saldo,completas,totalSemanas:semanas.length,rubros};
+  return {obra:o,state:st,totalDev:total.totalDev,obraTotal:total.obraTotal,pct:total.pctTotal||0,avanceDev:total.avanceDev,avanceTotal:total.avanceTotal,pf,totalPagado,saldo,completas,totalSemanas:totalSemanasFisicas,rubros};
   }finally{state=oldState;cqAtrasoCalcMeta=oldMeta;cqAtrasoCachedBase=oldCache;}
 }
 function reportData(){return reportScopeObras().map(reportCalcForObra)}
@@ -7536,7 +7550,7 @@ function renderReporteAvance(){
   const totalDev=data.reduce((a,x)=>a+x.totalDev,0);
   const totalObra=data.reduce((a,x)=>a+x.obraTotal,0);
   const saldoTotal=data.reduce((a,x)=>a+x.saldo,0);
-  const avg=totalObra?totalDev/totalObra:0;
+  const avg=porcentajeFisico(data.reduce((a,x)=>a+x.avanceDev,0),data.reduce((a,x)=>a+x.avanceTotal,0));
   const completas=data.reduce((a,x)=>a+x.completas,0);
   const totSem=data.reduce((a,x)=>a+x.totalSemanas,0);
   const k=document.getElementById('report-kpis');
@@ -7568,12 +7582,12 @@ function renderReportConstructores(data){
   data.forEach(x=>{
     const c=constructoresConfig.find(cc=>cc.id===x.obra.constructorId)||{nombre:x.obra.constructor||'Sin constructor'};
     const id=c.id||c.nombre;
-    if(!by[id])by[id]={nombre:c.nombre,obras:0,totalDev:0,totalObra:0,saldo:0};
-    by[id].obras++;by[id].totalDev+=x.totalDev;by[id].totalObra+=x.obraTotal;by[id].saldo+=x.saldo;
+    if(!by[id])by[id]={nombre:c.nombre,obras:0,avanceDev:0,avanceTotal:0,saldo:0};
+    by[id].obras++;by[id].avanceDev+=x.avanceDev;by[id].avanceTotal+=x.avanceTotal;by[id].saldo+=x.saldo;
   });
-  const entries=Object.values(by).sort((a,b)=>(b.totalObra?b.totalDev/b.totalObra:0)-(a.totalObra?a.totalDev/a.totalObra:0));
+  const entries=Object.values(by).sort((a,b)=>porcentajeFisico(b.avanceDev,b.avanceTotal)-porcentajeFisico(a.avanceDev,a.avanceTotal));
   if(!entries.length){el.innerHTML='<div class="report-empty">Sin constructores para mostrar.</div>';return}
-  el.innerHTML=`<table class="report-table"><thead><tr><th>Constructor</th><th class="r">Obras</th><th class="r">Avance</th><th class="r">Saldo</th></tr></thead><tbody>${entries.map(x=>`<tr><td>${escHtml(x.nombre)}</td><td class="r">${x.obras}</td><td class="r">${(x.totalObra?x.totalDev/x.totalObra*100:0).toFixed(1)}%</td><td class="r">${fmt(x.saldo)}</td></tr>`).join('')}</tbody></table>`;
+  el.innerHTML=`<table class="report-table"><thead><tr><th>Constructor</th><th class="r">Obras</th><th class="r">Avance</th><th class="r">Saldo</th></tr></thead><tbody>${entries.map(x=>`<tr><td>${escHtml(x.nombre)}</td><td class="r">${x.obras}</td><td class="r">${(porcentajeFisico(x.avanceDev,x.avanceTotal)*100).toFixed(1)}%</td><td class="r">${fmt(x.saldo)}</td></tr>`).join('')}</tbody></table>`;
 }
 function renderReportFinanciero(data){
   const el=document.getElementById('report-financiero'); if(!el)return;
