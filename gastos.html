@@ -11269,82 +11269,10 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
   cqWrapHeavy('renderSemaforoPresupuesto',120);
   cqWrapHeavy('renderComparativoMensualExtra',120);
 
-  function cqActiveReportObrasFinal(){
-    try{return typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archived);}catch(e){return config.obras||[];}
-  }
-  function cqButtonObraIdFinal(btn){
-    if(btn.dataset.cqObraId)return btn.dataset.cqObraId;
-    const oc=btn.getAttribute('onclick')||'';
-    const m=oc.match(/toggleReporteObra\(['\"]([^'\"]+)['\"]\)/);
-    if(m){btn.dataset.cqObraId=m[1];return m[1];}
-    const list=cqActiveReportObrasFinal(),buttons=[...document.querySelectorAll('#reporte-obras-chips .rep-obra-chip:not(.rep-archive-toggle)')],i=buttons.indexOf(btn);
-    return i>=0&&list[i]?list[i].id:'';
-  }
-  function cqSetButtonVisualFinal(btn,on){
-    btn.classList.toggle('active',!!on);
-    btn.classList.toggle('cq-fast-selected',!!on);
-    btn.setAttribute('aria-pressed',on?'true':'false');
-  }
-  function cqCommitObraFinal(id,on){
-    if(typeof getReporteObrasSel==='function')getReporteObrasSel();
-    if(!Array.isArray(reporteObrasSel))reporteObrasSel=[];
-    reporteObrasSel=reporteObrasSel.filter(x=>x!==id);
-    if(on)reporteObrasSel.push(id);
-    if(typeof saveReporteObrasSel==='function')saveReporteObrasSel();
-  }
+  /* La selección usa exclusivamente el clic nativo del botón.
+     No se modifica estado ni aspecto durante pointerdown/desplazamiento. */
+  window.cqMarkReportSelectionBusy=function(){cqFastHeavyUntil=Date.now()+1300;};
 
-  let cqReportTimerFinal=0;
-  function cqScheduleReportFinal(){
-    clearTimeout(cqReportTimerFinal);
-    cqFastHeavyUntil=Date.now()+1300;
-    cqReportTimerFinal=setTimeout(()=>{
-      /* Dos frames completos garantizan que el tilde/color se vea ANTES del cálculo. */
-      requestAnimationFrame(()=>requestAnimationFrame(()=>{
-        try{if(typeof renderReporte==='function')renderReporte();}catch(e){console.warn('Reporte gastos:',e);}
-      }));
-    },35);
-  }
-
-  function cqInstallFastDelegationFinal(){
-    const box=document.getElementById('reporte-obras-chips');
-    if(!box||box.dataset.cqFastDelegation==='1')return;
-    box.dataset.cqFastDelegation='1';
-
-    /* pointerdown ocurre antes del click: la respuesta visual no espera ningún cálculo. */
-    box.addEventListener('pointerdown',function(ev){
-      const btn=ev.target.closest?.('.rep-obra-chip:not(.rep-archive-toggle)');if(!btn||!box.contains(btn))return;
-      const id=cqButtonObraIdFinal(btn);if(!id)return;
-      let sel=[];try{sel=getReporteObrasSel();}catch(e){}
-      const desired=!sel.includes(id);
-      btn.dataset.cqDesired=desired?'1':'0';
-      cqSetButtonVisualFinal(btn,desired);
-    },true);
-
-    /* Capturamos el click para que el onclick inline antiguo NO lance el render pesado. */
-    box.addEventListener('click',function(ev){
-      const btn=ev.target.closest?.('.rep-obra-chip:not(.rep-archive-toggle)');if(!btn||!box.contains(btn))return;
-      ev.preventDefault();ev.stopPropagation();ev.stopImmediatePropagation();
-      const id=cqButtonObraIdFinal(btn);if(!id)return;
-      let sel=[];try{sel=getReporteObrasSel();}catch(e){}
-      const desired=btn.dataset.cqDesired===''||btn.dataset.cqDesired==null?!sel.includes(id):btn.dataset.cqDesired==='1';
-      delete btn.dataset.cqDesired;
-      cqCommitObraFinal(id,desired);
-      cqSetButtonVisualFinal(btn,desired);
-      cqScheduleReportFinal();
-    },true);
-  }
-
-  const cqOldRenderChipsFinal=window.renderReporteObrasChips;
-  if(typeof cqOldRenderChipsFinal==='function'){
-    window.renderReporteObrasChips=function(){
-      const r=cqOldRenderChipsFinal.apply(this,arguments);
-      setTimeout(cqInstallFastDelegationFinal,0);
-      return r;
-    };
-    try{renderReporteObrasChips=window.renderReporteObrasChips;}catch(e){}
-  }
-  document.addEventListener('DOMContentLoaded',()=>setTimeout(cqInstallFastDelegationFinal,0));
-  setTimeout(cqInstallFastDelegationFinal,0);
 })();
 </script>
 
@@ -14426,90 +14354,82 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
 </style>
 <script id="cq-fast-obras-final">
 (function(){
-  /*
-    Al cambiar sólo la selección de obras NO hace falta reconstruir el combo de
-    rubros/subrubros. Esa reconstrucción recorre todos los gastos y era el punto
-    más costoso del clic. La salteamos una sola vez y mantenemos intacto el resto.
-  */
-  const rawInitReporteFilters = window.initReporteFilters;
-  let skipNextFilterInit = false;
-  if(typeof rawInitReporteFilters === 'function'){
-    window.initReporteFilters = function(){
+  const rawInitReporteFilters=window.initReporteFilters;
+  let skipNextFilterInit=false, renderTimer=0, renderFrame=0, revision=0;
+  if(typeof rawInitReporteFilters==='function'){
+    window.initReporteFilters=function(){
       if(skipNextFilterInit){
-        skipNextFilterInit = false;
+        skipNextFilterInit=false;
         return;
       }
-      return rawInitReporteFilters.apply(this, arguments);
+      return rawInitReporteFilters.apply(this,arguments);
     };
-    try{ initReporteFilters = window.initReporteFilters; }catch(e){}
+    try{initReporteFilters=window.initReporteFilters;}catch(e){}
   }
 
-  let renderTimer = 0;
-
-  function reporteVisibleObras(){
-    try{
-      if(typeof activeObras === 'function') return activeObras();
-      return (config.obras||[]).filter(o=>!o.archived);
-    }catch(e){
-      return (window.config?.obras||[]).filter(o=>!o.archived);
-    }
+  function validObras(){
+    try{return typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archived);}
+    catch(e){return [];}
   }
-
   function paintSelectionNow(){
-    const selected = new Set(Array.isArray(reporteObrasSel) ? reporteObrasSel : []);
-    const obras = reporteVisibleObras();
-    const buttons = document.querySelectorAll('#reporte-obras-chips .rep-obra-chip:not(.rep-archive-toggle)');
-    buttons.forEach((btn,i)=>{
-      const obra = obras[i];
-      if(!obra) return;
-      const on = selected.has(obra.id);
-      btn.classList.toggle('active', on);
-      btn.classList.toggle('cq-fast-selected', on);
-      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const selected=new Set(Array.isArray(reporteObrasSel)?reporteObrasSel:[]);
+    document.querySelectorAll('#reporte-obras-chips .rep-obra-chip').forEach(btn=>{
+      // Identidad explícita del control original, nunca por índice visual.
+      const match=(btn.getAttribute('onclick')||'').match(/^\s*toggleReporteObra\(['"]([^'"]+)['"]\)/);
+      if(!match)return;
+      const on=selected.has(match[1]);
+      btn.classList.toggle('active',on);
+      btn.classList.remove('cq-fast-selected','cq-click-pending');
+      btn.setAttribute('aria-pressed',String(on));
     });
   }
 
-  function scheduleLightReporteRefresh(){
+  function scheduleRefresh(){
+    const current=++revision;
     clearTimeout(renderTimer);
-    /*
-      90 ms deja al navegador pintar primero el botón. Si el usuario marca
-      varias obras seguidas, sólo se recalcula una vez al terminar la tanda.
-    */
-    renderTimer = setTimeout(function(){
-      skipNextFilterInit = true;
-      try{
-        if(typeof renderReporte === 'function') renderReporte();
-      }catch(e){
-        skipNextFilterInit = false;
-        console.warn('Reporte gastos · refresco de obras:', e);
-      }
-    },90);
+    if(renderFrame)cancelAnimationFrame(renderFrame);
+    // Pintar primero y hacer un solo cálculo cuando el usuario termina de marcar.
+    renderTimer=setTimeout(()=>{
+      renderFrame=requestAnimationFrame(()=>{
+        renderFrame=0;
+        if(current!==revision)return;
+        if(!document.getElementById('view-reporte')?.classList.contains('active')){
+          // Al volver a la solapa, showTab hace su render habitual.
+          return;
+        }
+        try{
+          window.cqMarkReportSelectionBusy?.();
+          // Los filtros se recalculan de forma habitual al cambiar rubro o período.
+          // En esta pasada se conserva la selección de filtros existente.
+          skipNextFilterInit=true;
+          if(typeof renderReporte==='function')renderReporte();
+          // El render original puede programar otro frame; no dejar un salto pendiente.
+          requestAnimationFrame(()=>setTimeout(()=>{skipNextFilterInit=false;},0));
+        }catch(e){skipNextFilterInit=false;console.warn('Reporte gastos:',e);}
+      });
+    },220);
   }
 
-  window.toggleReporteObra = function(id){
+  function commit(ids){
+    reporteObrasSel=[...new Set(ids)];
+    saveReporteObrasSel();
+    paintSelectionNow();
+    scheduleRefresh();
+  }
+  window.toggleReporteObra=function(id){
     try{
-      if(typeof getReporteObrasSel === 'function') getReporteObrasSel();
-      if(!Array.isArray(reporteObrasSel)) reporteObrasSel = [];
-
-      if(reporteObrasSel.includes(id)){
-        reporteObrasSel = reporteObrasSel.filter(x=>x!==id);
-      }else{
-        reporteObrasSel.push(id);
-      }
-
-      if(typeof saveReporteObrasSel === 'function') saveReporteObrasSel();
-
-      /* Feedback visual inmediato: no reconstruye DOM ni espera al reporte. */
-      paintSelectionNow();
-
-      /* El cálculo pesado queda desacoplado del clic. */
-      scheduleLightReporteRefresh();
-    }catch(e){
-      console.warn('Selección rápida de obra:',e);
-      try{ if(typeof renderReporte === 'function') renderReporte(); }catch(_e){}
-    }
+      const ids=getReporteObrasSel().slice();
+      if(!validObras().some(o=>o.id===id)&&!ids.includes(id))return;
+      commit(ids.includes(id)?ids.filter(x=>x!==id):[...ids,id]);
+    }catch(e){console.warn('Selección de obra:',e);}
   };
-  try{ toggleReporteObra = window.toggleReporteObra; }catch(e){}
+  window.selectAllReporteObras=function(){
+    try{commit(validObras().map(o=>o.id));}catch(e){console.warn(e);}
+  };
+  window.clearReporteObras=function(){
+    try{commit([]);}catch(e){console.warn(e);}
+  };
+  try{toggleReporteObra=window.toggleReporteObra;selectAllReporteObras=window.selectAllReporteObras;clearReporteObras=window.clearReporteObras;}catch(e){}
 })();
 </script>
 
@@ -15415,4 +15335,21 @@ body:not(.sin-obras-top){padding-top:var(--cq-header-h,58px)!important}
  #view-gastos>.sec-ttl>.sec-actions{width:100%!important}
 }
 
+</style>
+
+<style id="cq-d-correccion-selector-resumen-sync-v2">
+/* Indicador: se conserva el color/clase de sincronización; se oculta el carácter textual ·. */
+.hdr #sync-status.sync-dot{font-size:0!important;line-height:0!important;color:transparent!important;text-shadow:none!important;overflow:hidden!important;flex:0 0 auto!important}
+.hdr #sync-status.sync-dot::before,.hdr #sync-status.sync-dot::after{content:none!important;display:none!important}
+/* Resumen: título en línea propia y filtros debajo, sin solapamientos. */
+#view-resumen>.sec-ttl:first-child{display:grid!important;grid-template-columns:minmax(0,1fr)!important;grid-template-rows:auto auto!important;align-items:stretch!important;gap:9px!important}
+#view-resumen>.sec-ttl:first-child>span:first-child{white-space:normal!important;overflow:visible!important;text-overflow:clip!important;max-width:100%!important;line-height:1.25!important;overflow-wrap:normal!important;font-size:14px!important}
+#view-resumen>.sec-ttl:first-child>.sec-actions{display:flex!important;width:100%!important;min-width:0!important;max-width:none!important;justify-content:stretch!important;flex-wrap:wrap!important;gap:7px!important}
+#view-resumen>.sec-ttl:first-child>.sec-actions>.cq-monthmulti,#view-resumen>.sec-ttl:first-child>.sec-actions>#resumen-mes{flex:1 1 130px!important;width:auto!important;min-width:0!important;max-width:none!important}
+#view-resumen>.sec-ttl:first-child>.sec-actions>.btn-sm{flex:0 0 auto!important;max-width:100%!important;white-space:normal!important;padding:0 10px!important}
+@media(min-width:900px){#view-resumen>.sec-ttl:first-child{grid-template-columns:minmax(0,1fr) auto!important;grid-template-rows:auto!important;align-items:center!important}#view-resumen>.sec-ttl:first-child>.sec-actions{flex-wrap:nowrap!important}}
+/* Selector de reporte: sin transiciones lentas ni cambios con el dedo apoyado. */
+#view-reporte #reporte-obras-chips .rep-obra-chip{touch-action:pan-y!important;transition:none!important;animation:none!important;transform:none!important;box-shadow:none!important}
+#view-reporte .cq-d-report-toggle{touch-action:manipulation!important;transition:none!important;user-select:none!important;-webkit-tap-highlight-color:transparent}
+#view-reporte #reporte-obras-chips{contain:layout style}
 </style>
