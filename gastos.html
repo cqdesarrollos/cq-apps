@@ -2786,9 +2786,10 @@ function renderKPIs(){
   const obraCls=tipo==='oficina'?'cq-obra-oficina':(tipo==='acopio'?'cq-obra-acopio':'');
 
   document.getElementById('kpi-row').innerHTML=
-    `<div class="kpi"><div class="kpi-lbl">Total filtrado</div><div class="kpi-val">${fmt(totUSD,'usd')}</div><div class="kpi-sub">${filtroTxt}</div></div>
-     <div class="kpi cq-kpi-ars"><div class="kpi-lbl">Total filtrado $</div><div class="kpi-val">${fmt(totARS,'ars')}</div><div class="kpi-sub">${filtroTxt}</div></div>
-     <div class="kpi cq-kpi-obra ${obraCls}"><span class="cq-kpi-icon">${icon}</span><div class="kpi-lbl">OBRA ACTUAL</div><div class="kpi-val">${obraTxt}</div></div>`;
+    `<div class="kpi cq-money-kpi cq-money-usd"><span class="cq-money-badge">USD</span><div class="kpi-lbl">Dólares estadounidenses</div><div class="kpi-val">${fmt(totUSD,'usd')}</div><div class="kpi-sub">${filtroTxt}</div></div>
+     <div class="kpi cq-kpi-ars cq-money-kpi cq-money-ars"><span class="cq-money-badge">ARS</span><div class="kpi-lbl">Pesos argentinos</div><div class="kpi-val">${fmt(totARS,'ars')}</div><div class="kpi-sub">${filtroTxt}</div></div>
+     <div class="kpi cq-kpi-obra ${obraCls}"><span class="cq-kpi-icon">${icon}</span><div class="kpi-lbl">OBRA ACTUAL</div><div class="kpi-val">${obraTxt}</div></div>
+     <div class="cq-money-heading">TOTAL FILTRADO</div>`;
 }
 
 
@@ -3521,13 +3522,23 @@ function initReporteFilters(){
   catSel.innerHTML='<option value="all">Todos los rubros</option>'+Object.entries(CAT_LABELS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
   if(Object.keys(CAT_LABELS).includes(curCat))catSel.value=curCat;else catSel.value='all';
   const subs=[];
+  // Índice temporal: conserva la primera etiqueta de cada clave, sin volver
+  // a normalizar toda la lista por cada movimiento. No persiste datos.
+  const seenSubs=new Set(), rawSubs=new Set();
+  const addReporteSub=(raw)=>{
+    if(rawSubs.has(raw))return;
+    rawSubs.add(raw);
+    const sub=reporteSubrubroVisible(raw);
+    const key=reporteSubrubroKey(sub);
+    if(!seenSubs.has(key)){seenSubs.add(key);subs.push(sub);}
+  };
   if(catSel.value==='all'){
-    Object.values(config.subrubros||{}).forEach(arr=>(arr||[]).forEach(s=>{s=reporteSubrubroVisible(s);if(!subs.some(x=>reporteSubrubroKey(x)===reporteSubrubroKey(s)))subs.push(s)}));
+    Object.values(config.subrubros||{}).forEach(arr=>(arr||[]).forEach(addReporteSub));
     // also include subrubros actually loaded but not in config
-    config.obras.forEach(o=>{const s=repGetState(o.id);(s.gastos||[]).forEach(g=>{const sub=reporteSubrubroVisible(g.subrubro||g.concepto||'Sin subrubro');if(!subs.some(x=>reporteSubrubroKey(x)===reporteSubrubroKey(sub)))subs.push(sub)})});
+    config.obras.forEach(o=>{const s=repGetState(o.id);(s.gastos||[]).forEach(g=>addReporteSub(g.subrubro||g.concepto||'Sin subrubro'))});
   }else{
-    (config.subrubros[catSel.value]||[]).forEach(s=>{s=reporteSubrubroVisible(s);if(!subs.some(x=>reporteSubrubroKey(x)===reporteSubrubroKey(s)))subs.push(s)});
-    config.obras.forEach(o=>{const s=repGetState(o.id);(s.gastos||[]).filter(g=>g.cat===catSel.value).forEach(g=>{const sub=reporteSubrubroVisible(g.subrubro||g.concepto||'Sin subrubro');if(!subs.some(x=>reporteSubrubroKey(x)===reporteSubrubroKey(sub)))subs.push(sub)})});
+    (config.subrubros[catSel.value]||[]).forEach(addReporteSub);
+    config.obras.forEach(o=>{const s=repGetState(o.id);(s.gastos||[]).forEach(g=>{if(g.cat===catSel.value)addReporteSub(g.subrubro||g.concepto||'Sin subrubro')})});
   }
   subs.sort((a,b)=>String(a).localeCompare(String(b),'es',{sensitivity:'base'}));
   subSel.innerHTML='<option value="all">Todos los subrubros</option>'+subs.map(s=>`<option value="${String(s).replace(/"/g,'&quot;')}">${s}</option>`).join('');
@@ -3768,7 +3779,7 @@ function renderReporte(){
   const periodo=document.getElementById('reporte-mes')?.value||'Todo';
   const per=document.getElementById('reporte-periodo');if(per)per.textContent=periodo;
   const kpis=document.getElementById('reporte-kpis');
-  if(kpis)kpis.innerHTML=`<div class="rep-kpi"><div class="rep-kpi-l">Total USD</div><div class="rep-kpi-v">${fmt(totalUSD,'usd')}</div></div><div class="rep-kpi"><div class="rep-kpi-l">Total ARS</div><div class="rep-kpi-v">${fmt(totalARS,'ars')}</div></div>`;
+  if(kpis)kpis.innerHTML=`<div class="rep-kpi cq-money-report cq-money-usd"><span class="cq-money-badge">USD</span><div class="rep-kpi-l">Total en dólares</div><div class="rep-kpi-v">${fmt(totalUSD,'usd')}</div></div><div class="rep-kpi cq-money-report cq-money-ars"><span class="cq-money-badge">ARS</span><div class="rep-kpi-l">Total en pesos</div><div class="rep-kpi-v">${fmt(totalARS,'ars')}</div></div>`;
   renderReporteCategorias(byCat,totalUSD);
   renderReporteDonut(byCat,totalUSD);
   renderReporteEvolucion();
@@ -12780,6 +12791,9 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
   const rawShowTab=window.showTab;
   let reporteFrame=0,reporteTimer=0;
   window.showTab=function(t){
+    if(reporteFrame)cancelAnimationFrame(reporteFrame);
+    if(reporteTimer)clearTimeout(reporteTimer);
+    reporteFrame=0;reporteTimer=0;
     if(t!=='reporte' || typeof rawShowTab!=='function') return rawShowTab?.apply(this,arguments);
 
     const realRender=window.renderReporte;
@@ -12798,12 +12812,17 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
       try{renderReporte=oldGlobal||realRender}catch(e){}
     }
 
-    if(reporteFrame)cancelAnimationFrame(reporteFrame);
-    if(reporteTimer)clearTimeout(reporteTimer);
+    // Dar al navegador un ciclo de pintura completo antes de la preparación
+    // del reporte. Si se cambia de solapa, se cancela el trabajo pendiente.
     reporteFrame=requestAnimationFrame(function(){
-      reporteTimer=setTimeout(function(){
-        try{realRender&&realRender()}catch(e){console.error('Reporte gastos:',e)}
-      },0);
+      reporteFrame=requestAnimationFrame(function(){
+        reporteFrame=0;
+        reporteTimer=setTimeout(function(){
+          reporteTimer=0;
+          if(!document.getElementById('view-reporte')?.classList.contains('active'))return;
+          try{realRender&&realRender()}catch(e){console.error('Reporte gastos:',e)}
+        },32);
+      });
     });
     return out;
   };
@@ -15564,5 +15583,182 @@ body:not(.sin-obras-top){padding-top:var(--cq-header-h,58px)!important}
   #view-resumen #resumen-cats{grid-template-columns:repeat(2,minmax(0,1fr))!important}
   #view-resumen #resumen-cats>.card:only-child{grid-column:1/-1!important}
   #view-config .config-grid{grid-template-columns:minmax(0,1.35fr) minmax(0,1fr)!important}
+}
+</style>
+
+
+<!-- CQ · Identidad de moneda y navegación inmediata (teléfono y tablet) -->
+<style id="cq-d-currency-and-instant-tab">
+/* Moneda explícita y color consistente entre Gastos y Reporte de gastos. */
+#view-gastos #kpi-row .kpi:first-child .kpi-val,
+#view-reporte #reporte-kpis .rep-kpi:first-child .rep-kpi-v{color:#80f4c8!important}
+#view-gastos #kpi-row .kpi.cq-kpi-ars .kpi-val,
+#view-reporte #reporte-kpis .rep-kpi:nth-child(2) .rep-kpi-v{color:#acdcff!important}
+#view-gastos #kpi-row .kpi:first-child .kpi-lbl,
+#view-reporte #reporte-kpis .rep-kpi:first-child .rep-kpi-l{color:#c3f9e3!important}
+#view-gastos #kpi-row .kpi.cq-kpi-ars .kpi-lbl,
+#view-reporte #reporte-kpis .rep-kpi:nth-child(2) .rep-kpi-l{color:#d4eaff!important}
+/* Evitar que el subrayado anterior quede congelado al comenzar los cálculos. */
+body .hdr>.app-tabs .app-tab,
+body .hdr>.app-tabs .app-tab .txt{
+  transition:none!important;animation:none!important;
+}
+body .hdr>.app-tabs .app-tab:not(.active){box-shadow:none!important}
+body .hdr>.app-tabs .app-tab.active{box-shadow:inset 0 -3px var(--cq-d-accent)!important}
+body .hdr>.app-tabs #tb-gastos:not(.active){color:#e2ecfa!important}
+body .hdr>.app-tabs #tb-gastos:not(.active):hover{background:#ffffff12!important;color:#e2ecfa!important}
+</style>
+
+<!-- CQ · Opción E: encabezados financieros compactos, identidad de moneda -->
+<style id="cq-d-premium-money-v1">
+#view-gastos #kpi-row{
+  grid-template-columns:minmax(0,1fr) auto!important;
+  grid-template-rows:auto auto auto!important;
+  align-items:center!important;gap:6px 10px!important;
+  padding:13px 15px!important;border-radius:16px!important;
+  background:linear-gradient(128deg,#102746,#183853)!important;
+}
+#view-gastos #kpi-row .cq-money-heading{
+  grid-column:1!important;grid-row:1!important;
+  font-size:10px!important;letter-spacing:.095em;font-weight:750;
+  color:#acbfd6;line-height:1.2;
+}
+#view-gastos #kpi-row .cq-money-kpi{
+  display:grid!important;grid-column:1/-1!important;
+  grid-template-columns:40px minmax(0,1fr)!important;
+  grid-template-rows:auto auto!important;align-items:center!important;
+  gap:2px 10px!important;padding:5px 0 7px!important;
+  min-height:0!important;height:auto!important;width:100%!important;
+  margin:0!important;
+}
+#view-gastos #kpi-row .kpi.cq-money-usd:first-child{
+  grid-column:1/-1!important;grid-row:2!important;
+  border-bottom:1px solid #ffffff21!important;
+}
+#view-gastos #kpi-row .kpi.cq-money-ars{grid-column:1/-1!important;grid-row:3!important;padding-bottom:0!important}
+#view-gastos #kpi-row .cq-money-kpi .cq-money-badge{
+  grid-column:1;grid-row:1/3;align-self:center;justify-self:center;
+  width:40px;height:40px;display:grid;place-items:center;
+  border-radius:9px;font-size:11px;font-weight:800;letter-spacing:.04em;
+  box-sizing:border-box;
+}
+#view-gastos #kpi-row .cq-money-usd .cq-money-badge,
+#view-reporte #reporte-kpis .cq-money-usd .cq-money-badge{background:#174b40;color:#a8f4ca}
+#view-gastos #kpi-row .cq-money-ars .cq-money-badge,
+#view-reporte #reporte-kpis .cq-money-ars .cq-money-badge{background:#364a62;color:#d1e4fa}
+#view-gastos #kpi-row .cq-money-kpi.kpi .kpi-lbl{
+  grid-column:2;grid-row:1;text-transform:none!important;
+  font-size:11px!important;font-weight:600!important;letter-spacing:0!important;
+  margin:0!important;line-height:1.2!important;
+}
+#view-gastos #kpi-row .cq-money-kpi.kpi .kpi-val{
+  grid-column:2;grid-row:2;min-width:0!important;
+  line-height:1.12!important;letter-spacing:-.035em!important;
+  font-variant-numeric:tabular-nums;
+}
+#view-gastos #kpi-row .cq-money-usd.kpi:first-child .kpi-val{
+  color:#b0f8d1!important;font-size:clamp(22px,6.2vw,29px)!important;
+}
+#view-gastos #kpi-row .cq-money-ars.kpi .kpi-val{
+  color:#fff!important;font-size:clamp(18px,5vw,23px)!important;
+}
+#view-gastos #kpi-row .cq-money-usd.kpi .kpi-lbl{color:#a7d8c8!important}
+#view-gastos #kpi-row .cq-money-ars.kpi .kpi-lbl{color:#b3c5da!important}
+#view-gastos #kpi-row .kpi.cq-kpi-obra{
+  grid-column:2!important;grid-row:1!important;
+  min-height:0!important;height:auto!important;padding:5px 9px!important;
+  background:#ffffff12!important;border:1px solid #ffffff24!important;
+  border-radius:8px!important;gap:4px!important;
+  display:flex!important;flex-direction:row!important;justify-content:center!important;
+  align-items:center!important;max-width:100%!important;
+}
+#view-gastos #kpi-row .kpi.cq-kpi-obra .kpi-lbl{
+  font-size:8px!important;letter-spacing:.035em!important;margin:0!important;
+  color:#b9cce1!important;white-space:nowrap!important;
+}
+#view-gastos #kpi-row .kpi.cq-kpi-obra .kpi-val{
+  font-size:13px!important;color:white!important;line-height:1.15!important;
+  overflow-wrap:anywhere!important;
+}
+/* Reporte mantiene su identidad violeta, con el mismo sistema de monedas. */
+#view-reporte #reporte-kpis .rep-kpi.cq-money-report{
+  display:grid!important;grid-template-columns:30px minmax(0,1fr)!important;
+  grid-template-rows:auto auto!important;align-items:center!important;
+  gap:2px 7px!important;padding:8px!important;min-height:0!important;
+  height:auto!important;box-sizing:border-box!important;
+}
+#view-reporte #cq-reporte-compact-row #reporte-kpis .rep-kpi.cq-money-report{
+  display:grid!important;min-height:0!important;padding:8px!important;
+}
+#view-reporte #reporte-kpis .cq-money-report .cq-money-badge{
+  grid-column:1;grid-row:1/3;display:grid;place-items:center;
+  width:30px;height:30px;border-radius:7px;font-size:9px;font-weight:800;
+}
+#view-reporte #reporte-kpis .cq-money-report .rep-kpi-l{
+  grid-column:2;grid-row:1;letter-spacing:0!important;
+  text-transform:none!important;margin:0!important;line-height:1.1!important;
+}
+#view-reporte #reporte-kpis .cq-money-report .rep-kpi-v,
+#view-reporte #cq-reporte-compact-row #reporte-kpis .rep-kpi.cq-money-report .rep-kpi-v{
+  grid-column:2;grid-row:2;min-width:0!important;font-family:'Space Grotesk',Arial,sans-serif!important;
+  font-variant-numeric:tabular-nums;overflow:visible!important;white-space:normal!important;
+  overflow-wrap:anywhere!important;line-height:1.1!important;
+}
+#view-reporte #reporte-kpis .rep-kpi.cq-money-usd:first-child .rep-kpi-v{color:#b0f8d1!important}
+#view-reporte #reporte-kpis .rep-kpi.cq-money-ars:nth-child(2) .rep-kpi-v{color:#fff!important}
+#view-reporte #reporte-kpis .cq-money-usd .rep-kpi-l{color:#c3f9e3!important}
+#view-reporte #reporte-kpis .cq-money-ars .rep-kpi-l{color:#d4eaff!important}
+@media(max-width:450px){
+  #view-reporte #reporte-kpis .rep-kpi.cq-money-report,
+  #view-reporte #cq-reporte-compact-row #reporte-kpis .rep-kpi.cq-money-report{
+    grid-template-columns:minmax(0,1fr)!important;grid-template-rows:auto auto!important;
+    position:relative;gap:3px!important;padding:8px!important;
+  }
+  #view-reporte #reporte-kpis .cq-money-report .cq-money-badge{
+    grid-row:1;grid-column:1;justify-self:start;width:26px;height:18px;font-size:8px;
+  }
+  #view-reporte #reporte-kpis .cq-money-report .rep-kpi-l{
+    grid-row:1;grid-column:1;padding-left:31px;font-size:9px!important;
+  }
+  #view-reporte #reporte-kpis .cq-money-report .rep-kpi-v,
+  #view-reporte #cq-reporte-compact-row #reporte-kpis .rep-kpi.cq-money-report .rep-kpi-v{
+    grid-row:2;grid-column:1;font-size:clamp(11px,3.2vw,16px)!important;
+  }
+}
+/* Tablet/desktop: una banda horizontal equilibrada, sin tipografía gigante. */
+@media(min-width:700px) and (orientation:landscape), (min-width:1001px){
+  #view-gastos #kpi-row{
+    grid-template-columns:minmax(0,1fr) minmax(0,1.1fr) minmax(110px,.45fr)!important;
+    grid-template-rows:auto auto!important;gap:4px 14px!important;
+    padding:10px 15px!important;
+  }
+  #view-gastos #kpi-row .cq-money-heading{grid-column:1/3!important;grid-row:1!important;font-size:10px!important}
+  #view-gastos #kpi-row .kpi.cq-money-usd:first-child{
+    grid-column:1!important;grid-row:2!important;border:0!important;
+    padding:2px 12px 2px 0!important;
+  }
+  #view-gastos #kpi-row .kpi.cq-money-ars{
+    grid-column:2!important;grid-row:2!important;border-left:1px solid #ffffff21!important;
+    padding:2px 0 2px 12px!important;
+  }
+  #view-gastos #kpi-row .cq-money-kpi{grid-template-columns:34px minmax(0,1fr)!important;gap:2px 9px!important}
+  #view-gastos #kpi-row .cq-money-kpi .cq-money-badge{width:34px;height:34px;font-size:10px}
+  #view-gastos #kpi-row .cq-money-kpi.kpi .kpi-lbl{font-size:10px!important}
+  #view-gastos #kpi-row .kpi.cq-money-usd:first-child .kpi-val{font-size:clamp(19px,1.8vw,23px)!important}
+  #view-gastos #kpi-row .kpi.cq-money-ars .kpi-val{font-size:clamp(17px,1.6vw,21px)!important}
+  #view-gastos #kpi-row .kpi.cq-kpi-obra{
+    grid-column:3!important;grid-row:1/3!important;flex-direction:column!important;
+    padding:7px 10px!important;
+  }
+  #view-gastos #kpi-row .kpi.cq-kpi-obra .kpi-lbl{font-size:9px!important}
+  #view-gastos #kpi-row .kpi.cq-kpi-obra .kpi-val{font-size:16px!important}
+  #view-reporte #reporte-kpis .rep-kpi.cq-money-report,
+  #view-reporte #cq-reporte-compact-row #reporte-kpis .rep-kpi.cq-money-report{
+    min-height:0!important;padding:7px 9px!important;
+  }
+  #view-reporte #reporte-kpis .rep-kpi.cq-money-report .rep-kpi-l,
+  #view-reporte #cq-reporte-compact-row #reporte-kpis .rep-kpi.cq-money-report .rep-kpi-l{font-size:10px!important}
+  #view-reporte #reporte-kpis .rep-kpi.cq-money-report .rep-kpi-v,
+  #view-reporte #cq-reporte-compact-row #reporte-kpis .rep-kpi.cq-money-report .rep-kpi-v{font-size:clamp(15px,1.45vw,20px)!important}
 }
 </style>
