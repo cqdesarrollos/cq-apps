@@ -2885,7 +2885,7 @@ window.cqRevealInitialScreen=function(){
         </div>
         <div>
           <div style="font-size:10px;color:#7A9E82;text-align:right;margin-bottom:2px">SALDO NETO</div>
-          <div class="fuera-saldo" id="fuera-saldo-val">$ 0</div>
+          <div class="fuera-saldo" id="fuera-saldo-val">$ 0</div><span id="cq-fuera-net-tag" class="cq-fuera-net-tag" hidden></span>
         </div>
       </div>
       <div id="fuera-list"></div>
@@ -3887,6 +3887,8 @@ function cloneStateAsNewProject(plantilla,newMeta,tipo,metaModelo=null){
     if(w && Array.isArray(w.items)) nuevo.weekOverrides[num]={...w,items:w.items.map(it=>({...it,avance:0}))};
   });
   nuevo.pagosFuera=[];
+  // Los adicionales son propios de la obra modelo: no heredar su historial.
+  delete nuevo.acuerdoAdicionales;
   nuevo.certificados=[];
   nuevo.certLocks={};
   delete nuevo._backupAntesDosPlantas;
@@ -4013,6 +4015,7 @@ function buildCristianTwoStoryState(meta,old){
   nuevo.obraNum=old.obraNum||meta.obraNum||'';
   nuevo.acuerdo=Number(old.acuerdo)>0?Number(old.acuerdo):OBRA_ACORDADA_DEFAULT;
   nuevo.acuerdoComentario=old.acuerdoComentario||'';
+  if(Array.isArray(old.acuerdoAdicionales)) nuevo.acuerdoAdicionales=deepClone(old.acuerdoAdicionales);
   nuevo.itemsCQ=deepClone(old.itemsCQ||cloneDefaultCQ());
   nuevo.pagosFuera=deepClone(old.pagosFuera||[]);
   // Conserva el historial financiero de certificados, pero reinicia los locks porque cambió el esquema.
@@ -4178,6 +4181,7 @@ async function saveEditObra() {
     return true;
   }
   const meta = currentObra();
+  if(a>0&&a<=cqAcuerdoAdicionalTotal(state)){alert('El total debe superar la suma de los adicionales registrados.');return false;}
   state.constructor = constructorNombre;
   if (n) state.obraNum = n;
   if (a > 0) state.acuerdo = a;
@@ -4927,7 +4931,7 @@ function normalizeState(s, meta={}) {
   if(!s.weekOverrides) s.weekOverrides = {};
   if(!s.hiddenWeeks) s.hiddenWeeks = [];
   if(!Array.isArray(s.weekOrder)) s.weekOrder = [];
-  if(!s.acuerdo || s.acuerdo === 53000000) s.acuerdo = OBRA_ACORDADA_DEFAULT;
+  if(!s.acuerdo || (s.acuerdo === 53000000 && !Array.isArray(s.acuerdoAdicionales))) s.acuerdo = OBRA_ACORDADA_DEFAULT;
   if(typeof s.acuerdoComentario !== 'string') s.acuerdoComentario = '';
   if(!s.itemsCQ) s.itemsCQ = cloneDefaultCQ();
   if(!Array.isArray(s.certificados)) s.certificados=[];
@@ -5634,13 +5638,17 @@ function renderObraSwitch(){
   const baseVisibles = activeConstructorId ? obrasConfig.filter(o=>o.constructorId===activeConstructorId) : obrasConfig;
   const visibles = baseVisibles.filter(o=>!o.terminado || o.id===curObraId);
   const cons = constructoresConfig.find(c=>c.id===activeConstructorId);
-  const navBtns = `<button class="obra-btn manage" onclick="showHome()">⌂ Inicio</button>` +
-    (activeConstructorId ? `<button class="obra-btn manage" onclick="openConstructor('${activeConstructorId}')">← ${escHtml(cons?.nombre || 'Constructor')}</button>` : '');
-  el.innerHTML = navBtns + visibles.map(o =>
-    `<button class="obra-btn obra-colored ${o.id===curObraId?'active':''}" ${obraBtnStyle(o)} onclick="switchObra('${o.id}')">${escHtml(o.label)}</button>`
-  ).join('') +
-  `<button class="obra-btn manage" onclick="openEditObra()">✏ Editar actual</button>
-   <button class="obra-btn danger" onclick="deleteCurrentObra()">Eliminar actual</button>`;
+  // Opción A: navegación jerárquica, acciones de edición y selector de obra.
+  const navIcon = (paths) => `<svg class="cq-work-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths}</svg>`;
+  const homeIcon=navIcon('<path d="m3 10 9-7 9 7v10h-6v-6H9v6H3z"/>');
+  const editIcon=navIcon('<path d="m14 5 5 5M4 20l4-1 12-12-4-4L4 15z"/>');
+  const deleteIcon=navIcon('<path d="M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>');
+  const navBtns = `<button class="obra-btn manage cq-work-home" onclick="showHome()">${homeIcon}<span>Inicio</span></button>` +
+    (activeConstructorId ? `<span class="cq-work-nav-separator" aria-hidden="true">›</span><button class="obra-btn manage cq-work-constructor" onclick="openConstructor('${activeConstructorId}')"><span>${escHtml(cons?.nombre || 'Constructor')}</span></button>` : '');
+  el.innerHTML = `<div class="cq-work-nav-path" aria-label="Navegación">${navBtns}</div><div class="cq-work-nav-actions" aria-label="Acciones de la obra"><button class="obra-btn manage" onclick="openEditObra()" title="Editar obra actual">${editIcon}<span>Editar</span></button>
+   <button class="obra-btn danger" onclick="deleteCurrentObra()" title="Eliminar obra actual">${deleteIcon}<span>Eliminar</span></button></div><div class="cq-work-nav-list" aria-label="Obras del constructor">${visibles.map(o =>
+    `<button class="obra-btn obra-colored ${o.id===curObraId?'active':''}" ${obraBtnStyle(o)} onclick="switchObra('${o.id}')" ${o.id===curObraId?'aria-current="page"':''}>${escHtml(o.label)}</button>`
+  ).join('')}</div>`;
 }
 
 function openAdminObras(){
@@ -6854,46 +6862,100 @@ function refreshAll(){
 }
 
 // ─── ACUERDO & CQ ─────────────────────────────────────────────────────────
+// Los certificados existentes quedan intactos. El total state.acuerdo continúa
+// siendo la fuente de todos los saldos; el desglose nunca se suma dos veces.
+function cqAcuerdoAdicionales(st=state){
+  return Array.isArray(st.acuerdoAdicionales)?st.acuerdoAdicionales.filter(x=>x&&Number.isFinite(Number(x.monto))&&Number(x.monto)>0):[];
+}
+function cqAcuerdoAdicionalTotal(st=state){
+  return cqAcuerdoAdicionales(st).reduce((a,x)=>a+Number(x.monto),0);
+}
+function cqAcuerdoBase(st=state){return Number(st.acuerdo)-cqAcuerdoAdicionalTotal(st);}
 function renderCardAcuerdo(){
-  const ac = state.acuerdo;
-  const comentario = state.acuerdoComentario || '';
-  document.getElementById('card-acuerdo').innerHTML = `
+  const ac=Number(state.acuerdo), base=cqAcuerdoBase(), comentario=state.acuerdoComentario||'';
+  const adicionales=cqAcuerdoAdicionales();
+  document.getElementById('card-acuerdo').innerHTML=`
     <div class="fin-card-title">Acuerdo con el constructor</div>
-    <div class="fin-row">
-      <span class="fin-row-label">Monto acordado${comentario ? `<small style="display:block;margin-top:4px;font-size:10px;font-weight:500;color:#7B887E;line-height:1.3">💬 ${escHtml(comentario)}</small>` : ''}</span>
-      <span class="fin-row-val" style="display:flex;align-items:center;gap:8px">
-        <span id="acuerdo-val">${fmt(ac)}</span>
-        <button onclick="editAcuerdo()" style="background:#F2F7F3;border:1px solid #DDE8DE;border-radius:5px;padding:2px 8px;font-size:10px;font-weight:700;color:#3D5A42;cursor:pointer">✏ Editar</button>
-      </span>
+    <div class="fin-row cq-agreement-base"><span class="fin-row-label">Monto acordado</span>
+      <span class="fin-row-val">${fmt(base)}</span><button class="cq-fin-mini" onclick="editAcuerdo()" title="Editar monto acordado">✎ Editar</button>
     </div>
-    <div id="acuerdo-edit-row" style="display:none;padding:8px 0;gap:8px;align-items:center;flex-wrap:wrap">
-      <input type="number" id="acuerdo-input" value="${ac}" min="0" step="100000"
-        style="background:#F7F6F3;border:1px solid #DDE8DE;border-radius:6px;padding:7px 10px;font-size:13px;color:#1C2B22;outline:none;width:160px;font-family:'Space Grotesk',sans-serif">
-      <input type="text" id="acuerdo-comentario-input" value="${escHtml(comentario)}" placeholder="Comentario (opcional)"
-        style="background:#F7F6F3;border:1px solid #DDE8DE;border-radius:6px;padding:7px 10px;font-size:12px;color:#1C2B22;outline:none;min-width:220px;flex:1;font-family:'Space Grotesk',sans-serif">
-      <button onclick="saveAcuerdo()" style="background:#1C3D35;color:#fff;border:none;border-radius:6px;padding:7px 14px;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:12px;cursor:pointer">Guardar</button>
-      <button onclick="cancelAcuerdo()" style="background:#F2F7F3;border:1px solid #DDE8DE;border-radius:6px;padding:7px 12px;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:12px;cursor:pointer;color:#3D5A42">Cancelar</button>
+    ${comentario?`<div class="cq-agreement-note">💬 ${escHtml(comentario)}</div>`:''}
+    <div id="acuerdo-edit-row" class="cq-agreement-form" style="display:none">
+      <label>Monto base<input type="number" id="acuerdo-input" value="${base}" min="1" step="1" inputmode="numeric"></label>
+      <label>Comentario<input type="text" id="acuerdo-comentario-input" value="${escHtml(comentario)}" placeholder="Comentario (opcional)"></label>
+      <div class="cq-agreement-form-actions"><button onclick="saveAcuerdo()" class="cq-fin-primary">Guardar</button><button onclick="cancelAcuerdo()" class="cq-fin-mini">Cancelar</button></div>
+    </div>
+    <div class="cq-agreement-add-header"><span>Adicionales</span><button class="cq-fin-mini" onclick="editAcuerdoAdicional(-1)">＋ Agregar adicional</button></div>
+    ${adicionales.length?adicionales.map((x,i)=>`<div class="cq-agreement-extra"><span class="cq-agreement-motive">${escHtml(x.motivo||'Sin motivo')}</span><strong>+ ${fmt(Number(x.monto))}</strong><span class="cq-agreement-edit-actions"><button class="cq-fin-mini cq-fin-icon" onclick="editAcuerdoAdicional(${i})" title="Editar adicional" aria-label="Editar adicional">✎</button><button class="cq-fin-mini cq-fin-icon cq-fin-danger" onclick="deleteAcuerdoAdicional(${i})" title="Eliminar adicional" aria-label="Eliminar adicional">✕</button></span></div>`).join(''):'<small class="cq-agreement-empty">Sin adicionales registrados</small>'}
+    <div class="cq-agreement-form" id="acuerdo-adicional-form" style="display:none">
+      <input type="hidden" id="acuerdo-adicional-index" value="-1">
+      <label>Importe adicional ($)<input id="acuerdo-adicional-monto" type="number" min="1" step="1" inputmode="numeric" placeholder="700000"></label>
+      <label>Motivo del adicional<input id="acuerdo-adicional-motivo" type="text" placeholder="Ej.: Escalones de ingreso" maxlength="300"></label>
+      <div class="cq-agreement-form-actions"><button class="cq-fin-primary" onclick="saveAcuerdoAdicional()">Guardar adicional</button><button class="cq-fin-mini" onclick="cancelAcuerdoAdicional()">Cancelar</button></div>
     </div>
     <div class="fin-row total"><span class="fin-row-label">Total a pagar</span><span class="fin-row-val" id="acuerdo-total">${fmt(ac)}</span></div>`;
 }
-
 function editAcuerdo(){
-  document.getElementById('acuerdo-edit-row').style.display='flex';
+  cancelAcuerdoAdicional();
+  document.getElementById('acuerdo-edit-row').style.display='grid';
   document.getElementById('acuerdo-input').focus();
 }
-function cancelAcuerdo(){
-  document.getElementById('acuerdo-edit-row').style.display='none';
+function cancelAcuerdo(){document.getElementById('acuerdo-edit-row').style.display='none';}
+function cancelAcuerdoAdicional(){document.getElementById('acuerdo-adicional-form').style.display='none';}
+function cqAcuerdoPuedeGuardar(){
+  if(isFirebaseEnabled()&&!cqFirebaseWriteAllowed()){alert('Esperá que Firebase termine de sincronizar.');return false;}
+  return true;
 }
-function saveAcuerdo(){
-  const v = parseFloat(document.getElementById('acuerdo-input').value);
-  if(!v || v<=0){ alert('Ingresá un monto válido.'); return; }
-  state.acuerdo = v;
-  state.acuerdoComentario = (document.getElementById('acuerdo-comentario-input')?.value || '').trim();
+function cqAcuerdoActualizar(){
   persist();
-  document.getElementById('acuerdo-edit-row').style.display='none';
-  renderCardAcuerdo();
   renderFinanzas();
   renderKPIs();
+  refreshConformeTaskUI();
+}
+function saveAcuerdo(){
+  if(!cqAcuerdoPuedeGuardar())return;
+  const v=Number(document.getElementById('acuerdo-input').value);
+  const total=v+cqAcuerdoAdicionalTotal();
+  if(!Number.isFinite(v)||v<=0||!Number.isSafeInteger(Math.round(total))){alert('Ingresá un monto válido.');return;}
+  state.acuerdo=total;
+  state.acuerdoComentario=(document.getElementById('acuerdo-comentario-input')?.value||'').trim();
+  cqAcuerdoActualizar();
+}
+function editAcuerdoAdicional(index){
+  cancelAcuerdo();
+  const x=cqAcuerdoAdicionales()[index];
+  document.getElementById('acuerdo-adicional-index').value=String(index);
+  document.getElementById('acuerdo-adicional-monto').value=x?Number(x.monto):'';
+  document.getElementById('acuerdo-adicional-motivo').value=x?String(x.motivo||''):'';
+  document.getElementById('acuerdo-adicional-form').style.display='grid';
+  document.getElementById('acuerdo-adicional-monto').focus();
+}
+function saveAcuerdoAdicional(){
+  if(!cqAcuerdoPuedeGuardar())return;
+  const index=Number(document.getElementById('acuerdo-adicional-index').value);
+  const monto=Number(document.getElementById('acuerdo-adicional-monto').value);
+  const motivo=document.getElementById('acuerdo-adicional-motivo').value.trim();
+  const list=cqAcuerdoAdicionales().slice(), base=cqAcuerdoBase();
+  if(!Number.isSafeInteger(monto)||monto<=0){alert('Ingresá un importe positivo en pesos.');return;}
+  if(!motivo){alert('Ingresá el motivo del adicional.');return;}
+  if(index!==-1&&(!Number.isInteger(index)||!list[index])){alert('No se encontró este adicional.');return;}
+  const entry={...(list[index]||{}),monto,motivo};
+  if(index===-1)list.push({...entry,id:Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8)});
+  else list[index]=entry;
+  const total=base+list.reduce((a,x)=>a+Number(x.monto),0);
+  if(!Number.isFinite(total)||total<=0||!Number.isSafeInteger(Math.round(total))){alert('Total inválido.');return;}
+  state.acuerdoAdicionales=list;
+  state.acuerdo=total;
+  cqAcuerdoActualizar();
+}
+function deleteAcuerdoAdicional(index){
+  if(!cqAcuerdoPuedeGuardar())return;
+  const list=cqAcuerdoAdicionales().slice(),base=cqAcuerdoBase(),x=list[index];
+  if(!x||!confirm('¿Eliminar el adicional de '+fmt(Number(x.monto))+' por '+x.motivo+'? Se descontará del acuerdo.'))return;
+  list.splice(index,1);
+  state.acuerdoAdicionales=list;
+  state.acuerdo=base+list.reduce((a,x)=>a+Number(x.monto),0);
+  cqAcuerdoActualizar();
 }
 
 function renderCardCQ(){
@@ -7051,7 +7113,11 @@ function renderFinanzas(){
   // neto fuera
   const netoColor = pf.neto > 0 ? '#C0392B' : pf.neto < 0 ? '#0A6E3A' : '#7A9E82';
   document.getElementById('fuera-saldo-val').style.color = netoColor;
-  document.getElementById('fuera-saldo-val').textContent = (pf.neto>=0?'+':'')+fmt(pf.neto) + (pf.neto>0?' (en contra)':pf.neto<0?' (a favor)':'');
+  document.getElementById('fuera-saldo-val').textContent=(pf.neto>0?'+ ':pf.neto<0?'− ':'')+fmt(Math.abs(pf.neto));
+  const netTag=document.getElementById('cq-fuera-net-tag');
+  netTag.hidden=pf.neto===0;
+  netTag.className='cq-fuera-net-tag '+(pf.neto>0?'tag-ec':'tag-af');
+  netTag.textContent=pf.neto>0?'En contra':'A favor';
 
   // Lista pagos fuera
   const allPF = [...state.pagosFuera];
@@ -7066,7 +7132,7 @@ function renderFinanzas(){
         <td>${p.concepto}</td>
         <td><span class="${p.tipo==='favor'?'tag-af':'tag-ec'}">${p.tipo==='favor'?'A favor':'En contra'}</span></td>
         <td class="r mono" style="color:${p.tipo==='favor'?'#0A6E3A':'#C0392B'}">${p.tipo==='favor'?'-':'+'}${fmt(p.monto)}</td>
-        <td class="r">${p.editable!==false?`<button class="btn-mini-edit" onclick="editPagoFuera('${p.id}')">Modificar</button> <button class="btn-danger-sm" onclick="deletePagoFuera('${p.id}')">✕</button>`:'<span style="color:#DDE8DE;font-size:11px">base</span>'}</td>
+        <td class="r cq-pf-actions">${p.editable!==false?`<button class="btn-mini-edit" onclick="editPagoFuera('${p.id}')" title="Modificar pago" aria-label="Modificar pago">✎</button> <button class="btn-danger-sm" onclick="deletePagoFuera('${p.id}')" title="Eliminar pago" aria-label="Eliminar pago">✕</button>`:'<span style="color:#DDE8DE;font-size:11px">base</span>'}</td>
       </tr>`).join('')}</tbody>
     </table>`;
   }
@@ -9110,6 +9176,7 @@ html.cq-employee-readonly-avances [onclick*="editSemana"],
 html.cq-employee-readonly-avances [onclick*="deleteSemana"],
 html.cq-employee-readonly-avances [onclick*="editAcuerdo"],
 html.cq-employee-readonly-avances [onclick*="saveAcuerdo"],
+html.cq-employee-readonly-avances [onclick*="deleteAcuerdoAdicional"],
 html.cq-employee-readonly-avances [onclick*="editItemCQ"],
 html.cq-employee-readonly-avances [onclick*="deleteItemCQ"],
 html.cq-employee-readonly-avances [onclick*="saveItemCQ"],
@@ -9147,7 +9214,7 @@ html.cq-employee-readonly-avances .avance-input{
     "backupNow","restoreBackup","openNuevaObra","openEditObra","saveEditObra","deleteCurrentObra",
     "moveObra","marcarTodo","marcarSemana","toggleCheck","editTarea","deleteTarea","editMonto",
     "addTarea","toggleTerminado","addSemana","restaurarRubrosBase","addItemCQ","editarCertificado",
-    "eliminarCertificado","editSemana","deleteSemana","editAcuerdo","saveAcuerdo","editItemCQ",
+    "eliminarCertificado","editSemana","deleteSemana","editAcuerdo","saveAcuerdo","editAcuerdoAdicional","saveAcuerdoAdicional","deleteAcuerdoAdicional","editItemCQ",
     "deleteItemCQ","saveItemCQ","editPagoFuera","deletePagoFuera","addConstructor","deleteConstructor",
     "moveConstructor","persist","persistConfig","setAv","onAvanceInput"
   ];
@@ -13576,5 +13643,174 @@ body .header .header-right #firebase-status.local{background:#eff2f0!important;c
     word-break:normal;
     letter-spacing:0;
   }
+}
+</style>
+
+<style id="cq-finanzas-acuerdo-adicionales">
+#view-finanzas .fin-grid{align-items:start!important}
+#view-finanzas .fin-card#card-acuerdo{min-width:0;overflow:hidden}
+#view-finanzas #card-acuerdo .cq-agreement-base{display:grid!important;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:6px!important}
+#view-finanzas #card-acuerdo .cq-agreement-base .fin-row-val{white-space:nowrap}
+#view-finanzas .cq-agreement-note{padding:7px 9px;border-radius:6px;background:#eef2f3;color:#52645c;font-size:clamp(10px,1.15vw,14px);line-height:1.4;overflow-wrap:anywhere;margin-bottom:6px}
+#view-finanzas .cq-agreement-add-header{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:8px 0 5px;font-size:clamp(10px,1.15vw,14px);color:#526d60;font-weight:750}
+#view-finanzas .cq-fin-mini,#view-finanzas .cq-fin-primary{border:1px solid #a8cbb9;background:#eef6f1;color:#21563f;padding:5px 8px;border-radius:6px;font:inherit;font-size:clamp(9px,1.05vw,13px);font-weight:720;line-height:1.2;cursor:pointer;white-space:nowrap}
+#view-finanzas .cq-fin-primary{background:#187752;border-color:#187752;color:#fff}
+#view-finanzas .cq-fin-danger{color:#ab3934;border-color:#e5b2ae;background:#fff7f6}
+#view-finanzas .cq-fin-icon{padding:4px 6px}
+#view-finanzas .cq-agreement-extra{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:6px;padding:8px 0;border-bottom:1px solid #e7eee9;font-size:clamp(10px,1.15vw,14px)}
+#view-finanzas .cq-agreement-motive{overflow-wrap:anywhere;line-height:1.25;color:#3d5548}
+#view-finanzas .cq-agreement-extra strong{color:#176a46;white-space:nowrap;font-variant-numeric:tabular-nums}
+#view-finanzas .cq-agreement-edit-actions{display:flex;gap:3px}
+#view-finanzas .cq-agreement-empty{display:block;color:#85948b;font-size:clamp(9px,1vw,12px);padding:5px 0 8px}
+#view-finanzas .cq-agreement-form{grid-template-columns:1fr;gap:8px;background:#f3f8f5;border:1px solid #dce9e1;border-radius:8px;padding:9px;margin:6px 0}
+#view-finanzas .cq-agreement-form label{display:grid;gap:4px;font-size:clamp(10px,1.1vw,13px);color:#355a49;font-weight:700;min-width:0}
+#view-finanzas .cq-agreement-form input:not([type=hidden]){box-sizing:border-box;min-width:0;width:100%;padding:8px;border:1px solid #c7d8ce;border-radius:5px;background:white;font:inherit;font-size:13px;color:#253d33}
+#view-finanzas .cq-agreement-form-actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
+#view-finanzas #card-acuerdo .fin-row.total,#view-finanzas .fin-row.saldo{background:#e9f5ed;border-radius:7px;padding-inline:8px!important;margin-top:6px}
+@media(max-width:700px){
+  #view-finanzas .fin-grid{grid-template-columns:minmax(0,1fr)!important}
+  #view-finanzas #card-acuerdo .fin-row-label{font-size:10px!important}
+  #view-finanzas #card-acuerdo .fin-row-val{font-size:12px!important}
+}
+</style>
+
+<style id="cq-finanzas-navegacion-visual">
+/* Barra de navegación clara, con la obra actual y las acciones diferenciadas. */
+body.cq-obra-mode #obra-switch:not(.home-hidden){
+  background:#f7faf8!important;border-bottom:1px solid #dce7df!important;
+  display:flex!important;flex-wrap:wrap!important;gap:7px!important;justify-content:space-between!important;
+  overflow:visible!important;min-height:0!important;padding:8px 10px!important;box-sizing:border-box!important;
+}
+body.cq-obra-mode #obra-switch .cq-work-nav-path,
+body.cq-obra-mode #obra-switch .cq-work-nav-list,
+body.cq-obra-mode #obra-switch .cq-work-nav-actions{
+  display:flex;flex-wrap:wrap;align-items:center;gap:5px;min-width:0;
+}
+body.cq-obra-mode #obra-switch .cq-work-nav-list{flex:1 1 auto}
+body.cq-obra-mode #obra-switch .cq-work-nav-path{flex:0 0 auto}
+body.cq-obra-mode #obra-switch .cq-work-nav-actions{margin-left:auto}
+body.cq-obra-mode #obra-switch .obra-btn{
+  width:auto!important;flex:0 0 auto!important;min-width:0!important;height:auto!important;min-height:30px!important;
+  border-radius:7px!important;padding:6px 9px!important;font-size:clamp(9px,1.2vw,13px)!important;
+  font-weight:700!important;line-height:1.15!important;white-space:nowrap!important;overflow:visible!important;
+  box-shadow:none!important;
+}
+body.cq-obra-mode #obra-switch .cq-work-nav-path .obra-btn{background:transparent!important;border-color:#d5e0d8!important;color:#26473a!important}
+body.cq-obra-mode #obra-switch .obra-btn.obra-colored:not(.active){background:#fff!important;border-color:#b9cdc2!important;color:#38594a!important}
+body.cq-obra-mode #obra-switch .obra-btn.obra-colored.active{background:#087748!important;border-color:#087748!important;color:white!important}
+body.cq-obra-mode #obra-switch .cq-work-nav-actions .obra-btn.manage{background:#e9f4ed!important;border-color:#a8c9b7!important;color:#206143!important}
+body.cq-obra-mode #obra-switch .cq-work-nav-actions .obra-btn.danger{background:#fff7f6!important;border-color:#e5b2ae!important;color:#ab3934!important}
+body.cq-obra-mode .header .tab-btn.active{background:#087748!important;color:white!important;border-color:#1ac486!important}
+#view-finanzas .section-title,#view-finanzas .section-title span{color:#496f5d!important;font-weight:800!important}
+#view-finanzas .fuera-header{align-items:center!important;flex-wrap:wrap;gap:9px!important;background:#f6faf7!important}
+#view-finanzas .fuera-header>div:first-child{flex:1 1 130px;min-width:0}
+#view-finanzas .fuera-header>div:last-child{flex:0 0 auto;text-align:right}
+#view-finanzas .fuera-saldo{white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:800!important}
+#view-finanzas .cq-fuera-net-tag{display:inline-block;margin-top:4px}
+#view-finanzas .cq-fuera-net-tag[hidden]{display:none!important}
+#view-finanzas .cq-pf-actions{display:flex;gap:4px;justify-content:flex-end;align-items:center;white-space:nowrap}
+#view-finanzas #fuera-list .btn-mini-edit,#view-finanzas #fuera-list .btn-danger-sm{
+  display:inline-flex!important;justify-content:center!important;align-items:center!important;
+  width:29px!important;min-width:29px!important;height:29px!important;min-height:29px!important;
+  padding:0!important;font-size:14px!important;line-height:1!important;border-radius:6px!important;margin:0!important;
+}
+#view-finanzas #fuera-list .btn-mini-edit::after{content:none!important}
+#view-finanzas .fin-card-title{color:#426e58!important}
+#view-finanzas .fin-row-label{min-width:0;overflow-wrap:anywhere}
+#view-finanzas .fin-row-val{font-variant-numeric:tabular-nums;white-space:nowrap;flex-shrink:0}
+#view-finanzas #pagos-table td.mono{white-space:nowrap!important;font-variant-numeric:tabular-nums}
+@media(max-width:700px){
+  body.cq-obra-mode #obra-switch .cq-work-nav-list{order:3;flex:1 1 100%}
+  body.cq-obra-mode #obra-switch .obra-btn{min-height:30px!important;padding:5px 7px!important;font-size:9px!important}
+  #view-finanzas .fin-card .fin-card-title{font-size:10.5px!important}
+  #view-finanzas .fin-card .fin-row-label{font-size:10px!important}
+  #view-finanzas .fin-card .fin-row-val{font-size:12px!important}
+  #view-finanzas #fuera-list table,#view-finanzas #fuera-list tbody{display:block;width:100%!important}
+  #view-finanzas #fuera-list thead{display:none}
+  #view-finanzas #fuera-list tr{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr) auto;align-items:center;gap:2px 4px;padding:6px 5px;border-bottom:1px solid #eaf0eb}
+  #view-finanzas #fuera-list tr:last-child{border-bottom:0}
+  #view-finanzas #fuera-list .pagos-table td{min-width:0;border:0!important;padding:0!important;overflow:visible!important}
+  #view-finanzas #fuera-list td:nth-child(1){grid-column:1;grid-row:2;color:#819188;font-size:7.5px!important;white-space:nowrap}
+  #view-finanzas #fuera-list td:nth-child(2){grid-column:1;grid-row:1;color:#304b3d;font-weight:650}
+  #view-finanzas #fuera-list td:nth-child(3){grid-column:2;grid-row:1 / 3}
+  #view-finanzas #fuera-list td:nth-child(4){grid-column:3;grid-row:1 / 3;font-size:9px!important;text-align:right;white-space:nowrap}
+  #view-finanzas #fuera-list td:nth-child(5){grid-column:4;grid-row:1 / 3}
+  #view-finanzas #fuera-list .btn-mini-edit,#view-finanzas #fuera-list .btn-danger-sm{width:23px!important;min-width:23px!important;height:25px!important;min-height:25px!important;font-size:12px!important}
+  #view-finanzas #fuera-list .tag-af,#view-finanzas #fuera-list .tag-ec{white-space:nowrap;padding-inline:3px!important}
+  #view-finanzas #pagos-table td.mono{font-size:7.8px!important}
+}
+@media(min-width:701px){
+  #view-finanzas .cq-pf-actions{display:table-cell}
+  #view-finanzas #fuera-list .btn-mini-edit,#view-finanzas #fuera-list .btn-danger-sm{vertical-align:middle}
+}
+</style>
+
+<style id="cq-work-nav-opcion-a">
+/* Solo selector de obras. No modifica tarjetas, encabezado ni cálculos. */
+body.cq-obra-mode #obra-switch:not(.home-hidden){
+  display:grid!important;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"path actions" "works works";
+  align-items:center!important;column-gap:10px!important;row-gap:7px!important;
+  background:#fafbf9!important;border:1px solid #dbe7df!important;border-radius:12px!important;
+  width:calc(100% - 16px)!important;margin:6px 8px 4px!important;
+  padding:8px!important;box-shadow:0 1px 4px rgba(28,61,53,.07)!important;overflow:visible!important;
+}
+body.cq-obra-mode #obra-switch .cq-work-nav-path{grid-area:path;display:flex;gap:3px;min-width:0;flex-wrap:nowrap;align-items:center}
+body.cq-obra-mode #obra-switch .cq-work-nav-actions{grid-area:actions;display:flex;justify-content:flex-end;gap:5px;flex-wrap:nowrap;margin-left:0}
+body.cq-obra-mode #obra-switch .cq-work-nav-list{
+  grid-area:works;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,69px),1fr));gap:5px;min-width:0;
+}
+body.cq-obra-mode #obra-switch .obra-btn{
+  display:inline-flex!important;justify-content:center!important;align-items:center!important;gap:4px;
+  height:auto!important;min-height:32px!important;max-width:100%!important;box-sizing:border-box!important;
+  padding:5px 7px!important;border-width:1px!important;border-radius:7px!important;
+  font-size:11px!important;line-height:1.15!important;font-weight:700!important;
+  white-space:normal!important;overflow-wrap:anywhere;text-align:center!important;
+  text-overflow:clip!important;overflow:visible!important;
+}
+body.cq-obra-mode #obra-switch .cq-work-nav-path .obra-btn{
+  min-width:0!important;flex:0 1 auto!important;justify-content:flex-start!important;
+  border-color:transparent!important;background:transparent!important;color:#214638!important;padding-inline:3px!important;
+}
+body.cq-obra-mode #obra-switch .cq-work-nav-path .cq-work-home{flex-shrink:0!important}
+body.cq-obra-mode #obra-switch .cq-work-nav-path .obra-btn:hover{background:#e9f2ed!important}
+body.cq-obra-mode #obra-switch .cq-work-nav-separator{color:#68877a;font-size:16px;line-height:1;flex:0 0 auto}
+body.cq-obra-mode #obra-switch .cq-work-nav-icon{width:14px;height:14px;flex:0 0 14px;display:block}
+body.cq-obra-mode #obra-switch .cq-work-nav-actions .obra-btn.manage{
+  background:#f1f7f3!important;border-color:#b9d2c2!important;color:#24553e!important;
+}
+body.cq-obra-mode #obra-switch .cq-work-nav-actions .obra-btn.danger{
+  background:#fff1ef!important;border-color:#e7b8b4!important;color:#b62d30!important;
+}
+body.cq-obra-mode #obra-switch .cq-work-nav-list .obra-btn{
+  width:100%!important;min-width:0!important;letter-spacing:0!important;padding-inline:5px!important;
+}
+body.cq-obra-mode #obra-switch .cq-work-nav-list .obra-btn.obra-colored:not(.active){
+  border-color:#89b5a9!important;background:#f4faf8!important;color:#214e40!important;
+}
+body.cq-obra-mode #obra-switch .cq-work-nav-list .obra-btn.obra-colored.active{
+  border-color:#087c52!important;background:#00935d!important;color:#fff!important;
+}
+body.cq-obra-mode #obra-switch .obra-btn:focus-visible{outline:2px solid #24896b;outline-offset:2px}
+html.cq-employee-readonly-avances body.cq-obra-mode #obra-switch .cq-work-nav-actions{display:none!important}
+html.cq-employee-readonly-avances body.cq-obra-mode #obra-switch:not(.home-hidden){grid-template-columns:minmax(0,1fr);grid-template-areas:"path" "works"}
+@media(max-width:350px){
+  body.cq-obra-mode #obra-switch:not(.home-hidden){column-gap:4px!important;padding:6px!important;margin-inline:5px!important;width:calc(100% - 10px)!important}
+  body.cq-obra-mode #obra-switch .obra-btn{font-size:10px!important;padding-inline:5px!important}
+  body.cq-obra-mode #obra-switch .cq-work-nav-icon{width:12px;height:12px;flex-basis:12px}
+  body.cq-obra-mode #obra-switch .cq-work-nav-list{grid-template-columns:repeat(auto-fit,minmax(min(100%,64px),1fr))}
+}
+@media(min-width:701px){
+  body.cq-obra-mode #obra-switch:not(.home-hidden){
+    grid-template-columns:minmax(100px,auto) minmax(0,1fr) auto;grid-template-areas:"path works actions";
+    column-gap:14px!important;row-gap:8px!important;
+    margin:8px 12px 6px!important;width:calc(100% - 24px)!important;padding:10px 12px!important;
+  }
+  body.cq-obra-mode #obra-switch .cq-work-nav-path{max-width:220px}
+  body.cq-obra-mode #obra-switch .cq-work-nav-actions{border-left:1px solid #d9e6df;padding-left:12px}
+  body.cq-obra-mode #obra-switch .cq-work-nav-list{display:flex;flex-wrap:wrap;justify-content:center;gap:7px}
+  body.cq-obra-mode #obra-switch .cq-work-nav-list .obra-btn{width:auto!important;flex:1 1 82px!important;max-width:145px!important}
+  body.cq-obra-mode #obra-switch .obra-btn{font-size:clamp(11px,1.2vw,15px)!important;min-height:37px!important;padding:7px 10px!important}
+  body.cq-obra-mode #obra-switch .cq-work-nav-icon{width:16px;height:16px;flex-basis:16px}
+  html.cq-employee-readonly-avances body.cq-obra-mode #obra-switch:not(.home-hidden){grid-template-columns:auto minmax(0,1fr);grid-template-areas:"path works"}
 }
 </style>
