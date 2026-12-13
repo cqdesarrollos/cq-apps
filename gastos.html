@@ -2189,7 +2189,30 @@ let config=loadConfig();let state={};let curObra=localStorage.getItem('gastos_cu
 function updateModoFirebaseBtn(){const b=document.getElementById('btn-modo-firebase');if(b)b.textContent=modoFirebase?'🟢 Firebase ON':'🟠 Modo prueba';}
 function toggleModoFirebase(){modoFirebase=!modoFirebase;updateModoFirebaseBtn();if(!modoFirebase){if(unsubConfig){unsubConfig();unsubConfig=null;}if(unsubObra){unsubObra();unsubObra=null;}setSyncStatus('Modo prueba');}else{setSyncStatus('Firebase: conectando...');startFirebaseSync();}}
 
-function normalizeConfig(c){c=c||{};c.obras=Array.isArray(c.obras)?c.obras:DEFAULT_OBRAS.map(o=>({...o}));c.subrubros=c.subrubros||{};c.categoryLabels=(c.categoryLabels&&typeof c.categoryLabels==='object')?c.categoryLabels:{};Object.keys(DEFAULT_CAT_LABELS).forEach(cat=>{const v=String(c.categoryLabels[cat]||'').trim();c.categoryLabels[cat]=v||DEFAULT_CAT_LABELS[cat];});c.categoriasExtra=Array.isArray(c.categoriasExtra)?c.categoriasExtra.filter(x=>x&&typeof x.id==='string'&&/^cqcat_[a-z0-9_]+$/.test(x.id)).map(x=>({id:x.id,label:String(c.categoryLabels[x.id]||x.label||x.id).trim().slice(0,100),activa:x.activa!==false})):[];
+function cqMigrarArchivoGastos(obras){
+  return obras.map(o=>{
+    if(!o || typeof o!=='object')return o;
+    if(o.archived!==true)return o;
+    return {...o,archived:false,archivedGastos:true};
+  });
+}
+let cqMigracionArchivoEnCurso=false;
+async function cqMigrarArchivoCompartido(data){
+  if(cqMigracionArchivoEnCurso||!modoFirebase||!window._dbReady||!window._runTransaction||!Array.isArray(data?.obras)||!data.obras.some(o=>o?.archived===true))return;
+  cqMigracionArchivoEnCurso=true;
+  try{
+    const ref=window._doc(window._db,'config','app');
+    await window._runTransaction(window._db,async tx=>{
+      const snap=await tx.get(ref);
+      const obras=snap.exists()?snap.data().obras:null;
+      if(Array.isArray(obras)&&obras.some(o=>o?.archived===true)){
+        tx.set(ref,{obras:cqMigrarArchivoGastos(obras)},{merge:true});
+      }
+    });
+  }catch(e){console.warn('No se pudo migrar el archivo exclusivo de Gastos',e);}
+  finally{cqMigracionArchivoEnCurso=false;}
+}
+function normalizeConfig(c){c=c||{};c.obras=Array.isArray(c.obras)?c.obras:DEFAULT_OBRAS.map(o=>({...o}));c.obras=cqMigrarArchivoGastos(c.obras);c.subrubros=c.subrubros||{};c.categoryLabels=(c.categoryLabels&&typeof c.categoryLabels==='object')?c.categoryLabels:{};Object.keys(DEFAULT_CAT_LABELS).forEach(cat=>{const v=String(c.categoryLabels[cat]||'').trim();c.categoryLabels[cat]=v||DEFAULT_CAT_LABELS[cat];});c.categoriasExtra=Array.isArray(c.categoriasExtra)?c.categoriasExtra.filter(x=>x&&typeof x.id==='string'&&/^cqcat_[a-z0-9_]+$/.test(x.id)).map(x=>({id:x.id,label:String(c.categoryLabels[x.id]||x.label||x.id).trim().slice(0,100),activa:x.activa!==false})):[];
 for(const x of c.categoriasExtra){c.categoryLabels[x.id]=x.label;if(!Array.isArray(c.subrubros[x.id]))c.subrubros[x.id]=[];}
 Object.assign(CAT_LABELS,DEFAULT_CAT_LABELS,c.categoryLabels);
 for(const x of c.categoriasExtra){CAT_SHORT[x.id]=x.label;CAT_COLORS[x.id]='cat-mat';TAG_COLORS[x.id]='tag-mat';}
@@ -2327,7 +2350,7 @@ async function loadFromFirebase(){
     const conf=await window._getDoc(window._doc(window._db,'config','app'));
     if(conf.exists()){
       const data=conf.data();
-      if(data.obras&&data.subrubros){config=normalizeConfig({...config,...data,obras:data.obras,subrubros:data.subrubros,categoryLabels:data.categoryLabels,defaultTC:data.defaultTC,finRules:(data.finRules&&typeof data.finRules==='object')?data.finRules:(config.finRules||{}),finRulesPresetVersion:data.finRulesPresetVersion||''});localStorage.setItem('gastos_config',JSON.stringify(config));await cqGuardarReglasGlobalesEnFirebase(data);}
+      if(data.obras&&data.subrubros){config=normalizeConfig({...config,...data,obras:data.obras,subrubros:data.subrubros,categoryLabels:data.categoryLabels,defaultTC:data.defaultTC,finRules:(data.finRules&&typeof data.finRules==='object')?data.finRules:(config.finRules||{}),finRulesPresetVersion:data.finRulesPresetVersion||''});localStorage.setItem('gastos_config',JSON.stringify(config));await cqGuardarReglasGlobalesEnFirebase(data);await cqMigrarArchivoCompartido(data);}
     }
     // CQ 23/08/2026 — ahorro de lecturas: al iniciar sólo leer la obra activa.
     // Las demás conservan su cache local y se actualizan al seleccionarlas mediante subscribeObra().
@@ -2354,6 +2377,7 @@ function subscribeConfig(){
     if(!snap.exists())return;
     const data=snap.data();
     if(!(data.obras&&data.subrubros))return;
+    void cqMigrarArchivoCompartido(data);
     config=normalizeConfig({...config,...data,obras:data.obras,subrubros:data.subrubros,categoryLabels:data.categoryLabels,defaultTC:data.defaultTC,finRules:(data.finRules&&typeof data.finRules==='object')?data.finRules:(config.finRules||{}),finRulesPresetVersion:data.finRulesPresetVersion||''});
     localStorage.setItem('gastos_config',JSON.stringify(config));
     if(data.finRulesPresetVersion!==CQ_REGLAS_GLOBALES_VERSION)void cqGuardarReglasGlobalesEnFirebase(data);
@@ -10405,8 +10429,8 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
 
 <script id="cq-v39-colores-archivo-js">
 (function(){
-  function activeObras(){return (config.obras||[]).filter(o=>!o.archived)}
-  function archivedObras(){return (config.obras||[]).filter(o=>!!o.archived)}
+  function activeObras(){return (config.obras||[]).filter(o=>!o.archivedGastos)}
+  function archivedObras(){return (config.obras||[]).filter(o=>!!o.archivedGastos)}
   window.cqActiveObras=activeObras;
   window.cqArchivedObras=archivedObras;
   window.cqShowArchivedReports=window.cqShowArchivedReports||false;
@@ -10429,15 +10453,15 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
   window.cqArchiveObra=function(id){
     if(id==='oficina'){alert('Oficina queda fija porque se usa para costos generales.');return}
     const o=(config.obras||[]).find(x=>x.id===id);if(!o)return;
-    if(!confirm(`¿Archivar ${o.short||o.label}?\n\nNo se borra ningún gasto ni dato. La obra deja de aparecer en la barra principal y podés restaurarla cuando quieras.`))return;
-    o.archived=true;
+    if(!confirm(`¿Archivar ${o.short||o.label}?\n\nNo se borra ningún gasto ni dato. La obra se archiva únicamente en Gastos. Sigue visible en los módulos que tienen tilde. Podés restaurarla cuando quieras.`))return;
+    o.archivedGastos=true;o.archived=false;
     if(curObra===id){const next=activeObras().find(x=>x.id!=='oficina')||activeObras()[0]||config.obras.find(x=>x.id==='oficina');if(next){curObra=next.id;localStorage.setItem('gastos_cur_obra',curObra);subscribeObra()}}
     reporteObrasSel=(reporteObrasSel||[]).filter(x=>x!==id);saveReporteObrasSel();
     persistConfig();renderAll();renderConfig();renderReporteObrasChips();
   };
   window.cqRestoreObra=function(id){
     const o=(config.obras||[]).find(x=>x.id===id);if(!o)return;
-    o.archived=false;persistConfig();renderAll();renderConfig();renderReporteObrasChips();renderArchivedList();
+    o.archivedGastos=false;o.archived=false;persistConfig();renderAll();renderConfig();renderReporteObrasChips();renderArchivedList();
   };
   window.cqToggleArchivedReports=function(){window.cqShowArchivedReports=!window.cqShowArchivedReports;renderReporteObrasChips()};
 
@@ -10458,7 +10482,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
   window.renderConfig=function(){
     const obrasEl=document.getElementById('obras-config');
     if(obrasEl){
-      obrasEl.innerHTML=`<table class="tbl"><thead><tr><th>Orden</th><th>Obra</th><th>Corto</th><th>Estado</th><th>Vínculo</th><th></th></tr></thead><tbody>${(config.obras||[]).map((o,i)=>`<tr class="${o.archived?'obra-archived-row':''}"><td class="mono"><button class="btn-sm" onclick="moveObra('${o.id}',-1)" ${i===0?'disabled':''}>↑</button> <button class="btn-sm" onclick="moveObra('${o.id}',1)" ${i===config.obras.length-1?'disabled':''}>↓</button></td><td>${o.label}</td><td class="mono">${o.short}</td><td>${o.archived?'<span class="obra-archived-tag">Archivada</span>':'<span class="obra-archived-tag" style="background:#EEF9F2;color:#177452">Activa</span>'}</td><td>${o.id==='oficina'?'<span class="obra-archived-tag" style="background:#EEF9F2;color:#177452">Sistema</span>':(o.integrarModulos===false?'<span class="obra-archived-tag" style="background:#FFF3D9;color:#94600B">Solo Gastos</span>':'<span class="obra-archived-tag" style="background:#EAF4FF;color:#28659A">Vinculada</span>')}</td><td class="r"><button class="btn-sm" onclick="openObraModal('${o.id}')">Editar</button> ${o.id==='oficina'?'':(o.archived?`<button class="archive-btn restore" onclick="cqRestoreObra('${o.id}')">Restaurar</button>`:`<button class="archive-btn" onclick="cqArchiveObra('${o.id}')">📦 Archivar</button> <button class="btn-del" onclick="deleteObra('${o.id}')">Eliminar</button>`)}</td></tr>`).join('')}</tbody></table>`;
+      obrasEl.innerHTML=`<table class="tbl"><thead><tr><th>Orden</th><th>Obra</th><th>Corto</th><th>Estado</th><th>Vínculo</th><th></th></tr></thead><tbody>${(config.obras||[]).map((o,i)=>`<tr class="${o.archivedGastos?'obra-archived-row':''}"><td class="mono"><button class="btn-sm" onclick="moveObra('${o.id}',-1)" ${i===0?'disabled':''}>↑</button> <button class="btn-sm" onclick="moveObra('${o.id}',1)" ${i===config.obras.length-1?'disabled':''}>↓</button></td><td>${o.label}</td><td class="mono">${o.short}</td><td>${o.archivedGastos?'<span class="obra-archived-tag">Archivada en Gastos</span>':'<span class="obra-archived-tag" style="background:#EEF9F2;color:#177452">Activa</span>'}</td><td>${o.id==='oficina'?'<span class="obra-archived-tag" style="background:#EEF9F2;color:#177452">Sistema</span>':(o.integrarModulos===false?'<span class="obra-archived-tag" style="background:#FFF3D9;color:#94600B">Solo Gastos</span>':'<span class="obra-archived-tag" style="background:#EAF4FF;color:#28659A">Vinculada</span>')}</td><td class="r"><button class="btn-sm" onclick="openObraModal('${o.id}')">Editar</button> ${o.id==='oficina'?'':(o.archivedGastos?`<button class="archive-btn restore" onclick="cqRestoreObra('${o.id}')">Restaurar</button>`:`<button class="archive-btn" onclick="cqArchiveObra('${o.id}')">📦 Archivar</button> <button class="btn-del" onclick="deleteObra('${o.id}')">Eliminar</button>`)}</td></tr>`).join('')}</tbody></table>`;
     }
     const sub=document.getElementById('subrubros-config');
     if(sub){sub.innerHTML=Object.entries(CAT_LABELS).map(([cat,label])=>`<div class="card"><div class="card-hd ${CAT_COLORS[cat]}"><span><span class="tag ${TAG_COLORS[cat]}">${label}</span></span><span style="display:flex;gap:6px;align-items:center"><button class="btn-sm" title="Modificar nombre de categoría" onclick="editCategory('${cat}')">✏️ Categoría</button><button class="btn-sm" onclick="addSubrubro('${cat}')">＋ Agregar</button></span></div><div class="pillbox">${[...(config.subrubros[cat]||[])].sort((a,b)=>String(a).localeCompare(String(b),'es',{sensitivity:'base'})).map(s=>`<span class="pill">${s}<button title="Modificar" onclick="editSubrubro('${cat}',decodeURIComponent('${encodeURIComponent(String(s))}'))">✏️</button><button title="Eliminar" onclick="delSubrubro('${cat}',decodeURIComponent('${encodeURIComponent(String(s))}'))">×</button></span>`).join('')}</div></div>`).join('')}
@@ -10469,8 +10493,8 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     const sel=getReporteObrasSel();const archived=archivedObras();
     ['reporte-obras-chips','reporte-fin-obras-chips'].forEach(id=>{
       const el=document.getElementById(id);if(!el)return;
-      const list=(config.obras||[]).filter(o=>!o.archived||window.cqShowArchivedReports);
-      el.innerHTML=list.map(o=>`<button class="rep-obra-chip ${sel.includes(o.id)?'active':''} ${obraChipClass(o)} ${o.archived?'obra-archived-row':''}" onclick="toggleReporteObra('${o.id}')">${o.archived?'📦 ':''}${o.short||o.label}</button>`).join('')+
+      const list=(config.obras||[]).filter(o=>!o.archivedGastos||window.cqShowArchivedReports);
+      el.innerHTML=list.map(o=>`<button class="rep-obra-chip ${sel.includes(o.id)?'active':''} ${obraChipClass(o)} ${o.archivedGastos?'obra-archived-row':''}" onclick="toggleReporteObra('${o.id}')">${o.archivedGastos?'📦 ':''}${o.short||o.label}</button>`).join('')+
         (archived.length?`<button class="rep-obra-chip rep-archive-toggle ${window.cqShowArchivedReports?'active':''}" onclick="cqToggleArchivedReports()">${window.cqShowArchivedReports?'Ocultar archivadas':'📦 Archivadas'} (${archived.length})</button>`:'');
     });
   };
@@ -10541,7 +10565,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     const t=normObraText(o);
     return t.includes('oficina') || t.includes('acopio') || t.includes('post obra') || t.includes('postobra') || t.includes('cq extras');
   }
-  window.cqObraIntegraModulos=function(o){return !!o && (String(o.id)==='oficina' || (o.integrarModulos!==false && o.archived!==true));};
+  window.cqObraIntegraModulos=function(o){return !!o && (String(o.id)==='oficina' || o.integrarModulos!==false);};
 
   window.cqObraEsDiferenciada=function(o){
     if(!o)return false;
@@ -10723,14 +10747,14 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
   }
   window.cqObraModulos=function(obra){return normalizedMap(obra)};
   window.cqObraVisibleEnModulo=function(obra,modulo){
-    if(!obra||obra.archived===true)return false;
+    if(!obra)return false;
     if(String(obra.id)==='oficina')return true;
     const map=normalizedMap(obra);
     return map[modulo]!==false;
   };
   /* Compatibilidad con módulos viejos: sólo devuelve false cuando todos los permisos están apagados. */
   window.cqObraIntegraModulos=function(obra){
-    if(!obra||obra.archived===true)return false;
+    if(!obra)return false;
     if(String(obra.id)==='oficina')return true;
     return Object.values(normalizedMap(obra)).some(Boolean);
   };
@@ -10757,7 +10781,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
             </div>
           </div>
           <div class="obra-modulos-grid">${MODULOS_OBRA_UI.map(([id,label])=>`<label class="obra-modulo-opt"><input type="checkbox" data-obra-modulo="${id}" checked><span>${label}</span></label>`).join('')}</div>
-          <div class="obra-modulos-note"><strong>Gastos siempre conserva la obra.</strong> Desmarcar un módulo sólo evita que esa obra aparezca allí. “Solo financiero” deja Caja Chica y Caja Gerencia activas. <strong>Materiales se administra desde su propio botón Archivar.</strong></div>
+          <div class="obra-modulos-note"><strong>Archivar en Gastos no modifica las tildes de los módulos.</strong> Desmarcar un módulo sólo evita que esa obra aparezca allí. “Solo financiero” deja Caja Chica y Caja Gerencia activas. <strong>Materiales se administra desde su propio botón Archivar.</strong></div>
         </div>`;
       anchor.insertAdjacentElement('afterend',wrap);
     }
@@ -11777,7 +11801,7 @@ function cqFinGastoUI(){
   };
   window.selectAllReporteObras=function(){
     try{
-      const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archived);
+      const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos);
       reporteObrasSel=list.map(o=>o.id);
       saveReporteObrasSel();
       if(typeof renderReporteObrasChips==='function')renderReporteObrasChips();
@@ -12667,7 +12691,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
   let finObrasSel=null;
 
   function activeIds(){
-    try{return (typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archived)).map(o=>o.id)}
+    try{return (typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos)).map(o=>o.id)}
     catch(e){return (config.obras||[]).map(o=>o.id)}
   }
   function loadFinSel(){
@@ -12692,7 +12716,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
   }
   function finSelectedObras(){
     const sel=loadFinSel();
-    const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archived);
+    const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos);
     return list.filter(o=>sel.includes(o.id));
   }
   window.getReporteFinObrasSel=function(){return [...loadFinSel()]};
@@ -12701,7 +12725,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     const el=document.getElementById('reporte-fin-obras-chips');
     if(!el)return;
     const sel=loadFinSel();
-    const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archived);
+    const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos);
     el.innerHTML=list.map(o=>`<button class="rep-obra-chip ${sel.includes(o.id)?'active':''} ${typeof obraChipClass==='function'?obraChipClass(o):''}" onclick="toggleReporteFinObra('${o.id}')">${o.short||o.label}</button>`).join('');
   }
 
@@ -12731,7 +12755,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
       const rg=document.getElementById('reporte-obras-chips');
       if(rg){
         const sel=typeof getReporteObrasSel==='function'?getReporteObrasSel():[];
-        const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archived);
+        const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos);
         rg.innerHTML=list.map(o=>`<button class="rep-obra-chip ${sel.includes(o.id)?'active':''} ${typeof obraChipClass==='function'?obraChipClass(o):''}" onclick="toggleReporteObra('${o.id}')">${o.short||o.label}</button>`).join('');
       }
       renderFinObraChips();
@@ -13352,7 +13376,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     const selected = new Set(typeof getReporteObrasSel === 'function' ? getReporteObrasSel() : []);
     const list = (typeof activeObras === 'function')
       ? activeObras()
-      : ((window.config && Array.isArray(config.obras)) ? config.obras.filter(o=>!o.archived) : []);
+      : ((window.config && Array.isArray(config.obras)) ? config.obras.filter(o=>!o.archivedGastos) : []);
     const buttons = document.querySelectorAll('#reporte-obras-chips .rep-obra-chip');
     buttons.forEach((btn,i)=>{
       const obra = list[i];
@@ -14389,7 +14413,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
   }
 
   function validObras(){
-    try{return typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archived);}
+    try{return typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos);}
     catch(e){return [];}
   }
   function paintSelectionNow(){
@@ -15958,4 +15982,67 @@ body .hdr>.app-tabs .app-tab.active .txt{color:#fff!important}
   #view-gastos #gastos-list tr.ingreso-row .cq-row-original-mobile{color:#75678a!important}
   #view-gastos #gastos-list .tbl td{padding-top:6px!important;padding-bottom:6px!important}
 }
+</style>
+
+<style id="cq-gastos-compacto-v2">
+#view-gastos #kpi-row{min-height:0!important;height:auto!important;padding:7px 11px!important;gap:3px 9px!important;margin-bottom:8px!important;border-radius:13px!important;align-items:center!important}
+#view-gastos #kpi-row .kpi.cq-money-kpi{min-height:0!important;height:auto!important;padding-top:0!important;padding-bottom:0!important;gap:1px 5px!important;align-content:center!important}
+#view-gastos #kpi-row .kpi.cq-kpi-obra{min-height:0!important;height:auto!important;padding:3px 7px!important;margin:0!important;gap:4px!important;border-radius:7px!important}
+#view-gastos #kpi-row .kpi.cq-kpi-obra .kpi-val{margin:0!important;line-height:1.05!important}
+#view-gastos #kpi-row .cq-money-heading{font-size:9px!important;line-height:1.05!important}
+#view-gastos #kpi-row .cq-money-kpi.kpi .kpi-lbl{font-size:9px!important;line-height:1!important;margin:0!important}
+#view-gastos #kpi-row .cq-money-kpi.kpi .kpi-val{line-height:1.06!important;margin:0!important}
+#view-gastos>.sec-ttl>.sec-actions{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:5px!important;align-items:stretch!important}
+#view-gastos>.sec-ttl>.sec-actions>.filtro-mes-wrap,
+#view-gastos>.sec-ttl>.sec-actions>.cq-monthmulti,
+#view-gastos>.sec-ttl>.sec-actions>#cq-cat-filter-btn,
+#view-gastos>.sec-ttl>.sec-actions>#cq-sub-filter-btn{grid-column:auto!important;grid-row:1!important;min-width:0!important}
+#view-gastos>.sec-ttl>.sec-actions>.btn-add-gasto,
+#view-gastos>.sec-ttl>.sec-actions>#btn-carga-masiva,
+#view-gastos>.sec-ttl>.sec-actions>.btn-add-ingreso{grid-column:auto!important;grid-row:2!important;display:flex!important;align-items:center!important;justify-content:center!important;text-align:center!important;width:100%!important;min-width:0!important;max-width:none!important;height:40px!important;min-height:40px!important;max-height:none!important;margin:0!important;padding:3px 3px!important;gap:3px!important;font-size:clamp(10px,2.7vw,13px)!important;font-weight:800!important;line-height:1.12!important;white-space:normal!important;letter-spacing:-.02em!important;border-radius:9px!important;box-sizing:border-box!important}
+#view-gastos>.sec-ttl>.sec-actions>.btn-add-gasto{grid-column:1!important;background:#087d51!important;color:#fff!important}
+#view-gastos>.sec-ttl>.sec-actions>#btn-carga-masiva{grid-column:2!important}
+#view-gastos>.sec-ttl>.sec-actions>.btn-add-ingreso{grid-column:3!important}
+@media(max-width:699px){
+ #view-gastos #kpi-row{grid-template-columns:minmax(0,1.22fr) minmax(0,1fr)!important;grid-template-rows:auto auto!important}
+ #view-gastos #kpi-row .cq-money-heading{grid-column:1!important;grid-row:1!important}
+ #view-gastos #kpi-row .kpi.cq-kpi-obra{grid-column:2!important;grid-row:1!important;justify-self:end!important;flex-direction:row!important}
+ #view-gastos #kpi-row .kpi.cq-kpi-obra .kpi-lbl{font-size:7.5px!important;line-height:1!important}
+ #view-gastos #kpi-row .kpi.cq-kpi-obra .kpi-val{font-size:12px!important}
+ #view-gastos #kpi-row .kpi.cq-money-usd:first-child{grid-column:1!important;grid-row:2!important}
+ #view-gastos #kpi-row .kpi.cq-money-ars{grid-column:2!important;grid-row:2!important;padding-left:8px!important}
+ #view-gastos #kpi-row .kpi.cq-money-kpi{grid-template-columns:24px minmax(0,1fr)!important;grid-template-rows:auto auto!important}
+ #view-gastos #kpi-row .cq-money-kpi .cq-money-badge{grid-column:1!important;grid-row:1!important;width:24px!important;height:14px!important;font-size:7.5px!important}
+ #view-gastos #kpi-row .cq-money-kpi.kpi .kpi-lbl{grid-column:2!important;grid-row:1!important}
+ #view-gastos #kpi-row .cq-money-label-full{display:none!important}
+ #view-gastos #kpi-row .cq-money-label-short{display:inline!important}
+ #view-gastos #kpi-row .cq-money-kpi.kpi .kpi-val{grid-column:1/-1!important;grid-row:2!important}
+ #view-gastos #kpi-row .kpi.cq-money-usd:first-child .kpi-val{font-size:clamp(18px,5.3vw,26px)!important}
+ #view-gastos #kpi-row .kpi.cq-money-ars .kpi-val{font-size:clamp(12px,3.4vw,18px)!important}
+}
+@media(min-width:700px){
+ #view-gastos #kpi-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(100px,.5fr)!important;grid-template-rows:auto auto!important}
+ #view-gastos #kpi-row .cq-money-heading{grid-column:1/3!important;grid-row:1!important}
+ #view-gastos #kpi-row .kpi.cq-money-usd:first-child{grid-column:1!important;grid-row:2!important;border:0!important}
+ #view-gastos #kpi-row .kpi.cq-money-ars{grid-column:2!important;grid-row:2!important;border-left:1px solid #ffffff21!important;padding-left:10px!important}
+ #view-gastos #kpi-row .kpi.cq-kpi-obra{grid-column:3!important;grid-row:1/3!important;flex-direction:row!important}
+ #view-gastos #kpi-row .cq-money-kpi .cq-money-badge{width:28px!important;height:28px!important}
+ #view-gastos #kpi-row .kpi.cq-money-kpi{grid-template-columns:28px minmax(0,1fr)!important}
+}
+@media(min-width:1100px) and (orientation:landscape){
+ #view-gastos>.sec-ttl>.sec-actions{grid-template-columns:repeat(6,minmax(0,1fr))!important}
+ #view-gastos>.sec-ttl>.sec-actions>.btn-add-gasto{grid-column:4!important;grid-row:1!important}
+ #view-gastos>.sec-ttl>.sec-actions>#btn-carga-masiva{grid-column:5!important;grid-row:1!important}
+ #view-gastos>.sec-ttl>.sec-actions>.btn-add-ingreso{grid-column:6!important;grid-row:1!important}
+}
+</style>
+<style id="cq-gastos-compacto-igualar-acciones">
+#view-gastos>.sec-ttl>.sec-actions>button.btn-sm.btn-add-gasto,
+#view-gastos>.sec-ttl>.sec-actions>button.btn-sm.btn-add-ingreso:not(.btn-add-gasto),
+#view-gastos>.sec-ttl>.sec-actions>button#btn-carga-masiva{
+ height:36px!important;min-height:36px!important;max-height:36px!important;
+ padding:3px 3px!important;font-size:clamp(10px,2.7vw,13px)!important;line-height:1.12!important;
+ white-space:normal!important;letter-spacing:-.02em!important;gap:3px!important;border-radius:9px!important;transform:none!important;
+}
+#view-gastos>.sec-ttl>.sec-actions>button.btn-sm.btn-add-ingreso:not(.btn-add-gasto){font-weight:800!important;}
 </style>
