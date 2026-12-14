@@ -3497,6 +3497,11 @@ body.cq-acopio-cargando{overflow:hidden!important}
   </div>
 </div>
 
+<style id="cq-tc-individual-style">
+.cq-tc-help{font-size:10px;line-height:1.35;color:#648374;margin-top:4px}
+.cq-tc-preview{min-height:37px;display:flex;align-items:center;padding:8px 10px;border:1px solid #D8E7DC;border-radius:9px;background:#EFF7F1;color:#225B43;font-weight:800;font-family:var(--mono);box-sizing:border-box}
+.cq-tc-detail{display:block;font-size:10px;line-height:1.3;color:#63816F;font-weight:600;margin-top:3px;white-space:normal}
+</style>
 <div class="modal-bg" id="modal-mat">
   <div class="modal">
     <div class="modal-hd"><span class="modal-ttl" id="mat-modal-ttl">Nuevo material</span><button class="modal-x" onclick="closeModal('modal-mat')">×</button></div>
@@ -3514,9 +3519,13 @@ body.cq-acopio-cargando{overflow:hidden!important}
         </div>
         <div class="fld">
           <label>Precio acordado $</label>
-          <input type="number" id="mat-precio-acord" min="0" step="0.01" placeholder="0">
+          <input type="number" id="mat-precio-acord" min="0" step="0.01" placeholder="0" oninput="cqActualizarConversionMaterial()">
           <div style="font-size:9px;color:#7A9E82;margin-top:3px">El que se usa para descontar</div>
         </div>
+      </div>
+      <div class="row2" style="align-items:start">
+        <div class="fld"><label>TC específico ($ por u$s)</label><input type="number" id="mat-tc" min="0.01" step="any" inputmode="decimal" oninput="cqActualizarConversionMaterial()"><div class="cq-tc-help">Vacío = TC general del acopio.</div></div>
+        <div class="fld"><label>Precio acordado u$s</label><div id="mat-usd-preview" class="cq-tc-preview">—</div><div class="cq-tc-help">Al retirar se usa este TC.</div></div>
       </div>
       <div class="row2">
         <div class="fld"><label>Unidad</label><input type="text" id="mat-unidad" placeholder="c/u, kg, bolsa..."></div>
@@ -3557,6 +3566,7 @@ body.cq-acopio-cargando{overflow:hidden!important}
         </div>
       </div>
 
+      <div class="fld"><label>TC específico de esta carga ($ por u$s)</label><input type="number" id="bulk-mat-tc" min="0.01" step="any" inputmode="decimal"><div class="cq-tc-help">Opcional. Se aplica a todos los materiales nuevos de esta carga, sin cambiar el TC general.</div></div>
       <div class="bulk-mat-grid">
         <div class="bulk-mat-col">
           <label>Códigos</label>
@@ -3626,6 +3636,7 @@ body.cq-acopio-cargando{overflow:hidden!important}
         <div class="fld"><label>Importe en $</label><input type="number" id="pago-pesos" step="0.01" placeholder="0" oninput="syncPagoUSD()"></div>
         <div class="fld"><label>Importe en u$s</label><input type="number" id="pago-usd" step="0.01" placeholder="0" oninput="syncPagoPesos()"></div>
       </div>
+      <div class="fld"><label>TC específico ($ por u$s)</label><input type="number" id="pago-tc" min="0.01" step="any" inputmode="decimal" oninput="cqPagoCambioTC()"><div class="cq-tc-help">Vacío = TC general. El importe se convierte con el TC de este pago.</div></div>
       <div class="row2">
         <div class="fld"><label>Fecha</label><input type="date" id="pago-fecha"></div>
         <div class="fld"><label>Forma de pago</label>
@@ -3982,9 +3993,6 @@ body.cq-acopio-cargando{overflow:hidden!important}
       🔧 Reparar retiros pendientes en Materiales
     </button>
     <div id="cq-reparar-materiales-info" style="display:none;margin:-2px 0 9px;padding:9px 11px;border-radius:8px;background:#F7F6F3;font-size:11px;color:#567065;line-height:1.35"></div>
-    <button type="button" id="cq-reparar-bajas-materiales-btn" class="btn btn-s btn-full" onclick="cqRepararBajasAcopioMateriales()" style="margin:0 0 8px">
-      🧹 Reparar bajas antiguas en Materiales
-    </button>
 
     <button type="button" id="cq-reparar-gastos-btn" class="btn btn-s btn-full" onclick="cqRepararGastosPendientes()" style="margin:0 0 8px">
       💰 Reparar retiros pendientes en Gastos
@@ -3995,6 +4003,10 @@ body.cq-acopio-cargando{overflow:hidden!important}
       🧰 Reparar retiros pendientes en Pañol
     </button>
     <div id="cq-reparar-panol-info" style="display:none;margin:-2px 0 9px;padding:9px 11px;border-radius:8px;background:#F7F6F3;font-size:11px;color:#567065;line-height:1.35"></div>
+    <div aria-hidden="true" style="height:1px;background:#DCE5DF;margin:15px 4px 16px"></div>
+    <button type="button" id="cq-reparar-bajas-materiales-btn" class="btn btn-s btn-full" onclick="cqRepararBajasAcopioMateriales()" style="margin:0 0 8px">
+      🧹 Reparar bajas antiguas en Materiales
+    </button>
     <button type="button" id="cq-reparar-bajas-panol-btn" class="btn btn-s btn-full" onclick="cqRepararBajasAntiguasPanol()" style="margin:0 0 8px">
       🧹 Reparar bajas antiguas en Pañol
     </button>
@@ -4540,7 +4552,7 @@ function cqReponerAltasRecientesEnDB(db){
     if(ac.mats.some(function(m){return m&&String(m.id)===mid;}))return;
     // Si otra ficha usa ahora su código, no generar un duplicado: requiere revisión.
     var cod=String(mat.cod||'').trim().toLowerCase();
-    if(cod&&ac.mats.some(function(m){return m&&String(m.cod||'').trim().toLowerCase()===cod;})){
+    if(cod&&ac.mats.some(function(m){return m&&String(m.cod||'').trim().toLowerCase()===cod&&!cqEsOtraPartidaTC(ac,mat,m);})){
       console.warn('Acopio: alta reciente faltante con código ya ocupado; revisar',idAcopio,mid,cod);
       return;
     }
@@ -5985,7 +5997,42 @@ function inputNumberValue(n,dec){
 function fmtN(n,dec){if(n==null||isNaN(n))return '-';dec=dec!=null?dec:1;return parseFloat(n).toLocaleString('es-AR',{maximumFractionDigits:dec});}
 function fmtP(n){return '$'+fmtN(n,0);}
 function fmtU(n){return 'u$s '+fmtN(n,2);}
-function toUSD(p){var a=getAcopio();return p/((a&&a.tc)||TC_DEFAULT);}
+// TC individual de Acopio. Los registros históricos sin tcIndividual siguen usando el TC general.
+function cqTCValido(v){var n=Number(v);return Number.isFinite(n)&&n>0?n:null;}
+function cqTCGeneral(a){return cqTCValido(a&&a.tc)||TC_DEFAULT;}
+function cqTCMovimiento(a,registro){return cqTCValido(registro&&registro.tcIndividual)||cqTCGeneral(a);}
+function cqTCRetiro(a,r,m){return cqTCValido(r&&r.tcIndividual)||cqTCMovimiento(a,m);}
+function toUSD(p,registro,a){return Number(p||0)/cqTCMovimiento(a||getAcopio(),registro);}
+function cqUSDRetiro(a,r,m){return (Number(r.qty)||0)*(Number(m&&m.precioAcord)||0)/cqTCRetiro(a,r,m);}
+function cqAbrirCampoTC(id,registro){
+  var el=document.getElementById(id);
+  el.value=cqTCValido(registro&&registro.tcIndividual)||'';
+  el.placeholder='General: $'+fmtN(cqTCGeneral(getAcopio()),4);
+}
+function cqLeerCampoTC(id){
+  var el=document.getElementById(id);
+  if(el.validity.badInput || (el.value!=='' && !cqTCValido(el.value)))return NaN;
+  return el.value===''?null:Number(el.value);
+}
+function cqTCFormulario(id){
+  var tc=cqLeerCampoTC(id);
+  return Number.isNaN(tc)?NaN:(tc||cqTCGeneral(getAcopio()));
+}
+function cqActualizarConversionMaterial(){
+  var tc=cqTCFormulario('mat-tc');
+  var pu=Number(document.getElementById('mat-precio-unit').value)||0;
+  var pa=Number(document.getElementById('mat-precio-acord').value)||(pu/1.21);
+  document.getElementById('mat-usd-preview').textContent=tc>0?fmtU(pa/tc):'TC inválido';
+}
+function cqDetalleTC(registro){
+  var tc=cqTCValido(registro&&registro.tcIndividual);
+  return tc?'<span class="cq-tc-detail">TC $'+fmtN(tc,4)+'</span>':'';
+}
+function cqMismoCodigoMaterial(m,otro){return !!catKey(m&&m.cod)&&catKey(m.cod)===catKey(otro&&otro.cod);}
+function cqEsOtraPartidaTC(a,m,otro){
+  return !!cqTCValido(m&&m.tcIndividual)&&normalizarBusquedaMaterial(m.nom)===normalizarBusquedaMaterial(otro.nom)
+    && cqTCMovimiento(a,m)!==cqTCMovimiento(a,otro);
+}
 function todayISO(){var d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
 
 var gastosConfigAcopio=null;
@@ -6228,7 +6275,7 @@ function payloadGastoAcopio(r,obraId){
     subrubro:r.subrubro||'',
     moneda:'ars',
     monto:valorRetiroAcopio(r),
-    tc:Number(a.tc)||TC_DEFAULT,
+    tc:cqTCRetiro(a,r,m),
     nota:notaGasto,
     detalleMaterial:detalleMaterial,
     comentarioAcopio:comentario,
@@ -6487,13 +6534,14 @@ function cqVolverAcopio(){
 }
 
 function calcAcopioTotales(a){
-  var totalPagado=(a.pagos||[]).reduce(function(s,p){return s+p.montoPesos;},0);
-  var totalConsumido=0;
+  var totalPagado=0,pagadoUSD=0,totalConsumido=0,consumidoUSD=0;
+  (a.pagos||[]).forEach(function(p){totalPagado+=Number(p.montoPesos)||0;pagadoUSD+=toUSD(p.montoPesos,p,a);});
   (a.retiros||[]).forEach(function(r){
-    var m=a.mats.find(function(m){return m.id===r.matId;});
-    if(m) totalConsumido+=r.qty*m.precioAcord;
+    var m=a.mats.find(function(m){return String(m.id)===String(r.matId);});
+    if(m){totalConsumido+=(Number(r.qty)||0)*(Number(m.precioAcord)||0);consumidoUSD+=cqUSDRetiro(a,r,m);}
   });
-  return {totalPagado:totalPagado,totalConsumido:totalConsumido,saldo:totalPagado-totalConsumido};
+  return {totalPagado:totalPagado,totalConsumido:totalConsumido,saldo:totalPagado-totalConsumido,
+    pagadoUSD:pagadoUSD,consumidoUSD:consumidoUSD,saldoUSD:pagadoUSD-consumidoUSD};
 }
 
 function showActivos(){
@@ -6700,6 +6748,7 @@ function guardarNuevoAcopio(){
     var ref=(DB.acopios||[]).find(function(x){return String(x&&x.id)===refId;});
     if(!ref){alert('No se encontró el acopio elegido como referencia.');return;}
     matsIniciales=cqClonarMaterialesAcopio(ref);
+    matsIniciales.forEach(function(m){delete m.tcIndividual;});
   }
   var nuevo={
     id:Date.now(),
@@ -6830,10 +6879,10 @@ function renderKPIs(){
   var a=getAcopio();
   var t=calcAcopioTotales(a);
   document.getElementById('kpi-row').innerHTML=
-    kpi('Total pagado','$'+fmtN(t.totalPagado,0),'u$s '+fmtN(toUSD(t.totalPagado),2))
+    kpi('Total pagado','$'+fmtN(t.totalPagado,0),'u$s '+fmtN(t.pagadoUSD,2))
     +kpi('TC actual','$'+fmtN(a.tc||TC_DEFAULT,0),'por dólar')
-    +kpi('Total consumido','$'+fmtN(t.totalConsumido,0),'u$s '+fmtN(toUSD(t.totalConsumido),2))
-    +kpi('Saldo a retirar','$'+fmtN(t.saldo,0),'u$s '+fmtN(toUSD(t.saldo),2),t.saldo<0);
+    +kpi('Total consumido','$'+fmtN(t.totalConsumido,0),'u$s '+fmtN(t.consumidoUSD,2))
+    +kpi('Saldo a retirar','$'+fmtN(t.saldo,0),'u$s '+fmtN(t.saldoUSD,2),t.saldo<0||t.saldoUSD< -0.005);
 }
 function kpi(label,val,sub,warn){
   return '<div class="kpi'+(warn?' warn':'')+'"><div class="kpi-label">'+label+'</div><div class="kpi-val">'+val+'</div><div class="kpi-sub">'+sub+'</div></div>';
@@ -6892,7 +6941,7 @@ function renderMateriales(){
         +(m.comentario?'<div style="font-size:9px;color:#8A6725;background:#FFF7E7;border:1px solid #F1E2BE;border-radius:7px;padding:3px 6px;margin-top:4px;display:inline-block">'+String(m.comentario).replace(/</g,'&lt;')+'</div>':'')+'</td>'
         +'<td class="mono r">'+(m.controlStock==='limitado'?('<span class="qty-strong">'+fmtN(cqMaterialSaldoCantidad(m),2)+'</span> <span class="qty-unit">'+(m.unidad||'u.')+'</span><div style="font-size:8px;color:#A8BFA8;margin-top:2px">de '+fmtN(Number(m.cantidadTotal)||0,2)+'</div>'):'<span style="color:#A8BFA8;font-size:10px">ABIERTO</span>')+'</td>'
         +'<td class="mono r">'+fmtP(m.precioUnit)+'</td>'
-        +'<td class="mono r" style="color:var(--green);font-weight:700">'+fmtP(m.precioAcord)+'</td>'
+        +'<td class="mono r" style="color:var(--green);font-weight:700">'+fmtP(m.precioAcord)+(cqTCValido(m.tcIndividual)?'<span class="cq-tc-detail">'+fmtU(toUSD(m.precioAcord,m))+'</span>'+cqDetalleTC(m):'')+'</td>'
         +'<td class="r"><button class="btn btn-s btn-sm" onclick="openEditMaterial('+m.id+')" style="padding:4px 10px;font-size:10px">✎</button></td>'
         +'</tr>';
     });
@@ -6948,6 +6997,7 @@ function cqBulkPrecioAcordado(precio){
   return precio/1.21;
 }
 function openCargaMasivaMateriales(){
+  cqAbrirCampoTC('bulk-mat-tc',null);
   document.getElementById('bulk-mat-codigos').value='';
   document.getElementById('bulk-mat-articulos').value='';
   document.getElementById('bulk-mat-precios').value='';
@@ -7171,6 +7221,8 @@ function cqBulkActualizarVistaPrevia(){
 }
 
 function guardarCargaMasivaMateriales(){
+  var tcIndividual=cqLeerCampoTC('bulk-mat-tc');
+  if(Number.isNaN(tcIndividual)){alert('Ingresá un tipo de cambio válido, mayor a cero, o dejalo vacío.');return;}
   var clasWrap=document.getElementById('bulk-sub-clasificar');
   if(clasWrap&&clasWrap.classList.contains('open')){
     var faltante=Array.from(document.querySelectorAll('#bulk-sub-clasificar-list .bulk-sub-select')).find(function(sel){
@@ -7199,15 +7251,15 @@ function guardarCargaMasivaMateriales(){
   }
 
   var a=getAcopio();
-  var existingCodes={};
-  (a.mats||[]).forEach(function(m){
-    if(String(m.cod||'').trim())existingCodes[catKey(m.cod)]=true;
-  });
-
-  // No pedir clasificación para códigos que igualmente se van a omitir por duplicados.
-  var seenCodes=Object.assign({},existingCodes);
+  function codigoOcupado(m){
+    return (a.mats||[]).some(function(x){return cqMismoCodigoMaterial(m,x)&&!cqEsOtraPartidaTC(a,m,x);});
+  }
+  // Con TC específico se permite una nueva partida del mismo producto a otro TC.
+  // Los duplicados dentro de una carga y los códigos de otros productos se siguen omitiendo.
+  var seenCodes={};
   parsed.forEach(function(m){
-    if(m.cod && seenCodes[catKey(m.cod)]){
+    m.tcIndividual=tcIndividual;
+    if(m.cod && (seenCodes[catKey(m.cod)]||codigoOcupado(m))){
       m.omitirDuplicado=true;
     }else if(m.cod){
       seenCodes[catKey(m.cod)]=true;
@@ -7243,13 +7295,9 @@ function guardarCargaMasivaMateriales(){
   // Generar identificadores únicos para cada material nuevo.
 
   // Revalidar duplicados justo antes de grabar.
-  existingCodes={};
-  (a.mats||[]).forEach(function(m){
-    if(String(m.cod||'').trim())existingCodes[catKey(m.cod)]=true;
-  });
-
+  var existingCodes={};
   var hayParaAgregar=parsed.some(function(m){
-    return !m.omitirDuplicado && !!m.cat && !(m.cod && existingCodes[catKey(m.cod)]);
+    return !m.omitirDuplicado && !!m.cat && !codigoOcupado(m);
   });
   if(!hayParaAgregar){
     alert('No se agregó ningún producto. Los códigos ingresados ya existen.');
@@ -7260,7 +7308,7 @@ function guardarCargaMasivaMateriales(){
   pushUndo();
 
   parsed.forEach(function(m){
-    if(m.cod && existingCodes[catKey(m.cod)]){
+    if(m.omitirDuplicado || (m.cod && (existingCodes[catKey(m.cod)]||codigoOcupado(m)))){
       duplicados.push(m.cod);
       return;
     }
@@ -7311,6 +7359,7 @@ function openNuevoMaterial(){
   document.getElementById('mat-comentario').value='';
   document.getElementById('mat-precio-unit').value='';
   document.getElementById('mat-precio-acord').value='';
+  cqAbrirCampoTC('mat-tc',null);cqActualizarConversionMaterial();
   document.getElementById('mat-unidad').value='';
   document.getElementById('mat-control-stock').value='abierto';
   document.getElementById('mat-cantidad-total').value='';
@@ -7333,6 +7382,7 @@ function openEditMaterial(id){
   document.getElementById('mat-comentario').value=m.comentario||'';
   document.getElementById('mat-precio-unit').value=m.precioUnit;
   document.getElementById('mat-precio-acord').value=m.precioAcord;
+  cqAbrirCampoTC('mat-tc',m);cqActualizarConversionMaterial();
   document.getElementById('mat-unidad').value=m.unidad;
   document.getElementById('mat-control-stock').value=m.controlStock==='limitado'?'limitado':'abierto';
   document.getElementById('mat-cantidad-total').value=m.controlStock==='limitado'?(Number(m.cantidadTotal)||0):'';
@@ -7347,6 +7397,7 @@ function openEditMaterial(id){
 function syncMatPrecioAcord(){
   var v=parseFloat(document.getElementById('mat-precio-unit').value)||0;
   if(v>0) document.getElementById('mat-precio-acord').value=(v/1.21).toFixed(2);
+  cqActualizarConversionMaterial();
 }
 // CQ 04/11/2026 — ID numérico único para altas desde distintas sesiones.
 // Evita colisiones del antiguo esquema maxId+1 en catálogos atrasados.
@@ -7361,7 +7412,13 @@ function cqNuevoIdMaterialAcopio(acopio){
   return id;
 }
 function guardarMaterial(){
-  pushUndo();
+  var tcIndividual=cqLeerCampoTC('mat-tc');
+  if(Number.isNaN(tcIndividual)){alert('Ingresá un tipo de cambio válido, mayor a cero, o dejalo vacío.');return;}
+  var anteriorMat=editMatId?getMat(editMatId):null;
+  if(anteriorMat && cqTCValido(anteriorMat.tcIndividual)!==tcIndividual &&
+      (getAcopio().retiros||[]).some(function(r){return String(r.matId)===String(editMatId);})){
+    alert('Este material ya tiene retiros. Para sumar una compra con otro TC, cargá un nuevo material en este mismo acopio, así no se modifican los retiros anteriores.');return;
+  }
   var nom=document.getElementById('mat-nombre').value.trim();
   var codRaw=document.getElementById('mat-codigo').value.trim();
   var cod=cqCodigoMaterialSeguro(codRaw);
@@ -7381,17 +7438,18 @@ function guardarMaterial(){
   if(!cat){alert('Elegí o ingresá una categoría');return;}
   if(controlStock==='limitado' && cantidadTotal<=0){alert('Ingresá la cantidad total disponible para este material.');return;}
   if(editMatId && controlStock==='limitado' && cantidadTotal<cqMaterialRetiradoTotal(editMatId)){alert('La cantidad total no puede ser menor a lo ya retirado ('+fmtN(cqMaterialRetiradoTotal(editMatId),2)+' '+unidad+').');return;}
+  pushUndo();
   cat=ensureCat(cat);
   setLastMatCat(cat);
   var a=getAcopio();
   if(editMatId){
-    a.mats=a.mats.map(function(m){return String(m.id)===String(editMatId)?Object.assign({},m,{nom:nom,cod:cod,comentario:comentario,precioUnit:pu,precioAcord:pa,unidad:unidad,cat:cat,controlStock:controlStock,cantidadTotal:cantidadTotal,updatedAt:new Date().toISOString(),updatedBy:window._cqUsuarioActual||'Acopio'}):m;});
+    a.mats=a.mats.map(function(m){return String(m.id)===String(editMatId)?Object.assign({},m,{nom:nom,cod:cod,comentario:comentario,precioUnit:pu,precioAcord:pa,tcIndividual:tcIndividual,unidad:unidad,cat:cat,controlStock:controlStock,cantidadTotal:cantidadTotal,updatedAt:new Date().toISOString(),updatedBy:window._cqUsuarioActual||'Acopio'}):m;});
     var fichaEditada=a.mats.find(function(m){return m&&String(m.id)===String(editMatId);});
     cqActualizarAltaProtegida(a.id,fichaEditada);
     toast('✓ Material actualizado');
   } else {
     var nuevoId=cqNuevoIdMaterialAcopio(a);
-    var nuevoMaterial={id:nuevoId,cod:cod,nom:nom,comentario:comentario,precioUnit:pu,precioAcord:pa,unidad:unidad,cat:cat,controlStock:controlStock,cantidadTotal:cantidadTotal,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),updatedBy:window._cqUsuarioActual||'Acopio'};
+    var nuevoMaterial={id:nuevoId,cod:cod,nom:nom,comentario:comentario,precioUnit:pu,precioAcord:pa,tcIndividual:tcIndividual,unidad:unidad,cat:cat,controlStock:controlStock,cantidadTotal:cantidadTotal,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),updatedBy:window._cqUsuarioActual||'Acopio'};
     a.mats.push(nuevoMaterial);
     cqProtegerAltaMaterial(a.id,nuevoMaterial);
     toast('✓ Material "'+nom+'" agregado en '+cat);
@@ -7441,30 +7499,38 @@ async function borrarMaterialActual(){
 // PAGOS
 // ═══════════════════════════════════════════
 var editPagoId=null;
+var cqPagoMonedaEntrada="ars";
 function openPago(id){
   editPagoId=id||null;
   var a=getAcopio();
   var pago=id?(a.pagos||[]).find(function(p){return p.id===id;}):null;
+  cqPagoMonedaEntrada='ars';
+  cqAbrirCampoTC('pago-tc',pago);
   document.getElementById('pago-fecha').value=pago?pago.fecha:todayISO();
   document.getElementById('pago-pesos').value=pago?pago.montoPesos:'';
-  document.getElementById('pago-usd').value=pago?inputNumberValue(toUSD(pago.montoPesos),2):'';
+  document.getElementById('pago-usd').value=pago?inputNumberValue(toUSD(pago.montoPesos,pago),2):'';
   document.getElementById('pago-notas').value=pago?pago.notas:'';
   document.getElementById('pago-forma').value=pago?pago.forma:'Transferencia';
   document.getElementById('pago-ttl').textContent=pago?'Editar pago':'Registrar pago';
   openModal('modal-pago');
 }
 function syncPagoUSD(){
-  var p=parseInputNumber(document.getElementById('pago-pesos').value);
-  document.getElementById('pago-usd').value=p!==0?inputNumberValue(toUSD(p),2):'';
+  cqPagoMonedaEntrada='ars';
+  var p=parseInputNumber(document.getElementById('pago-pesos').value),tc=cqTCFormulario('pago-tc');
+  document.getElementById('pago-usd').value=p!==0&&tc>0?inputNumberValue(p/tc,2):'';
 }
 function syncPagoPesos(){
-  var u=parseInputNumber(document.getElementById('pago-usd').value);
-  var a=getAcopio();
-  var tc=(a&&a.tc)?a.tc:TC_DEFAULT;
-  document.getElementById('pago-pesos').value=u!==0?inputNumberValue(u*tc,2):'';
+  cqPagoMonedaEntrada='usd';
+  var u=parseInputNumber(document.getElementById('pago-usd').value),tc=cqTCFormulario('pago-tc');
+  document.getElementById('pago-pesos').value=u!==0&&tc>0?inputNumberValue(u*tc,2):'';
+}
+function cqPagoCambioTC(){
+  if(cqPagoMonedaEntrada==='usd')syncPagoPesos();else syncPagoUSD();
 }
 function guardarPago(){
-  pushUndo();
+  var tcIndividual=cqLeerCampoTC('pago-tc');
+  if(Number.isNaN(tcIndividual)){alert('Ingresá un tipo de cambio válido, mayor a cero, o dejalo vacío.');return;}
+  cqPagoCambioTC();
   var montoPesos=parseInputNumber(document.getElementById('pago-pesos').value);
   var fecha=document.getElementById('pago-fecha').value;
   var notas=document.getElementById('pago-notas').value.trim();
@@ -7475,12 +7541,13 @@ function guardarPago(){
     forma='Descuento acopio anterior';
   }
   var a=getAcopio();
+  pushUndo();
   if(!a.pagos)a.pagos=[];
   if(editPagoId){
-    a.pagos=a.pagos.map(function(p){return p.id===editPagoId?Object.assign({},p,{montoPesos:montoPesos,fecha:fecha,notas:notas,forma:forma}):p;});
+    a.pagos=a.pagos.map(function(p){return p.id===editPagoId?Object.assign({},p,{montoPesos:montoPesos,tcIndividual:tcIndividual,fecha:fecha,notas:notas,forma:forma}):p;});
     toast('✓ Pago actualizado');
   } else {
-    a.pagos.push({id:Date.now(),montoPesos:montoPesos,fecha:fecha,notas:notas,forma:forma});
+    a.pagos.push({id:Date.now(),montoPesos:montoPesos,tcIndividual:tcIndividual,fecha:fecha,notas:notas,forma:forma});
     toast(montoPesos<0?'✓ Descuento registrado: $'+fmtN(Math.abs(montoPesos),0):'✓ Pago registrado: $'+fmtN(montoPesos,0));
   }
   persist();closeModal('modal-pago');renderMateriales();
@@ -7503,7 +7570,7 @@ function renderPagosList(){
       +'<td class="mono" style="color:#A8BFA8">'+fmtFecha(p.fecha)+'</td>'
       +'<td><span class="badge" style="background:#EBF7F0;color:#0A6E3A">'+p.forma+'</span></td>'
       +'<td class="mono r" style="font-weight:700">'+fmtP(p.montoPesos)+'</td>'
-      +'<td class="mono r" style="color:#7A9E82">'+fmtU(toUSD(p.montoPesos))+'</td>'
+      +'<td class="mono r" style="color:#7A9E82">'+fmtU(toUSD(p.montoPesos,p))+cqDetalleTC(p)+'</td>'
       +'<td style="font-size:11px;color:#A8BFA8">'+(p.notas||'')+'</td>'
       +'<td class="r" style="white-space:nowrap"><button class="btn btn-s btn-sm" onclick="openPago('+p.id+')" style="padding:3px 9px;font-size:10px;margin-right:4px">✎</button><button class="desc-del" onclick="borrarPago('+p.id+')">✕</button></td>'
       +'</tr>';
@@ -7551,7 +7618,7 @@ function renderRetirar(){
     return a.localeCompare(b,'es',{sensitivity:'base',numeric:true});
   }).forEach(function(cat){
     opts+='<optgroup label="'+cat+'">';
-    cats[cat].forEach(function(m){opts+='<option value="'+m.id+'">'+m.nom+'</option>';});
+    cats[cat].forEach(function(m){opts+='<option value="'+m.id+'">'+m.nom+(cqTCValido(m.tcIndividual)?' · TC $'+fmtN(m.tcIndividual,4):'')+'</option>';});
     opts+='</optgroup>';
   });
   matSel.innerHTML='<option value="">Seleccionar material…</option>'+opts;
@@ -7638,7 +7705,8 @@ function filterRetirarMatCombo(){
     return !q
       || normalizarBusquedaMaterial(m.nom).indexOf(q)>=0
       || normalizarBusquedaMaterial(m.cod||'').indexOf(q)>=0
-      || normalizarBusquedaMaterial(m.cat||'').indexOf(q)>=0;
+      || normalizarBusquedaMaterial(m.cat||'').indexOf(q)>=0
+      || normalizarBusquedaMaterial(m.nom+(cqTCValido(m.tcIndividual)?' · TC $'+fmtN(m.tcIndividual,4):'')).indexOf(q)>=0;
   });
 
   if(!matches.length){
@@ -7648,7 +7716,7 @@ function filterRetirarMatCombo(){
       var codigo=m.cod?'<div style="font-size:9px;color:#A8BFA8;margin-top:2px">'+m.cod+'</div>':'';
       var stock=m.controlStock==='limitado'?'<div style="font-size:9px;color:'+(cqMaterialSaldoCantidad(m)<=0?'#C0392B':'#2E7D5E')+';font-weight:800;margin-top:2px">Disponible: '+fmtN(cqMaterialSaldoCantidad(m),2)+' '+(m.unidad||'')+'</div>':'';
       return '<div class="combo-item" onmousedown="event.preventDefault();selectRetirarMatCombo(\''+String(m.id).replace(/'/g,"\\'")+'\')">'
-        +'<div>'+m.nom+'</div>'+codigo+stock+'</div>';
+        +'<div>'+m.nom+'</div>'+codigo+cqDetalleTC(m)+stock+'</div>';
     }).join('');
   }
   dd.style.display='block';
@@ -8500,7 +8568,7 @@ async function sincronizarRetiroConPanol(retiro,activo){
   var cantidad=Number(retiro.qty)||0;
   var sinPrecio=retiro.panolSinPrecio===true;
   var precio=sinPrecio?0:Number(m&&m.precioAcord||0);
-  var tc=precio>0?(Number(a.tc)||TC_DEFAULT):null;
+  var tc=precio>0?cqTCRetiro(a,retiro,m):null;
 
   if(!nombre)throw new Error('Nombre de material vacío');
   if(activo!==false && !rubro)throw new Error('Elegí un subrubro de Materiales para Pañol');
@@ -9781,6 +9849,7 @@ async function guardarRetiro(){
     materialCode:String(matSeleccionado.cod||'').trim(),
     materialName:String(matSeleccionado.nom||'').trim(),
     materialUnidad:String(matSeleccionado.unidad||'').trim(),
+    tcIndividual:cqTCValido(matSeleccionado.tcIndividual),
     qty:qty,
     obraIdx:curRetirarObra,
     gastosObraId:obraSel?obraSel.id:'',
@@ -10070,12 +10139,12 @@ function renderRetirarHistorial(){
     document.getElementById('retirar-historial').innerHTML='<div class="card"><div class="empty">Sin retiros para el filtro seleccionado</div></div>';
     return;
   }
-  var total=0, sinPrecio=0;
+  var total=0, totalUSD=0, sinPrecio=0;
   var rows=retiros.map(function(r){
     var m=getMat(r.matId);
     var val=m ? r.qty*(Number(m.precioAcord)||0) : null;
     if(val===null)sinPrecio++;
-    else total+=val;
+    else {total+=val;totalUSD+=cqUSDRetiro(a,r,m);}
     return '<tr>'
       +'<td class="mono" style="color:#A8BFA8">'+fmtFecha(r.fecha)+'</td>'
       +'<td><span class="badge" style="background:#EBF7F0;color:#0A6E3A">'+retiroObraLabel(r)+'</span></td>'
@@ -10084,8 +10153,8 @@ function renderRetirarHistorial(){
         +(r.subrubro?'<div style="font-size:9px;color:#7A9E82;margin-top:2px;font-weight:800">'+r.subrubro+'</div>':'')
         +(r.comentario?'<div style="font-size:9px;color:#7A9E82;margin-top:2px">💬 '+String(r.comentario).replace(/</g,'&lt;')+'</div>':'')+'</td>'
       +'<td class="mono r" style="font-weight:700">'+fmtN(r.qty,2)+' '+(m?m.unidad:(r.materialUnidad||''))+'</td>'
-      +'<td class="mono r cq-precio-mobile"><span class="cq-precio-pesos">'+(val===null?'⚠ Sin precio':fmtP(val))+'</span><span class="cq-precio-usd">'+(val===null?'—':fmtU(toUSD(val)))+'</span></td>'
-      +'<td class="mono r cq-precio-usd-desktop" style="color:#7A9E82">'+(val===null?'—':fmtU(toUSD(val)))+'</td>'
+      +'<td class="mono r cq-precio-mobile"><span class="cq-precio-pesos">'+(val===null?'⚠ Sin precio':fmtP(val))+'</span><span class="cq-precio-usd">'+(val===null?'—':fmtU(cqUSDRetiro(a,r,m)))+'</span></td>'
+      +'<td class="mono r cq-precio-usd-desktop" style="color:#7A9E82">'+(val===null?'—':fmtU(cqUSDRetiro(a,r,m)))+'</td>'
       +'<td class="mat-sync-cell">'+puntoMaterialesRetiro(r)+'</td>'
       +'<td class="gasto-sync-cell">'+puntoGastosRetiro(r)+'</td>'
       +'<td class="gasto-sync-cell">'+puntoPanolRetiro(r)+'</td>'
@@ -10093,7 +10162,7 @@ function renderRetirarHistorial(){
       +'</tr>';
   }).join('');
   document.getElementById('retirar-historial').innerHTML=
-    '<div class="kpi-row" style="grid-template-columns:1fr 1fr"><div class="kpi"><div class="kpi-label">Retiros filtrados</div><div class="kpi-val">'+retiros.length+'</div><div class="kpi-sub">'+(obraFiltros.length?(obraFiltros.length===1?obraFiltroTexto:obraFiltros.length+' obras seleccionadas'):(todas?'Todas las obras':(getObras()[curRetirarObra]||'')))+'</div></div><div class="kpi"><div class="kpi-label">'+(sinPrecio?'Subtotal con precio':'Total retirado')+'</div><div class="kpi-val">'+fmtP(total)+'</div><div class="kpi-sub">'+fmtU(toUSD(total))+(sinPrecio?' · ⚠ '+sinPrecio+' retiro(s) sin precio; total incompleto':'')+'</div></div></div>'
+    '<div class="kpi-row" style="grid-template-columns:1fr 1fr"><div class="kpi"><div class="kpi-label">Retiros filtrados</div><div class="kpi-val">'+retiros.length+'</div><div class="kpi-sub">'+(obraFiltros.length?(obraFiltros.length===1?obraFiltroTexto:obraFiltros.length+' obras seleccionadas'):(todas?'Todas las obras':(getObras()[curRetirarObra]||'')))+'</div></div><div class="kpi"><div class="kpi-label">'+(sinPrecio?'Subtotal con precio':'Total retirado')+'</div><div class="kpi-val">'+fmtP(total)+'</div><div class="kpi-sub">'+fmtU(totalUSD)+(sinPrecio?' · ⚠ '+sinPrecio+' retiro(s) sin precio; total incompleto':'')+'</div></div></div>'
     +'<div class="card"><div class="tbl-wrap"><table><thead><tr><th>Fecha</th><th>Obra</th><th>Material</th><th class="r">Cantidad</th><th class="r">$</th><th class="r">u$s</th><th class="mat-sync-cell">Mat.</th><th class="gasto-sync-cell">Gastos</th><th class="gasto-sync-cell">Pañol</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div></div>';
 }
 
@@ -10702,6 +10771,7 @@ function cqLlenarProductosEditRetiro(retiro){
     var label=String(m.nom||'Material sin nombre');
     if(m.cod)label+=' · '+m.cod;
     if(m.unidad)label+=' ('+m.unidad+')';
+    if(cqTCValido(m.tcIndividual))label+=' · TC $'+fmtN(m.tcIndividual,4);
     return '<option value="'+cqEscapeHtmlRetiro(m.id)+'"'+
       (original&&String(original.id)===String(m.id)?' selected':'')+'>'+cqEscapeHtmlRetiro(label)+'</option>';
   }).join('');
@@ -11603,6 +11673,7 @@ async function guardarEditRetiro(){
     if(String(r.id)!==String(editRetiroId))return r;
     return Object.assign({},r,{
       matId:matNuevo.id,
+      tcIndividual:cambioMaterial?cqTCValido(matNuevo.tcIndividual):cqTCValido(r.tcIndividual),
       materialCode:(cambioMaterial||!r.materialCode)?String(matNuevo.cod||'').trim():r.materialCode,
       materialName:(cambioMaterial||!r.materialName)?String(matNuevo.nom||'').trim():r.materialName,
       materialUnidad:(cambioMaterial||!r.materialUnidad)?String(matNuevo.unidad||'').trim():r.materialUnidad,
@@ -12515,17 +12586,19 @@ function renderReporte(){
     if(!cats[m.cat])cats[m.cat]={};
     var obraLabelRetiro=String(retiroObraLabel(r)||'Obra').trim()||'Obra';
     var key=mostrarObra?(String(m.id)+'_'+obraLabelRetiro):String(m.id);
-    if(!cats[m.cat][key])cats[m.cat][key]={m:m,qty:0,obraLabel:obraLabelRetiro};
+    if(!cats[m.cat][key])cats[m.cat][key]={m:m,qty:0,usd:0,obraLabel:obraLabelRetiro};
     cats[m.cat][key].qty+=Number(r.qty)||0;
+    cats[m.cat][key].usd+=cqUSDRetiro(a,r,m);
   });
 
-  var totalQty=0,totalPesos=0,rubros=0;
+  var totalQty=0,totalPesos=0,rubros=0,totalUSD=0;
   Object.keys(cats).forEach(function(cat){
     rubros++;
     Object.keys(cats[cat]).forEach(function(k){
       var x=cats[cat][k];
       totalQty+=x.qty;
       totalPesos+=x.qty*(Number(x.m.precioAcord)||0);
+      totalUSD+=x.usd;
     });
   });
 
@@ -12544,7 +12617,7 @@ function renderReporte(){
   var html='<div class="kpi-row cq-rep-kpis" style="grid-template-columns:1fr 1fr 1fr">'
     +kpi('Obra',obraLabel,rubros+' rubros')
     +kpi('Cantidad retirada','<span class="qty-strong">'+fmtN(totalQty,2)+'</span>',unidadTxt||'total filtrado')
-    +kpi('Total $',fmtP(totalPesos),'≈ '+fmtU(toUSD(totalPesos)))
+    +kpi('Total $',fmtP(totalPesos),'≈ '+fmtU(totalUSD))
     +'</div>';
 
   if(!Object.keys(cats).length){
@@ -16582,6 +16655,17 @@ document.addEventListener('click',function(e){
       if(!mat)error='Material no encontrado';
       else if(!Number.isFinite(qty)||qty===0)error='Cantidad inválida';
       else if(byCode&&byName&&Number(byCode.id)!==Number(byName.id))error='Código y material no coinciden';
+      // Si el mismo artículo tiene partidas a distintos TC, nunca tomar una al azar.
+      if(!error){
+        var partidas=getAllMats().filter(function(m){
+          return code?norm(m.cod)===norm(code)&&(!name||norm(m.nom)===norm(name)):norm(m.nom)===norm(name);
+        });
+        if(partidas.length>1&&new Set(partidas.map(function(m){return cqTCMovimiento(getAcopio(),m);})).size>1){
+          var disponibles=qty>0?partidas.filter(function(m){return m.controlStock!=='limitado'||cqMaterialSaldoCantidad(m)>0.000001;}):partidas;
+          if(disponibles.length===1)mat=disponibles[0];
+          else error='Varias partidas con distinto TC: registrá el retiro individualmente';
+        }
+      }
       out.push({line:i+1,code:code,name:name,qty:qty,mat:mat,error:error});
     }
     return out;
@@ -16702,7 +16786,7 @@ document.addEventListener('click',function(e){
         var obraSel=ow.obj,obraLabel=obraSel.label||obraSel.short||obraSel.id||'';
         rows.forEach(function(r){
           var mat=r.mat,retiroId=base+(seq++);while(a.retiros.some(function(x){return Number(x.id)===Number(retiroId);}))retiroId++;
-          var retiro={id:retiroId,matId:mat.id,materialCode:String(mat.cod||'').trim(),materialName:String(mat.nom||'').trim(),materialUnidad:String(mat.unidad||'').trim(),qty:r.qty,obraIdx:ow.idx,gastosObraId:obraSel.id||'',obraHistorica:obraLabel,fecha:fecha,subrubro:sub,comentario:'',cargarMateriales:destinos.cargarMateriales,materialesSyncEstado:destinos.cargarMateriales?'pendiente':'omitido',materialesSyncError:'',cargarGastos:destinos.cargarGastos,cargarPanol:destinos.cargarPanol,panolSinPrecio:destinos.panolSinPrecio,createdAt:new Date(Date.now()+seq).toISOString(),gastosSyncEstado:destinos.cargarGastos?'pendiente':'omitido',gastosSyncError:'',panolSyncEstado:destinos.cargarPanol?'pendiente':'omitido',panolSyncError:'',llegoObra:false,llegoObraAt:'',llegoObraPor:'',acopioSyncEstado:'pendiente',acopioSyncError:''};
+          var retiro={id:retiroId,matId:mat.id,materialCode:String(mat.cod||'').trim(),materialName:String(mat.nom||'').trim(),materialUnidad:String(mat.unidad||'').trim(),tcIndividual:cqTCValido(mat.tcIndividual),qty:r.qty,obraIdx:ow.idx,gastosObraId:obraSel.id||'',obraHistorica:obraLabel,fecha:fecha,subrubro:sub,comentario:'',cargarMateriales:destinos.cargarMateriales,materialesSyncEstado:destinos.cargarMateriales?'pendiente':'omitido',materialesSyncError:'',cargarGastos:destinos.cargarGastos,cargarPanol:destinos.cargarPanol,panolSinPrecio:destinos.panolSinPrecio,createdAt:new Date(Date.now()+seq).toISOString(),gastosSyncEstado:destinos.cargarGastos?'pendiente':'omitido',gastosSyncError:'',panolSyncEstado:destinos.cargarPanol?'pendiente':'omitido',panolSyncError:'',llegoObra:false,llegoObraAt:'',llegoObraPor:'',acopioSyncEstado:'pendiente',acopioSyncError:''};
           a.retiros.push(retiro);if(typeof cqProtegerRetiroNuevo==='function')cqProtegerRetiroNuevo(a.id,retiro);if(typeof guardarPreferenciaSubrubroMaterialAcopio==='function')guardarPreferenciaSubrubroMaterialAcopio(mat.id,sub);creados.push(retiro);
         });
       });
@@ -17122,7 +17206,7 @@ function sourceRows(){
       var obra=acopioObraLabel(r,a,lookup);
       var cantidad=Number(r.qty)||0;
       var importe=cantidad*(Number(m.precioAcord)||0);
-      var tc=Number(a.tc)||TC_DEFAULT;
+      var tc=cqTCRetiro(a,r,m);
       var cat=String(m.cat||'Sin subrubro').trim()||'Sin subrubro';
       all.push({a:a,r:r,m:m,obra:obra,obraKey:norm(obra),sub:String(r.subrubro||'').trim(),subKey:norm(r.subrubro||''),productKey:productKey(m),
         cat:cat,catKey:norm(cat),cantidad:cantidad,importe:importe,dolares:importe/tc,acopioNombre:String(a.nombre||'Acopio')});
@@ -17335,7 +17419,7 @@ function pdf(){
   var pages=doc.getNumberOfPages();
   for(var p=1;p<=pages;p++){
     doc.setPage(p);doc.setFont('helvetica','normal');doc.setFontSize(7);doc.setTextColor(120,139,127);
-    doc.text('CQ Desarrollos · Valores en pesos; USD según TC de cada acopio · '+new Date().toLocaleDateString('es-AR'),left,291);
+    doc.text('CQ Desarrollos · Valores en pesos; USD según TC de cada movimiento · '+new Date().toLocaleDateString('es-AR'),left,291);
     doc.text(p+' / '+pages,198,291,{align:'right'});
   }
   return doc.output('blob');
