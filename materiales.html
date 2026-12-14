@@ -4813,7 +4813,7 @@ html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
       <button class="modal-x" onclick="window.closeOrdenObras()">x</button>
     </div>
     <div class="mbody">
-      <div class="hint">Ordená las obras con subir / bajar. Este orden se usa en Cargar, Por obra y Comparar obras.</div>
+      <div class="hint">Ordená las obras con subir / bajar. La lista coincide con el orden visible y se comparte con Cargar y Reporte.</div>
       <div id="orden-obras-list"></div>
     </div>
     <div class="mfooter">
@@ -7732,6 +7732,16 @@ if(!state.obrasTerminadas) state.obrasTerminadas={};
 if(!state.reporteObrasArchivadas) state.reporteObrasArchivadas={};
 if(!state.obraNombres) state.obraNombres={};
 if(!state.obraOrder) state.obraOrder=[];
+// CQ — el orden de presentación es una preferencia independiente de las columnas de datos.
+// Un pequeño diario local protege la última elección contra snapshots/guardados anteriores.
+var CQ_ORDEN_OBRAS_PENDIENTE='cq_materiales_orden_obras_pendiente_v1';
+var cqOrdenPendiente=(function(){
+  try{
+    var p=JSON.parse(localStorage.getItem(CQ_ORDEN_OBRAS_PENDIENTE)||'null');
+    return p&&Array.isArray(p.keys)&&Array.isArray(p.indices)&&p.token?p:null;
+  }catch(e){return null;}
+})();
+var cqOrdenConfirmadoSesion=null,cqOrdenTimer=null,cqOrdenGuardando=false;
 if(!state.extraCats) state.extraCats=[];
 if(!state.deletedMatIds) state.deletedMatIds=[];
 // CQ 26/10/2026 — lápidas persistentes por identidad. Evitan que una integración
@@ -8618,7 +8628,8 @@ function normalizeState(){
   if(!state.obrasTerminadas)state.obrasTerminadas={};
   if(!state.reporteObrasArchivadas)state.reporteObrasArchivadas={};
   if(!state.obraNombres)state.obraNombres={};
-  if(!state.obraOrder)state.obraOrder=[];
+  if(!Array.isArray(state.obraOrder))state.obraOrder=[];
+  cqOrdenProtegerEstado();
   if(!state.extraCats)state.extraCats=[];
   if(!state.deletedMatIds)state.deletedMatIds=[];
   if(!state.deletedMaterialKeys)state.deletedMaterialKeys=[];
@@ -8978,6 +8989,14 @@ async function cqGuardarMaterialesSeguro(extra){
       'matCodigos','matComentarios','catalogoManual','categoriaManual','categoriaManualIdentidad',
       'categoriaMemoria','deletedMatIds','deletedMaterialKeys'];
     var final=Object.assign({},remoto,local);
+    // El orden se confirma por su propia transacción de campos; un persist()
+    // iniciado antes de mover una obra jamás puede publicar un orden anterior.
+    if(snap.exists()){
+      ['obraOrder','obraOrderKeys','obraOrderRevision','obraOrderUpdatedAt'].forEach(function(k){
+        if(Object.prototype.hasOwnProperty.call(remoto,k))final[k]=remoto[k];
+        else delete final[k];
+      });
+    }
     guardadosPorCatalogo.forEach(function(k){
       if(Object.prototype.hasOwnProperty.call(remoto,k))
         final[k]=JSON.parse(JSON.stringify(remoto[k]));
@@ -10045,6 +10064,7 @@ async function startFirebase(){
       startIntegracionesFirebase();
 
       firebaseStarted=true;
+      if(cqOrdenPendiente)cqOrdenProgramarGuardado(0);
       setSyncStatus('Firebase: conectado','ok');
       return true;
     }catch(e){
@@ -10190,16 +10210,116 @@ function getObras(){
 
   return obras;
 }
-function getObraOrder(){
-  var obras=getObras();
-  if(!state.obraOrder) state.obraOrder=[];
-  var valid={};
-  for(var i=0;i<obras.length;i++) valid[i]=true;
-  var order=state.obraOrder.filter(function(i){return valid[i];});
-  for(var j=0;j<obras.length;j++){ if(order.indexOf(j)<0) order.push(j); }
-  state.obraOrder=order;
+function cqOrdenClavesObras(obras){
+  var repetidas=Object.create(null);
+  return obras.map(function(nombre){
+    var lote=claveLoteMz(nombre);
+    var k=lote?'lm:'+lote:'n:'+String(nombre||'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,'_');
+    repetidas[k]=(repetidas[k]||0)+1;
+    return repetidas[k]>1?k+'#'+repetidas[k]:k;
+  });
+}
+function cqOrdenProtegerEstado(){
+  if(!state)return;
+  var rev=Number(state.obraOrderRevision)||0;
+  if(cqOrdenPendiente){
+    state.obraOrderKeys=cqOrdenPendiente.keys.slice();
+    state.obraOrder=cqOrdenPendiente.indices.slice();
+  }else if(cqOrdenConfirmadoSesion&&rev<cqOrdenConfirmadoSesion.rev){
+    state.obraOrderKeys=cqOrdenConfirmadoSesion.keys.slice();
+    state.obraOrder=cqOrdenConfirmadoSesion.indices.slice();
+    state.obraOrderRevision=cqOrdenConfirmadoSesion.rev;
+  }else if(rev>0&&Array.isArray(state.obraOrderKeys)){
+    cqOrdenConfirmadoSesion={rev:rev,keys:state.obraOrderKeys.slice(),indices:(state.obraOrder||[]).slice()};
+  }
+}
+function cqOrdenIndices(obras,keys,legacy){
+  var claves=cqOrdenClavesObras(obras),order=[],seen=new Set();
+  function add(i){
+    i=Number(i);
+    if(Number.isInteger(i)&&i>=0&&i<obras.length&&!seen.has(i)){
+      seen.add(i);order.push(i);
+    }
+  }
+  if(Array.isArray(keys)){
+    var posiciones=new Map(claves.map(function(k,i){return [k,i];}));
+    keys.forEach(function(k){if(posiciones.has(k))add(posiciones.get(k));});
+  }else if(Array.isArray(legacy)){
+    legacy.forEach(add);
+  }
+  // Las obras nuevas conservan la ubicación original de la app: al final
+  // del orden interno y por lo tanto al principio de los mosaicos visuales.
+  obras.forEach(function(_,i){add(i);});
   return order;
 }
+function getObraOrder(){
+  cqOrdenProtegerEstado();
+  // No recortar/reescribir la preferencia al renderizar un catálogo provisional.
+  return cqOrdenIndices(getObras(),state.obraOrderKeys,state.obraOrder);
+}
+function cqOrdenGuardarLocal(){
+  try{
+    if(cqOrdenPendiente)localStorage.setItem(CQ_ORDEN_OBRAS_PENDIENTE,JSON.stringify(cqOrdenPendiente));
+    else localStorage.removeItem(CQ_ORDEN_OBRAS_PENDIENTE);
+    localStorage.setItem(DB_KEY,JSON.stringify(state));
+  }catch(e){console.warn('No se pudo guardar el orden local de obras',e);}
+}
+function cqOrdenProgramarGuardado(ms){
+  clearTimeout(cqOrdenTimer);
+  cqOrdenTimer=setTimeout(function(){cqOrdenTimer=null;cqOrdenConfirmarFirebase();},ms==null?220:ms);
+}
+function cqOrdenCambiar(order){
+  var obras=getObras(),claves=cqOrdenClavesObras(obras);
+  var keys=order.map(function(i){return claves[i];}).filter(Boolean);
+  // Si config/app no terminó de cargar, conservar identidades todavía no visibles.
+  var viejas=Array.isArray(state.obraOrderKeys)?state.obraOrderKeys:[];
+  var visibles=new Set(claves);
+  viejas.forEach(function(k){if(!visibles.has(k)&&keys.indexOf(k)<0)keys.push(k);});
+  cqOrdenPendiente={keys:keys,indices:order.slice(),token:Date.now()+'-'+Math.random().toString(36).slice(2)};
+  cqOrdenProtegerEstado();
+  cqOrdenGuardarLocal();
+  cqOrdenProgramarGuardado();
+}
+async function cqOrdenConfirmarFirebase(){
+  if(cqOrdenGuardando||!cqOrdenPendiente||!modoFirebase||!window._dbReady||!window._runTransaction)return;
+  cqOrdenGuardando=true;
+  var envio=cqOrdenPendiente,ok=false;
+  try{
+    var ref=window._doc(window._db,'materiales','data_planilla_exacta_v4');
+    var rev=await window._runTransaction(window._db,async function(tx){
+      var snap=await tx.get(ref),rem=snap.exists()?(snap.data()||{}):{};
+      if(!snap.exists())throw new Error('Planilla de Materiales aún no disponible');
+      var revision=Math.max(Number(rem.obraOrderRevision)||0,Date.now())+1;
+      // No escribir cargas, catálogo, obras archivadas ni configuración de Gastos.
+      tx.set(ref,{obraOrderKeys:envio.keys.slice(),obraOrder:envio.indices.slice(),obraOrderRevision:revision,obraOrderUpdatedAt:new Date().toISOString()},{merge:true});
+      return revision;
+    });
+    cqOrdenConfirmadoSesion={rev:rev,keys:envio.keys.slice(),indices:envio.indices.slice()};
+    if(cqOrdenPendiente&&cqOrdenPendiente.token===envio.token){
+      cqOrdenPendiente=null;
+      state.obraOrderKeys=envio.keys.slice();
+      state.obraOrder=envio.indices.slice();
+      state.obraOrderRevision=rev;
+    }
+    cqOrdenProtegerEstado();
+    cqOrdenGuardarLocal();
+    ok=true;
+    try{renderActive();}catch(e){}
+  }catch(e){
+    console.warn('Orden de obras pendiente de sincronización',e);
+    try{showToast('Orden guardado en este dispositivo · pendiente de sincronizar');}catch(_e){}
+  }finally{
+    cqOrdenGuardando=false;
+    if(ok&&cqOrdenPendiente)cqOrdenProgramarGuardado(0);
+  }
+}
+window.addEventListener('online',function(){if(cqOrdenPendiente)cqOrdenProgramarGuardado(100);});
+window.addEventListener('focus',function(){if(cqOrdenPendiente)cqOrdenProgramarGuardado(100);});
+document.addEventListener('visibilitychange',function(){
+  if(document.visibilityState==='visible'&&cqOrdenPendiente)cqOrdenProgramarGuardado(100);
+});
+
+
 function orderedObraEntries(){
   var obras=getObras();
   return getObraOrder()
@@ -10225,21 +10345,32 @@ function obraMoveControls(i){
 function renderObraChipMovible(o,i,isActive,onclick){
   return '<span class="obra-chip-wrap">'+obraChipHtml(o,i,isActive,onclick)+'</span>';
 }
+function cqOrdenObrasVista(){
+  var obras=getObras(),order=getObraOrder().slice().reverse();
+  var reporte=document.getElementById('view-obras');
+  var enReporte=!!(reporte&&reporte.classList.contains('active'));
+  return order.filter(function(i){
+    return obraVisibleMaterialesPorIndice(i,obras)&&(!enReporte||!cqReporteObraArchivadaIdx(i));
+  });
+}
+function cqMoverObraVisual(idx,dir){
+  var order=getObraOrder(),visual=cqOrdenObrasVista();
+  var pos=visual.indexOf(Number(idx)),np=pos+Number(dir);
+  if(pos<0||np<0||np>=visual.length)return false;
+  // Intercambiar las dos obras visibles sin correr índices de materiales.
+  var a=order.indexOf(visual[pos]),b=order.indexOf(visual[np]);
+  if(a<0||b<0)return false;
+  var tmp=order[a];order[a]=order[b];order[b]=tmp;
+  cqOrdenCambiar(order);
+  return true;
+}
 function moveObra(idx,dir){
-  var order=getObraOrder();
-  var pos=order.indexOf(idx);
-  if(pos<0) return;
-  var np=pos+dir;
-  if(np<0||np>=order.length) return;
-  var tmp=order[pos]; order[pos]=order[np]; order[np]=tmp;
-  state.obraOrder=order;
-  persist();
-  renderActive();
+  if(cqMoverObraVisual(idx,dir))renderActive();
 }
 function resetOrdenObras(){
-  if(!confirm('¿Restaurar orden original de obras?')) return;
-  state.obraOrder=[];
-  persist();
+  if(!confirm('¿Restaurar orden original de obras?'))return;
+  cqOrdenCambiar(getObras().map(function(_,i){return i;}));
+  renderOrdenObras();
   renderActive();
 }
 function openOrdenObras(){
@@ -10248,31 +10379,26 @@ function openOrdenObras(){
 }
 function closeOrdenObras(){
   document.getElementById('modal-orden-obras').classList.remove('open');
+  if(cqOrdenPendiente)cqOrdenProgramarGuardado(0);
 }
 function renderOrdenObras(){
-  var obras=getObras();
-  var order=getObraOrder().filter(function(i){return obraVisibleMaterialesPorIndice(i,obras);});
-  var rows=order.map(function(i,pos){
-    return '<div class="orden-row"><div><div class="orden-name">'+obras[i]+'</div></div>'
+  var obras=getObras(),order=cqOrdenObrasVista();
+  var box=document.getElementById('orden-obras-list');
+  if(!box)return;
+  box.innerHTML=order.map(function(i,pos){
+    return '<div class="orden-row"><div><div class="orden-name">'+escapeHtml(obras[i])+'</div></div>'
       +'<div class="orden-actions">'
-      +'<button class="orden-btn" onclick="window.moveObraConfig('+i+',-1)">↑</button>'
-      +'<button class="orden-btn" onclick="window.moveObraConfig('+i+',1)">↓</button>'
+      +'<button type="button" class="orden-btn" title="Subir obra" '+(pos===0?'disabled ':'')+'onclick="window.moveObraConfig('+i+',-1)">↑</button>'
+      +'<button type="button" class="orden-btn" title="Bajar obra" '+(pos===order.length-1?'disabled ':'')+'onclick="window.moveObraConfig('+i+',1)">↓</button>'
       +'</div></div>';
   }).join('');
-  document.getElementById('orden-obras-list').innerHTML=rows;
 }
 function moveObraConfig(idx,dir){
-  var order=getObraOrder();
-  var pos=order.indexOf(idx);
-  if(pos<0) return;
-  var np=pos+dir;
-  if(np<0||np>=order.length) return;
-  var tmp=order[pos]; order[pos]=order[np]; order[np]=tmp;
-  state.obraOrder=order;
-  persist();
+  if(!cqMoverObraVisual(idx,dir))return;
   renderOrdenObras();
   renderActive();
 }
+
 
 var ctxObraIdx=null;
 function openCtxMenu(e, obraIdx){
@@ -11538,7 +11664,8 @@ function renderCompareObras(){
   var obras=getObras();
   var obrasRev=cqReporteObrasActivas().slice().reverse();
   var visibles=obrasRev.map(function(x){return x.i;});
-  compareObrasSel=(compareObrasSel||[]).filter(function(i){return visibles.indexOf(i)>=0;});
+  var previamenteSel=new Set((compareObrasSel||[]).map(Number));
+  compareObrasSel=visibles.filter(function(i){return previamenteSel.has(i);});
   var todasBtn=document.getElementById('btn-todas-reporte');
   if(todasBtn){
     var todas=visibles.length>0 && compareObrasSel.length===visibles.length
@@ -12343,6 +12470,8 @@ function renderActive(){
   if(t==='carga') renderCargaTab();
   else if(t==='obras') renderCompareObras();
   else if(t==='catalogo') renderCatalogo();
+  var modalOrden=document.getElementById('modal-orden-obras');
+  if(modalOrden&&modalOrden.classList.contains('open'))renderOrdenObras();
 }
 
 function cqEsTabletHistorial(){
