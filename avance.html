@@ -2691,19 +2691,19 @@ window.cqRevealInitialScreen=function(){
     </div>
     <div class="modal-body">
       <div class="hint">
-        <strong>A favor (positivo):</strong> se pagó <em>menos</em> que el avance real — el constructor tiene saldo a su favor.<br>
-        <strong>En contra (negativo):</strong> se pagó <em>más</em> que el avance real — se adelantó plata.
+        <strong>A favor (− en el detalle):</strong> se pagó <em>menos</em> que el avance real — aumenta el saldo del Conforme.<br>
+        <strong>En contra (+ en el detalle):</strong> se pagó <em>más</em> que el avance real — reduce el saldo del Conforme.
       </div>
       <div class="field-row">
         <div class="field">
           <label>Fecha</label>
-          <input type="date" id="pf-fecha">
+          <input type="date" id="pf-fecha" onchange="actualizarSemanaPagoFuera()">
         </div>
         <div class="field">
           <label>Tipo</label>
           <select id="pf-tipo">
-            <option value="favor">A favor del constructor (+)</option>
-            <option value="contra">En contra / adelanto (−)</option>
+            <option value="favor">A favor del constructor (−)</option>
+            <option value="contra">En contra / adelanto (+)</option>
           </select>
         </div>
       </div>
@@ -2714,8 +2714,13 @@ window.cqRevealInitialScreen=function(){
         </div>
         <div class="field">
           <label>Concepto</label>
-          <input type="text" id="pf-concepto" placeholder="Ej: Adelanto semana 3">
+          <input type="text" id="pf-concepto" placeholder="Ej: Adelanto semana 3" onchange="actualizarSemanaPagoFuera()">
         </div>
+      </div>
+      <div class="field cq-pf-week-field">
+        <label for="pf-semana">Semana / etapa</label>
+        <select id="pf-semana" onchange="actualizarSemanaPagoFuera()"></select>
+        <div id="pf-semana-info" class="cq-pf-week-info" aria-live="polite"></div>
       </div>
     </div>
     <div class="modal-footer">
@@ -2884,7 +2889,7 @@ window.cqRevealInitialScreen=function(){
       <div class="fuera-header">
         <div>
           <div class="fuera-title">Balance pagos por fuera</div>
-          <div class="fuera-subtitle">A favor = constructor cobra menos · En contra = se adelantó</div>
+          <div class="fuera-subtitle">A favor = se pagó menos · En contra = se adelantó</div>
         </div>
         <div>
           <div style="font-size:10px;color:#7A9E82;text-align:right;margin-bottom:2px">SALDO NETO</div>
@@ -2923,7 +2928,7 @@ window.cqRevealInitialScreen=function(){
     <div class="cq-detalle-semanal-scroll" style="background:#fff;border:1px solid #DDE8DE;border-radius:10px;overflow:hidden;box-shadow:0 1px 3px rgba(28,61,53,.05)">
       <table class="pagos-table" id="pagos-table"></table>
     </div>
-    <div class="cq-detalle-semanal-note">Fuera de avance: + reduce el saldo del Conforme · − lo aumenta. No modifica el avance físico.</div>
+    <div class="cq-detalle-semanal-note">Fuera de avance por semana: + adelanto · − a favor. El neto ajusta únicamente el saldo del Conforme, sin cambiar el avance físico.</div>
   </div>
 </div>
 
@@ -7027,13 +7032,132 @@ function addItemCQ(){
   // auto-open edit for the new item
   setTimeout(()=>editItemCQ(nuevoId), 50);
 }
+// ── Asignación de pagos a semanas (informativa, no altera la contabilidad) ──
+// La semana guardada usa el ID interno, no el número visible que puede renumerarse.
+function contextoSemanasPagoFuera(semanas=getSemanas()){
+  const porId=new Map(semanas.map(s=>[Number(s.num),s]));
+  const porPos=new Map(semanas.map(s=>[Number(s.displayNum||s.num),s]));
+  const porFecha=new Map();
+  for(const cert of getCertificados()){
+    const fecha=cqCertCivilDate(cert.fecha);
+    if(!fecha) continue;
+    if(!porFecha.has(fecha))porFecha.set(fecha,{fecha,certs:[],importes:new Map()});
+    const grupo=porFecha.get(fecha);
+    grupo.certs.push(cert.num);
+    for(const it of (Array.isArray(cert.detalleItems)?cert.detalleItems:[])){
+      const id=Number(it.snum);
+      if(!porId.has(id))continue;
+      const imp=Number(it.importe);
+      const peso=Number.isFinite(imp)&&imp>0?imp:Math.max(0,(Number(it.monto)||0)*(Number(it.diff)||0));
+      // Incluso si un certificado viejo no guarda importe por tarea, conserva
+      // la referencia a la semana; así puede asignarse si es inequívoca.
+      grupo.importes.set(id,(grupo.importes.get(id)||0)+peso);
+    }
+  }
+  const grupos=[...porFecha.values()].sort((a,b)=>a.fecha.localeCompare(b.fecha));
+  return {semanas,porId,porPos,grupos};
+}
+function sugerirSemanaPagoFuera(p,ctx=contextoSemanasPagoFuera()){
+  // Si el concepto especifica explícitamente una semana visible, es una
+  // indicación más precisa que la fecha por sí sola.
+  const concepto=String(p.concepto||'');
+  const m=concepto.match(/\b(?:semana\s+|s\s*)(\d{1,3})\b/i);
+  if(m&&ctx.porPos.has(Number(m[1]))){
+    const s=ctx.porPos.get(Number(m[1]));
+    return {id:Number(s.num),texto:'Según la semana indicada en el concepto',revisar:false};
+  }
+  const fecha=cqCertCivilDate(p.fecha);
+  if(!fecha)return {id:null,texto:'Sin fecha válida. Elegí la semana si la conocés.',revisar:true};
+  // Los pagos entre certificados corresponden al período que cierra el
+  // siguiente certificado; si coincide la fecha, se usa ese certificado.
+  let grupo=ctx.grupos.find(x=>x.fecha>=fecha);
+  let previo=false;
+  if(!grupo&&ctx.grupos.length){
+    const ultimo=ctx.grupos[ctx.grupos.length-1];
+    const dias=(Date.parse(fecha+'T00:00:00Z')-Date.parse(ultimo.fecha+'T00:00:00Z'))/86400000;
+    if(dias<=7){grupo=ultimo;previo=true;}
+  }
+  if(grupo&&grupo.importes.size){
+    // Si se certificaron varias etapas, sugerir la de mayor importe.
+    // En empate, la etapa más avanzada según el orden visible.
+    const ranks=[...grupo.importes.entries()].sort((a,b)=>b[1]-a[1]||
+      Number(ctx.porId.get(b[0]).displayNum||b[0])-Number(ctx.porId.get(a[0]).displayNum||a[0]));
+    const varios=ranks.length>1;
+    const distancia=Math.abs((Date.parse(grupo.fecha+'T00:00:00Z')-Date.parse(fecha+'T00:00:00Z'))/86400000);
+    const revisar=varios||previo||distancia>7;
+    const dia=grupo.fecha.split('-').reverse().join('/');
+    return {id:ranks[0][0],texto:(previo?'Último certificado previo':'Certificado')+' del '+dia+
+      (varios?' · varias etapas; se sugiere la de mayor importe':'')+(revisar?' · revisar':''),
+      revisar};
+  }
+  // Sin certificado relevante no inventamos la etapa de un pago histórico.
+  // Para la carga actual, la actividad abierta puede servir de sugerencia.
+  if(!grupo&&fecha===cqCertToday()){
+    const conformeRef=findConformeTaskRef();
+    const activas=ctx.semanas.filter(s=>getItems(s.num).some((it,i)=>
+      esTareaFisica(s.num,i,it,conformeRef)&&getAv(s.num,i)<0.99));
+    const parcial=activas.find(s=>getItems(s.num).some((it,i)=>
+      esTareaFisica(s.num,i,it,conformeRef)&&getAv(s.num,i)>0&&getAv(s.num,i)<0.99));
+    const activa=parcial||activas[0];
+    if(activa)return {id:Number(activa.num),texto:'Etapa abierta de la obra · revisar',revisar:true};
+  }
+  return {id:null,texto:grupo?'El certificado no identifica una etapa válida. Elegí la semana.':'No hay un certificado próximo a esa fecha. Elegí la semana.',revisar:true};
+}
+function resolverSemanaPagoFuera(p,ctx=contextoSemanasPagoFuera()){
+  // Guardar incluso la sugerencia aceptada impide que pagos ya asignados
+  // se desplacen al crear certificados o renumerar las etapas.
+  if(p.semanaId!=null&&p.semanaId!==''){
+    const id=Number(p.semanaId);
+    if(ctx.porId.has(id))return {id,texto:p.semanaModo==='auto'?'Automática guardada':'Asignación manual',modo:p.semanaModo==='auto'?'auto':'manual',revisar:false};
+    return {id:null,texto:'La etapa asignada ya no existe; revisá el pago.',modo:'manual',revisar:true};
+  }
+  if(p.semanaModo==='manual')return {id:null,texto:'Sin asignación manual',modo:'manual',revisar:true};
+  return {...sugerirSemanaPagoFuera(p,ctx),modo:'sugerida'};
+}
+function actualizarSemanaPagoFuera(inicial){
+  const sel=document.getElementById('pf-semana');
+  const info=document.getElementById('pf-semana-info');
+  const ctx=contextoSemanasPagoFuera();
+  const fecha=document.getElementById('pf-fecha').value;
+  const concepto=document.getElementById('pf-concepto').value;
+  const anterior=state.pagosFuera.find(p=>p.id===pagoFueraEditId);
+  const mismoOrigen=anterior&&cqCertCivilDate(anterior.fecha)===cqCertCivilDate(fecha)&&String(anterior.concepto||'')===String(concepto||'');
+  const sugerencia=mismoOrigen&&anterior.semanaModo==='auto'&&anterior.semanaId!=null
+    ? resolverSemanaPagoFuera(anterior,ctx)
+    : sugerirSemanaPagoFuera({fecha,concepto},ctx);
+  const s=ctx.porId.get(sugerencia.id);
+  const anteriorValor=inicial!==undefined?String(inicial):sel.value||'auto';
+  const manualBorrado=anteriorValor!=='auto'&&anteriorValor!=='none'&&!ctx.porId.has(Number(anteriorValor));
+  sel.innerHTML='<option value="auto">'+escHtml(s?'Automática · S'+(s.displayNum||s.num)+' · '+s.etapa:'Automática · sin sugerencia')+'</option>'+
+    '<option value="none">Sin asignar</option>'+
+    ctx.semanas.map(w=>'<option value="'+Number(w.num)+'">S'+(w.displayNum||w.num)+' · '+escHtml(w.etapa||'')+'</option>').join('');
+  sel.value=manualBorrado?'none':anteriorValor;
+  if(sel.value==='auto')info.textContent=sugerencia.texto;
+  else if(sel.value==='none')info.textContent=manualBorrado?'La etapa anterior fue eliminada. Elegí otra o dejala sin asignar.':'El importe sigue ajustando el Conforme, aunque no se asigne a una semana.';
+  else info.textContent='Asignación manual. No cambia el saldo del Conforme.';
+  return sugerencia;
+}
+function prepararModalSemanaPagoFuera(p){
+  const locked=!!(p&&p.editable===false);
+  ['pf-fecha','pf-tipo','pf-monto','pf-concepto'].forEach(id=>document.getElementById(id).disabled=locked);
+  const original=p&&p.semanaModo!=='auto'&&p.semanaId!=null?String(p.semanaId):p&&p.semanaModo==='manual'?'none':'auto';
+  actualizarSemanaPagoFuera(original);
+}
+function etiquetaSemanaPagoFuera(p,ctx){
+  const r=resolverSemanaPagoFuera(p,ctx);
+  const w=ctx.porId.get(r.id);
+  const texto=w?'S'+(w.displayNum||w.num)+(r.modo==='sugerida'?(r.revisar?' · sugerida, revisar':' · sugerida'):r.modo==='auto'?' · automática':' · asignada'):'Sin asignar';
+  return '<span class="cq-pf-week-label'+(!w?' cq-pf-week-unassigned':'')+'" title="'+escHtml(r.texto)+'">'+escHtml(texto)+'</span>';
+}
+
 function openModal(){
   pagoFueraEditId = null;
   document.querySelector('#modal-fuera .modal-title').textContent = 'Pago por fuera de avances';
-  document.getElementById('pf-fecha').value = new Date().toISOString().slice(0,10);
+  document.getElementById('pf-fecha').value = cqCertToday();
   document.getElementById('pf-tipo').value = 'favor';
   document.getElementById('pf-monto').value = '';
   document.getElementById('pf-concepto').value = '';
+  prepararModalSemanaPagoFuera(null);
   const saveBtn = document.querySelector('#modal-fuera .modal-footer .btn-primary');
   if(saveBtn) saveBtn.textContent = 'Guardar';
   document.getElementById('modal-fuera').classList.add('open');
@@ -7058,18 +7182,27 @@ function savePagoFuera(){
   const tipo    = document.getElementById('pf-tipo').value;
   const monto   = parseFloat(document.getElementById('pf-monto').value);
   const concepto= document.getElementById('pf-concepto').value.trim() || (tipo==='favor'?'A favor':'Adelanto');
-  if(!monto || monto<=0){ alert('Ingresá un monto válido.'); return; }
+  const anterior=state.pagosFuera.find(p=>p.id===pagoFueraEditId);
+  const locked=!!(anterior&&anterior.editable===false);
+  if(!locked&&(!Number.isFinite(monto)||monto<=0)){ alert('Ingresá un monto válido.'); return; }
 
+  const sugerencia=actualizarSemanaPagoFuera();
+  const eleccion=document.getElementById('pf-semana').value;
+  const asignacion={
+    semanaId:eleccion==='auto'?sugerencia.id:eleccion==='none'?null:Number(eleccion),
+    semanaModo:eleccion==='auto'?'auto':'manual'
+  };
   if(pagoFueraEditId){
-    const idx = state.pagosFuera.findIndex(p => p.id === pagoFueraEditId);
-    if(idx >= 0){
-      state.pagosFuera[idx] = { ...state.pagosFuera[idx], fecha, tipo, monto, concepto, editable:true };
-    }
-    pagoFueraEditId = null;
-  } else {
-    state.pagosFuera.push({ id: Date.now().toString(), fecha, tipo, monto, concepto, editable:true });
+    const idx=state.pagosFuera.findIndex(p=>p.id===pagoFueraEditId);
+    if(idx<0){alert('No se encontró el pago.');return;}
+    const actual=state.pagosFuera[idx];
+    // Los movimientos base siguen protegidos: solamente se permite
+    // corregir su asignación semanal, nunca su monto ni su eliminación.
+    state.pagosFuera[idx]=locked?{...actual,...asignacion}:{...actual,fecha,tipo,monto,concepto,...asignacion,editable:true};
+  }else{
+    state.pagosFuera.push({id:Date.now().toString(),fecha,tipo,monto,concepto,...asignacion,editable:true});
   }
-
+  pagoFueraEditId=null;
   persist();
   closeModal();
   renderFinanzas();
@@ -7081,18 +7214,20 @@ function editPagoFuera(id){
   if(!p) return;
 
   pagoFueraEditId = id;
-  document.querySelector('#modal-fuera .modal-title').textContent = 'Modificar pago por fuera';
-  document.getElementById('pf-fecha').value = p.fecha || '';
-  document.getElementById('pf-tipo').value = p.tipo || 'favor';
+  document.querySelector('#modal-fuera .modal-title').textContent = p.editable===false?'Asignar semana del pago':'Modificar pago por fuera';
+  document.getElementById('pf-fecha').value = cqCertCivilDate(p.fecha)||'';
+  document.getElementById('pf-tipo').value = p.tipo==='favor'?'favor':'contra';
   document.getElementById('pf-monto').value = p.monto || '';
   document.getElementById('pf-concepto').value = p.concepto || '';
+  prepararModalSemanaPagoFuera(p);
   document.getElementById('modal-fuera').classList.add('open');
 
   const saveBtn = document.querySelector('#modal-fuera .modal-footer .btn-primary');
-  if(saveBtn) saveBtn.textContent = 'Guardar cambios';
+  if(saveBtn) saveBtn.textContent = p.editable===false?'Guardar semana':'Guardar cambios';
 }
 
 function deletePagoFuera(id){
+  if(state.pagosFuera.find(p=>p.id===id)?.editable===false)return;
   if(!confirm('¿Eliminar este pago?')) return;
   state.pagosFuera = state.pagosFuera.filter(p=>p.id!==id);
   persist();
@@ -7102,31 +7237,46 @@ function deletePagoFuera(id){
 }
 
 // ─── FINANZAS ─────────────────────────────────────────────────────────────
-// Detalle semanal: el devengado no incluye pagos fuera de avance.
-// El neto se imputa exclusivamente al Conforme y se conserva su signo.
+// Detalle semanal: el ajuste se muestra en la etapa asignada al pago,
+// pero se aplica al saldo SOLO en el Conforme. Nunca se suma al devengado.
 function calcularDetalleSemanalFinanzas(){
   const ctx=buildCalcContext();
   const co=calcConformeObra(ctx.brecha);
   const neto=co.ajustePagos;
-  const filas=getSemanas().map(s=>{
+  const semanas=getSemanas();
+  const asignacionCtx=contextoSemanasPagoFuera(semanas);
+  const porSemana=new Map();
+  let sinAsignar=0,sinAsignarCantidad=0;
+  for(const p of state.pagosFuera){
+    const r=resolverSemanaPagoFuera(p,asignacionCtx);
+    const importe=(p.tipo==='favor'?-1:1)*(Number(p.monto)||0);
+    if(r.id==null){sinAsignar+=importe;sinAsignarCantidad++;continue;}
+    const anterior=porSemana.get(r.id)||{neto:0,cantidad:0};
+    porSemana.set(r.id,{neto:anterior.neto+importe,cantidad:anterior.cantidad+1});
+  }
+  const filas=semanas.map(s=>{
     const c=calcSemana(s,ctx.brecha);
     const esConforme=co.semNum!=null&&Number(co.semNum)===Number(s.num);
     const pagoMax=c.totalMonto;
-    // Usar el mismo Conforme de Avances, sin tope, para no ocultar un
-    // exceso certificado ni alterar el avance físico. Se suman las demás
-    // tareas de esa semana (por ejemplo, Limpieza) por separado.
+    // Devengado del Conforme, incluida la brecha de certificados históricos,
+    // sin mezclar con el neto de pagos por fuera.
     const devengado=esConforme
       ? getItems(s.num).reduce((sum,it,i)=>i===co.idx?sum:sum+getMonto(s.num,i)*getAv(s.num,i),0)+co.devManual+co.brechaCertificada
       : c.devengado;
-    const fuera=esConforme?neto:0;
-    return {sem:'S'+(s.displayNum||s.num),etapa:s.etapa||'',pagoMax,devengado,fuera,
-      saldo:pagoMax-devengado-fuera,pct:c.pctSem,esConforme};
+    const pagos=porSemana.get(Number(s.num));
+    return {sem:'S'+(s.displayNum||s.num),etapa:s.etapa||'',pagoMax,devengado,
+      fuera:pagos?.neto||0,tieneFuera:!!pagos?.cantidad,
+      saldo:pagoMax-devengado-(esConforme?neto:0),pct:c.pctSem,esConforme};
   });
-  // Compatibilidad con una obra antigua sin la tarea residual: no perder
-  // los movimientos fuera de avance ni asignarlos a una actividad física.
+  // Los pagos sin etapa verificable siguen en el total de ajustes y consumen
+  // el Conforme, pero no se atribuyen arbitrariamente a una etapa de obra.
+  if(sinAsignarCantidad){
+    filas.push({sem:'—',etapa:'Pagos sin semana asignada ('+sinAsignarCantidad+')',pagoMax:0,devengado:0,
+      fuera:sinAsignar,tieneFuera:true,saldo:0,pct:null,esConforme:false});
+  }
   if(neto!==0&&!filas.some(f=>f.esConforme)){
-    filas.push({sem:'—',etapa:'Pagos fuera de avance (sin Conforme)',pagoMax:0,devengado:0,
-      fuera:neto,saldo:-neto,pct:null,esConforme:true});
+    filas.push({sem:'—',etapa:'Ajuste de saldo (sin Conforme)',pagoMax:0,devengado:0,
+      fuera:0,tieneFuera:false,saldo:-neto,pct:null,esConforme:false});
   }
   const sumas=filas.reduce((t,f)=>({
     pagoMax:t.pagoMax+f.pagoMax,devengado:t.devengado+f.devengado,
@@ -7168,6 +7318,7 @@ function renderFinanzas(){
 
   // Lista pagos fuera
   const allPF = [...state.pagosFuera];
+  const asignacionCtx=contextoSemanasPagoFuera();
   const list = document.getElementById('fuera-list');
   if(!allPF.length){
     list.innerHTML='<div style="padding:20px;text-align:center;color:#A8BFA8;font-size:12px">Sin pagos cargados</div>';
@@ -7175,11 +7326,11 @@ function renderFinanzas(){
     list.innerHTML = `<table class="pagos-table">
       <thead><tr><th>Fecha</th><th>Concepto</th><th>Tipo</th><th class="r">Monto</th><th></th></tr></thead>
       <tbody>${allPF.map(p=>`<tr>
-        <td class="mono">${p.fecha||'—'}</td>
-        <td>${p.concepto}</td>
+        <td class="mono">${escHtml(p.fecha||'—')}</td>
+        <td><span>${escHtml(p.concepto||'')}</span>${etiquetaSemanaPagoFuera(p,asignacionCtx)}</td>
         <td><span class="${p.tipo==='favor'?'tag-af':'tag-ec'}">${p.tipo==='favor'?'A favor':'En contra'}</span></td>
         <td class="r mono" style="color:${p.tipo==='favor'?'#0A6E3A':'#C0392B'}">${p.tipo==='favor'?'-':'+'}${fmt(p.monto)}</td>
-        <td class="r cq-pf-actions">${p.editable!==false?`<button class="btn-mini-edit" onclick="editPagoFuera('${p.id}')" title="Modificar pago" aria-label="Modificar pago">✎</button> <button class="btn-danger-sm" onclick="deletePagoFuera('${p.id}')" title="Eliminar pago" aria-label="Eliminar pago">✕</button>`:'<span style="color:#DDE8DE;font-size:11px">base</span>'}</td>
+        <td class="r cq-pf-actions"><button class="btn-mini-edit" onclick="editPagoFuera('${p.id}')" title="${p.editable===false?'Asignar semana':'Modificar pago'}" aria-label="${p.editable===false?'Asignar semana':'Modificar pago'}">✎</button> ${p.editable!==false?`<button class="btn-danger-sm" onclick="deletePagoFuera('${p.id}')" title="Eliminar pago" aria-label="Eliminar pago">✕</button>`:'<span style="color:#8FA595;font-size:10px">base</span>'}</td>
       </tr>`).join('')}</tbody>
     </table>`;
   }
@@ -7194,7 +7345,7 @@ function renderFinanzas(){
       <td style="font-size:11px;color:#4A6A50">${escHtml(f.etapa)}</td>
       <td class="r mono">${fmt(f.pagoMax)}</td>
       <td class="r mono" style="color:${done?'#0A6E3A':'#2E7D5E'}">${fmt(f.devengado)}</td>
-      <td class="r mono cq-detalle-fuera ${claseFueraDetalle(f.fuera)}">${f.esConforme?fmtFueraDetalle(f.fuera):'—'}</td>
+      <td class="r mono cq-detalle-fuera ${claseFueraDetalle(f.fuera)}">${f.tieneFuera?fmtFueraDetalle(f.fuera):'—'}</td>
       <td class="r mono ${f.saldo<0?'cq-detalle-saldo-neg':''}" style="color:#A8BFA8">${fmt(f.saldo)}</td>
       <td>
         ${f.pct===null?'—':`<span class="mono" style="font-size:11px;color:${done?'#0A6E3A':'#2E7D5E'}">${(f.pct*100).toFixed(0)}%</span>
@@ -7259,7 +7410,7 @@ function construirDetalleSemanasShare(){
           <td class="etapa">${escHtml(f.etapa)}</td>
           <td class="num money">${fmt(f.pagoMax)}</td>
           <td class="num money dev">${fmt(f.devengado)}</td>
-          <td class="num money cq-detalle-fuera ${claseFueraDetalle(f.fuera)}">${f.esConforme?fmtFueraDetalle(f.fuera):'—'}</td>
+          <td class="num money cq-detalle-fuera ${claseFueraDetalle(f.fuera)}">${f.tieneFuera?fmtFueraDetalle(f.fuera):'—'}</td>
           <td class="num money saldo ${f.saldo<0?'cq-detalle-saldo-neg':''}">${fmt(f.saldo)}</td>
           <td>${f.pct===null?'—':`<div class="cq-fin-share-progress"><span class="cq-fin-share-pct">${Math.round(f.pct*100)}%</span><span class="cq-fin-share-bar"><span style="width:${Math.round(f.pct*100)}%"></span></span></div>`}</td>
         </tr>`).join('')}</tbody>
@@ -7273,7 +7424,7 @@ function construirDetalleSemanasShare(){
         </tr></tfoot>
       </table>
     </div>
-    <div class="cq-fin-share-note">Fuera de avance: + reduce el saldo del Conforme · − lo aumenta. No modifica el avance físico.</div>
+    <div class="cq-fin-share-note">Fuera de avance por semana: + adelanto · − a favor. El neto ajusta únicamente el saldo del Conforme, sin cambiar el avance físico.</div>
     <div class="cq-fin-share-foot"><span class="cq-fin-share-brand">CQ Desarrollos</span><span>Detalle financiero por semana</span></div>`;
   document.body.appendChild(hoja);
   return hoja;
@@ -14172,4 +14323,15 @@ body.cq-obra-mode .header .cq-work-tabs .cq-tab-icon{
 .cq-fin-share-progress{gap:5px}
 .cq-fin-share-pct{font-size:16px;min-width:42px}
 .cq-fin-share-note{margin-top:14px;font-size:15px;line-height:1.3;color:#688173}
+</style>
+
+
+<style id="cq-pf-semana-asignacion-v1">
+#modal-fuera .cq-pf-week-field{margin-top:10px!important}
+#modal-fuera #pf-semana{width:100%!important;min-height:36px!important;font-size:12px!important}
+#modal-fuera .cq-pf-week-info{font-size:10px!important;line-height:1.35;color:#547064;margin-top:5px;min-height:14px}
+#modal-fuera input:disabled,#modal-fuera select:disabled{opacity:.65}
+#view-finanzas #fuera-list .cq-pf-week-label{display:table;max-width:100%;white-space:normal;overflow-wrap:anywhere;color:#32634d;background:#e8f3eb;border:1px solid #cee2d4;border-radius:5px;font-size:10px;line-height:1.2;font-weight:700;padding:2px 5px;margin-top:3px}
+#view-finanzas #fuera-list .cq-pf-week-unassigned{color:#925c19;background:#fff5df;border-color:#ead7ac}
+@media(min-width:701px){#view-finanzas #fuera-list .cq-pf-week-label{font-size:11px;padding:3px 6px}}
 </style>
