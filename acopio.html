@@ -3511,6 +3511,17 @@ body.cq-acopio-cargando{overflow:hidden!important}
       </div>
       <div class="fld"><label>Código (opcional)</label><input type="text" id="mat-codigo" placeholder="ej: 2303583104"></div>
       <div class="fld"><label>Comentario (opcional)</label><textarea id="mat-comentario" placeholder="Ej: 1 pallet, color, presentación, referencia del proveedor..."></textarea></div>
+      <div class="cq-bulk-rule-box" role="group" aria-label="Regla para calcular el precio acordado">
+        <div style="font-size:11px;font-weight:800;color:var(--green)">Regla de precio acordado</div>
+        <label class="cq-bulk-rule"><input type="radio" name="mat-regla-precio" id="mat-regla-ferro" value="ferro" checked onchange="cqMatElegirRegla('ferro')"><span><b>Ferroconos</b><small>Precio acordado = precio cargado ÷ 1,21</small></span></label>
+        <label class="cq-bulk-rule"><input type="radio" name="mat-regla-precio" id="mat-regla-deplano" value="deplano" onchange="cqMatElegirRegla('deplano')"><span><b>Deplano</b><small>Precio acordado = (precio cargado ÷ 1,21) × 1,105</small></span></label>
+        <label class="cq-bulk-rule"><input type="radio" name="mat-regla-precio" id="mat-regla-custom" value="custom" onchange="cqMatElegirRegla('custom')"><span><b>Agregar regla</b><small>Definir divisor y multiplicador</small></span></label>
+        <div id="mat-regla-custom-fields" class="cq-bulk-custom-fields" style="display:none">
+          <div class="fld"><label>Dividir por</label><input type="number" id="mat-regla-dividir" oninput="syncMatPrecioAcord()" min="0.000001" step="any" value="1"></div>
+          <div class="fld"><label>Multiplicar por</label><input type="number" id="mat-regla-multiplicar" oninput="syncMatPrecioAcord()" min="0" step="any" value="1"></div>
+        </div>
+        <div id="mat-regla-nota" class="cq-tc-help" aria-live="polite" style="display:none"></div>
+      </div>
       <div class="row2">
         <div class="fld">
           <label>Precio unitario $</label>
@@ -3520,7 +3531,7 @@ body.cq-acopio-cargando{overflow:hidden!important}
         <div class="fld">
           <label>Precio acordado $</label>
           <input type="number" id="mat-precio-acord" min="0" step="0.01" placeholder="0" oninput="cqActualizarConversionMaterial()">
-          <div style="font-size:9px;color:#7A9E82;margin-top:3px">El que se usa para descontar</div>
+          <div style="font-size:9px;color:#7A9E82;margin-top:3px">El que se usa para descontar. Podés editarlo.</div>
         </div>
       </div>
       <div class="row2" style="align-items:start">
@@ -6022,9 +6033,15 @@ function cqTCFormulario(id){
 }
 function cqActualizarConversionMaterial(){
   var tc=cqTCFormulario('mat-tc');
-  var pu=Number(document.getElementById('mat-precio-unit').value)||0;
-  var pa=Number(document.getElementById('mat-precio-acord').value)||(pu/1.21);
-  document.getElementById('mat-usd-preview').textContent=tc>0?fmtU(pa/tc):'TC inválido';
+  var preview=document.getElementById('mat-usd-preview');
+  try{
+    var pa=cqMatPrecioAcordadoFormulario();
+    preview.textContent=tc>0?fmtU(pa/tc):'TC inválido';
+    cqMatNotaRegla('');
+  }catch(e){
+    preview.textContent='—';
+    cqMatNotaRegla(e.message);
+  }
 }
 function cqDetalleTC(registro){
   var tc=cqTCValido(registro&&registro.tcIndividual);
@@ -7428,6 +7445,7 @@ function openNuevoMaterial(){
   document.getElementById('mat-comentario').value='';
   document.getElementById('mat-precio-unit').value='';
   document.getElementById('mat-precio-acord').value='';
+  cqMatInicializarRegla(null);
   cqAbrirCampoTC('mat-tc',null);cqActualizarConversionMaterial();
   document.getElementById('mat-unidad').value='';
   document.getElementById('mat-control-stock').value='abierto';
@@ -7451,6 +7469,7 @@ function openEditMaterial(id){
   document.getElementById('mat-comentario').value=m.comentario||'';
   document.getElementById('mat-precio-unit').value=m.precioUnit;
   document.getElementById('mat-precio-acord').value=m.precioAcord;
+  cqMatInicializarRegla(m);
   cqAbrirCampoTC('mat-tc',m);cqActualizarConversionMaterial();
   document.getElementById('mat-unidad').value=m.unidad;
   document.getElementById('mat-control-stock').value=m.controlStock==='limitado'?'limitado':'abierto';
@@ -7463,9 +7482,88 @@ function openEditMaterial(id){
   catSel.innerHTML=renderMatCatOptions(m.cat);
   openModal('modal-mat');
 }
+// Reglas de precio individuales, independientes de la carga masiva.
+function cqMatReglaActual(){
+  var el=document.querySelector('input[name="mat-regla-precio"]:checked');
+  return el?el.value:'';
+}
+function cqMatMostrarRegla(tipo){
+  ['ferro','deplano','custom'].forEach(function(k){
+    document.getElementById('mat-regla-'+k).checked=(k===tipo);
+  });
+  document.getElementById('mat-regla-custom-fields').style.display=tipo==='custom'?'grid':'none';
+}
+function cqMatInicializarRegla(m){
+  document.getElementById('mat-regla-dividir').value='1';
+  document.getElementById('mat-regla-multiplicar').value='1';
+  var tipo='ferro';
+  if(m){
+    // Reconocer las reglas conocidas sin recalcular ni alterar el importe histórico.
+    var pu=Number(m.precioUnit),pa=Number(m.precioAcord);
+    tipo='';
+    if(pu>0&&m.precioAcord!=null&&Number.isFinite(pa)){
+      if(Math.abs(pa-pu/1.21)<=0.0050001)tipo='ferro';
+      else if(Math.abs(pa-(pu/1.21)*1.105)<=0.0050001)tipo='deplano';
+    }
+  }
+  cqMatMostrarRegla(tipo);
+}
+function cqMatNotaRegla(mensaje){
+  var el=document.getElementById('mat-regla-nota');
+  var nota=mensaje||(!cqMatReglaActual()?'Se conserva el precio acordado existente. Elegí una regla para recalcularlo.':'');
+  el.textContent=nota;
+  el.style.display=nota?'block':'none';
+  el.style.color=mensaje?'var(--red)':'';
+}
+function cqMatPrecioSegunRegla(pu,tipo){
+  if(tipo==='ferro')return pu/1.21;
+  if(tipo==='deplano')return (pu/1.21)*1.105;
+  if(tipo==='custom'){
+    var d=document.getElementById('mat-regla-dividir');
+    var m=document.getElementById('mat-regla-multiplicar');
+    var divisor=Number(d.value),multiplicador=Number(m.value);
+    if(d.validity.badInput||d.value===''||!Number.isFinite(divisor)||divisor<=0)throw new Error('En Agregar regla, "Dividir por" debe ser mayor que 0.');
+    if(m.validity.badInput||m.value===''||!Number.isFinite(multiplicador)||multiplicador<0)throw new Error('En Agregar regla, "Multiplicar por" debe ser 0 o mayor.');
+    var resultado=(pu/divisor)*multiplicador;
+    if(!Number.isFinite(resultado))throw new Error('El precio calculado no es válido.');
+    return resultado;
+  }
+  throw new Error('Elegí una regla o ingresá el precio acordado manualmente.');
+}
+function cqMatPrecioUnitarioFormulario(){
+  var el=document.getElementById('mat-precio-unit');
+  var pu=Number(el.value);
+  if(el.validity.badInput||!Number.isFinite(pu)||pu<0)throw new Error('Ingresá un precio unitario válido.');
+  return pu;
+}
+function cqMatPrecioAcordadoFormulario(){
+  var pu=cqMatPrecioUnitarioFormulario();
+  var tipo=cqMatReglaActual();
+  // Validar la regla personalizada aun cuando se edite el importe manualmente.
+  var calculado=tipo?cqMatPrecioSegunRegla(pu,tipo):null;
+  var el=document.getElementById('mat-precio-acord');
+  if(el.validity.badInput)throw new Error('Ingresá un precio acordado válido.');
+  if(el.value!==''){
+    var pa=Number(el.value);
+    if(!Number.isFinite(pa)||pa<0)throw new Error('Ingresá un precio acordado válido.');
+    return pa; // Incluye un cero escrito explícitamente.
+  }
+  if(calculado!==null)return Number(calculado.toFixed(2));
+  if(pu===0)return 0;
+  throw new Error('Elegí una regla o ingresá el precio acordado manualmente.');
+}
+function cqMatElegirRegla(tipo){
+  cqMatMostrarRegla(tipo);
+  syncMatPrecioAcord();
+}
 function syncMatPrecioAcord(){
-  var v=parseFloat(document.getElementById('mat-precio-unit').value)||0;
-  if(v>0) document.getElementById('mat-precio-acord').value=(v/1.21).toFixed(2);
+  var unit=document.getElementById('mat-precio-unit');
+  var acord=document.getElementById('mat-precio-acord');
+  try{
+    var v=cqMatPrecioUnitarioFormulario();
+    var tipo=cqMatReglaActual();
+    acord.value=(unit.value!==''&&tipo)?cqMatPrecioSegunRegla(v,tipo).toFixed(2):'';
+  }catch(e){acord.value='';}
   cqActualizarConversionMaterial();
 }
 // CQ 04/11/2026 — ID numérico único para altas desde distintas sesiones.
@@ -7496,8 +7594,11 @@ function guardarMaterial(){
     return;
   }
   var comentario=(document.getElementById('mat-comentario').value||'').trim();
-  var pu=parseFloat(document.getElementById('mat-precio-unit').value)||0;
-  var pa=parseFloat(document.getElementById('mat-precio-acord').value)||(pu/1.21);
+  var pu,pa;
+  try{
+    pu=cqMatPrecioUnitarioFormulario();
+    pa=cqMatPrecioAcordadoFormulario();
+  }catch(e){alert(e.message);return;}
   var unidad=document.getElementById('mat-unidad').value.trim()||'c/u';
   var controlStock=document.getElementById('mat-control-stock').value==='limitado'?'limitado':'abierto';
   var cantidadTotal=controlStock==='limitado'?(parseFloat(document.getElementById('mat-cantidad-total').value)||0):null;
