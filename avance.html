@@ -3365,6 +3365,13 @@ function findConformeTaskRef(){
       if(esNombreConforme(items[i] && items[i].desc)) return {semNum:sem.num,idx:i,item:items[i]};
     }
   }
+  // Alias histórico de obras como L5 Mz98: "Conforme obra" (sin "de").
+  // Mantener prioridad a la tarea canónica si una obra tiene dos nombres.
+  for(const sem of getSemanas()){
+    const items=getItems(sem.num);
+    const idx=items.findIndex(it=>/\bconforme\s+obra\b/.test(normalizarNombreTarea(it&&it.desc)));
+    if(idx>=0)return {semNum:sem.num,idx,item:items[idx]};
+  }
   // Fallback histórico para obras viejas.
   const sem23=getSemanaByNum(23);
   const items23=sem23 ? getItems(23) : [];
@@ -7878,54 +7885,77 @@ function renderReportFinanciero(data){
 // ─── REPORTE CONSTRUCTOR COMPLETO ────────────────────────────────────────
 function calcReporteConstructor(){
   const rows=[];
-  let total=0, certificado=0, pendiente=0, contrato=0, pendienteHasta23=0;
+  let total=0, certificadoPorTarea=0, pendiente=0, contrato=0;
   const semanasObra=getSemanas();
-  const semanaLimite = semanasObra.length;
+  const semanaLimite=semanasObra.length;
+  const conformeRef=findConformeTaskRef();
+
   semanasObra.forEach(s=>{
     getItems(s.num).forEach((it,i)=>{
       const monto=getMonto(s.num,i);
       const av=getAv(s.num,i);
       const lock=(typeof getLockedAv==='function') ? getLockedAv(s.num,i) : 0;
-
       const cert=monto*Math.min(lock,1);
       const totalAvance=monto*av;
       const pendAvance=Math.max(totalAvance-cert,0);
       const dispNum=s.displayNum||getDisplayWeekNum(s.num);
-      const pendHasta = dispNum<=semanaLimite ? Math.max(monto-cert,0) : 0;
+      const esConforme=!!(conformeRef&&Number(conformeRef.semNum)===Number(s.num)&&conformeRef.idx===i);
+      const pendHasta=dispNum<=semanaLimite ? Math.max(monto-cert,0) : 0;
 
-      contrato += monto;
-      total += totalAvance;
-      certificado += cert;
-      pendiente += pendAvance;
-      pendienteHasta23 += pendHasta;
+      contrato+=monto;
+      total+=totalAvance;
+      certificadoPorTarea+=cert;
+      pendiente+=pendAvance;
 
-      if(dispNum<=semanaLimite || totalAvance>0 || cert>0 || pendAvance>0){
+      if(dispNum<=semanaLimite||totalAvance>0||cert>0||pendAvance>0){
         rows.push({
-          sem:s.displayNum||getDisplayWeekNum(s.num),
-          etapa:s.etapa||'',
-          desc:it.desc||'',
-          monto,
-          avance:av,
-          certificado:cert,
-          pendiente:pendAvance,
-          pendienteHasta23:pendHasta,
-          total:totalAvance,
-          incluidoHasta23:(s.displayNum||getDisplayWeekNum(s.num))<=semanaLimite
+          sem:dispNum,etapa:s.etapa||'',desc:it.desc||'',monto,avance:av,
+          certificado:cert,pagadoSaldo:cert,pendiente:pendAvance,pendienteHasta23:pendHasta,
+          total:totalAvance,incluidoHasta23:dispNum<=semanaLimite,
+          esConforme,ajusteFuera:0,ajusteCertificado:0
         });
       }
     });
   });
+
   const obra=(typeof currentObra==='function') ? currentObra() : {};
-  const constructor=((typeof currentConstructor==='function' && currentConstructor()) ? currentConstructor().nombre : '') || state.constructor || 'Constructor';
+  const constructor=((typeof currentConstructor==='function'&&currentConstructor())?currentConstructor().nombre:'')||state.constructor||'Constructor';
+  const pf=(typeof calcPagosFuera==='function')?calcPagosFuera():{afavor:0,encontra:0,neto:0};
+  const acuerdo=Number.isFinite(Number(state?.acuerdo))?Number(state.acuerdo):contrato;
+  // El reporte de PENDIENTE representa pagos, no devengado: utilizar los
+  // certificados efectivamente emitidos igual que Finanzas / saldo constructor.
+  const certificado=typeof sumCertificados==='function'?Number(sumCertificados())||0:certificadoPorTarea;
+  const ajusteCertificado=certificado-certificadoPorTarea;
+  const ajusteFuera=Number(pf.neto)||0;
+  const ajusteTotal=ajusteFuera+ajusteCertificado;
+  const conforme=rows.find(x=>x.esConforme);
+  if(conforme){
+    conforme.ajusteFuera=ajusteFuera;
+    conforme.ajusteCertificado=ajusteCertificado;
+    // Exponer el pago aplicado al saldo del Conforme sin volver a certificarlo.
+    conforme.pagadoSaldo=conforme.certificado+ajusteTotal;
+    conforme.pendienteHasta23=conforme.monto-conforme.pagadoSaldo;
+  }else if(Math.abs(ajusteTotal)>0.005||Math.abs(ajusteFuera)>0.005||Math.abs(ajusteCertificado)>0.005){
+    // No inventar una etapa cuando no hay Conforme identificable.
+    rows.push({sem:null,etapa:'Sin rubro Conforme',desc:'Ajuste de saldo',monto:0,avance:null,
+      certificado:0,pagadoSaldo:ajusteTotal,pendiente:0,pendienteHasta23:-ajusteTotal,total:0,
+      incluidoHasta23:true,esConforme:false,ajusteFuera,ajusteCertificado});
+  }
 
-  // Ajustes de la solapa Finanzas: pagos cargados por fuera del avance.
-  // neto positivo = pago en contra del constructor; neto negativo = a favor del constructor.
-  const pf = (typeof calcPagosFuera==='function') ? calcPagosFuera() : {afavor:0,encontra:0,neto:0};
-  const acuerdo = (state && typeof state.acuerdo==='number') ? state.acuerdo : contrato;
-  const totalPagadoFinanzas = certificado + pf.neto;
-  const saldoConstructor = acuerdo - totalPagadoFinanzas;
-
-  return {obra, constructor, rows, total, certificado, pendiente, pendienteHasta23, contrato, semanaLimite, pf, acuerdo, totalPagadoFinanzas, saldoConstructor};
+  const totalPagadoFinanzas=certificado+ajusteFuera;
+  const saldoConstructor=acuerdo-totalPagadoFinanzas;
+  const pendienteHasta23=rows.reduce((a,x)=>a+(x.incluidoHasta23?x.pendienteHasta23:0),0);
+  return {obra,constructor,rows,total,certificado,certificadoPorTarea,pendiente,pendienteHasta23,contrato,semanaLimite,pf,acuerdo,totalPagadoFinanzas,saldoConstructor};
+}
+function reporteConstructorSemana(x){return x.sem==null?'—':'S'+x.sem;}
+function reporteConstructorAjustes(x){
+  const partes=[];
+  if(Math.abs(x.ajusteFuera||0)>0.005)partes.push('Fuera de avance aplicado: '+fmtFueraDetalle(x.ajusteFuera));
+  if(Math.abs(x.ajusteCertificado||0)>0.005)partes.push('Ajuste certificados: '+fmtFueraDetalle(x.ajusteCertificado));
+  return partes.join(' · ');
+}
+function reporteConstructorPendienteVisible(x){
+  return x.incluidoHasta23&&Math.abs(x.pendienteHasta23)>0.005;
 }
 function reporteConstructorTexto(){
   const r=calcReporteConstructor();
@@ -7943,7 +7973,7 @@ function reporteConstructorTexto(){
   t+=`Saldo constructor: ${fmt(r.saldoConstructor)}\n\n`;
 
   const pagadas=r.rows.filter(x=>x.certificado>0);
-  const pendientes=r.rows.filter(x=>x.incluidoHasta23 && x.pendienteHasta23>0);
+  const pendientes=r.rows.filter(reporteConstructorPendienteVisible);
 
   t+=`PAGADO / CERTIFICADO\n`;
   if(!pagadas.length) t+='Sin actividades pagadas/certificadas.\n';
@@ -7951,7 +7981,10 @@ function reporteConstructorTexto(){
 
   t+=`\nPENDIENTE HASTA SEMANA ${r.semanaLimite}\n`;
   if(!pendientes.length) t+='Sin pendientes.\n';
-  pendientes.forEach(x=>t+=`• S${x.sem} - ${x.desc}: ${fmt(x.pendienteHasta23)}\n`);
+  pendientes.forEach(x=>{
+    const ajustes=reporteConstructorAjustes(x);
+    t+=`• ${reporteConstructorSemana(x)} - ${x.desc}: ${fmt(x.pendienteHasta23)}${ajustes?' ('+ajustes+')':''}\n`;
+  });
   return t;
 }
 function renderReporteConstructor(){
@@ -7966,27 +7999,30 @@ function renderReporteConstructor(){
       return 'rep-row-partial';
     }
     if(mode==='pending'){
-      if(x.certificado>0) return 'rep-row-partial';
+      if(x.pagadoSaldo>0) return 'rep-row-partial';
       return 'rep-row-pending';
     }
     return '';
   }
   function rowHtml(x,mode){
-    const pendingValue = mode==='pending' ? x.pendienteHasta23 : x.pendiente;
-    const pendienteCell = mode==='paid' ? '' : `<td class="rep-cons-money ${pendingValue>0?'rep-cons-pending':'rep-cons-ok'}">${fmt(pendingValue)}</td>`;
+    const isPending=mode==='pending';
+    const pendingValue=isPending?x.pendienteHasta23:x.pendiente;
+    const paidValue=isPending?x.pagadoSaldo:x.certificado;
+    const ajustes=isPending?reporteConstructorAjustes(x):'';
+    const pendienteCell=mode==='paid'?'':`<td class="rep-cons-money ${pendingValue!==0?'rep-cons-pending':'rep-cons-ok'}">${fmt(pendingValue)}</td>`;
     return `
     <tr class="${rowClass(x,mode)}">
-      <td>S${x.sem}</td>
-      <td>${escHtml(x.desc)}<div class="rep-cons-muted">${escHtml(x.etapa||'')}</div></td>
-      <td class="rep-cons-money">${Math.round(x.avance*100)}%</td>
+      <td>${reporteConstructorSemana(x)}</td>
+      <td>${escHtml(x.desc)}<div class="rep-cons-muted">${escHtml(x.etapa||'')}</div>${ajustes?`<div class="rep-cons-muted cq-reporte-ajuste-conforme">${escHtml(ajustes)}</div>`:''}</td>
+      <td class="rep-cons-money">${x.esConforme||x.avance==null?'—':Math.round(x.avance*100)+'%'}</td>
       <td class="rep-cons-money">${fmt(x.monto)}</td>
-      <td class="rep-cons-money rep-cons-ok">${fmt(x.certificado)}</td>
+      <td class="rep-cons-money ${paidValue<0?'rep-cons-pending':'rep-cons-ok'}">${fmt(paidValue)}</td>
       ${pendienteCell}
     </tr>`;
   }
 
   const pagadas = r.rows.filter(x=>x.certificado>0);
-  const pendientesHasta23 = r.rows.filter(x=>x.incluidoHasta23 && x.pendienteHasta23>0);
+  const pendientesHasta23 = r.rows.filter(reporteConstructorPendienteVisible);
 
   const rowsPagadas = pagadas.length ? pagadas.map(x=>rowHtml(x,'paid')).join('') : `<tr><td colspan="5" class="rep-cons-empty">Sin actividades pagadas/certificadas</td></tr>`;
 
@@ -7997,22 +8033,22 @@ function renderReporteConstructor(){
 
     const grupos=new Map();
     rows.forEach(x=>{
-      const key=String(x.sem);
+      const key=x.sem==null?'—':String(x.sem);
       if(!grupos.has(key)) grupos.set(key,[]);
       grupos.get(key).push(x);
     });
 
     return Array.from(grupos.entries()).map(([sem,items])=>{
       const totalMonto=items.reduce((a,x)=>a+(Number(x.monto)||0),0);
-      const totalPagado=items.reduce((a,x)=>a+(Number(x.certificado)||0),0);
+      const totalPagado=items.reduce((a,x)=>a+(Number(x.pagadoSaldo)||0),0);
       const totalPendiente=items.reduce((a,x)=>a+(Number(x.pendienteHasta23)||0),0);
       return `
         <tr class="rep-week-separator">
-          <td class="rep-week-num">S${escHtml(sem)}</td>
-          <td class="rep-week-label">TOTAL SEMANA ${escHtml(sem)}</td>
+          <td class="rep-week-num">${sem==='—'?'—':'S'+escHtml(sem)}</td>
+          <td class="rep-week-label">${sem==='—'?'AJUSTES SIN SEMANA':'TOTAL SEMANA '+escHtml(sem)}</td>
           <td class="rep-week-av"></td>
           <td class="rep-cons-money rep-week-money">${fmt(totalMonto)}</td>
-          <td class="rep-cons-money rep-cons-ok rep-week-money">${fmt(totalPagado)}</td>
+          <td class="rep-cons-money ${totalPagado<0?'rep-cons-pending':'rep-cons-ok'} rep-week-money">${fmt(totalPagado)}</td>
           <td class="rep-cons-money rep-cons-pending rep-week-money">${fmt(totalPendiente)}</td>
         </tr>
         ${items.map(x=>rowHtml(x,'pending')).join('')}`;
@@ -8039,7 +8075,7 @@ function renderReporteConstructor(){
       </div>
       <div class="rep-cons-kpis">
         <div class="rep-cons-kpi" style="background:#EDF4F0;border-color:#C2D9CE"><small style="color:#3A6E58">Acuerdo constructor</small><b style="color:#163D35">${fmt(r.acuerdo)}</b></div>
-        <div class="rep-cons-kpi"><small>Pend. hasta S${r.semanaLimite}</small><b>${fmt(r.pendienteHasta23)}</b></div>
+        <div class="rep-cons-kpi"><small>Pend. hasta S${r.semanaLimite} · ajustado</small><b>${fmt(r.pendienteHasta23)}</b></div>
         <div class="rep-cons-kpi"><small>Avance actual</small><b>${fmt(r.total)}</b></div>
         <div class="rep-cons-kpi" style="background:${r.pf.neto>0?'#FDF3F2':r.pf.neto<0?'#F0F7F4':'#F7F6F3'};border-color:${r.pf.neto>0?'#E8C5C0':r.pf.neto<0?'#C2D9CE':'#EEF4EE'}"><small style="color:${r.pf.neto>0?'#A83228':r.pf.neto<0?'#2E7D5E':'#7A9E82'}">Fuera de avance neto</small><b style="color:${r.pf.neto>0?'#A83228':r.pf.neto<0?'#2E7D5E':'#163D35'}">${(r.pf.neto>=0?'+':'')+fmt(r.pf.neto)}</b></div>
         <div class="rep-cons-kpi" style="background:#EDF4F0;border-color:#C2D9CE"><small style="color:#3A6E58">Total pagado</small><b style="color:#163D35">${fmt(r.totalPagadoFinanzas)}</b></div>
@@ -8049,7 +8085,7 @@ function renderReporteConstructor(){
       <div class="rep-section-title rep-section-paid">Pagado / certificado</div>
       <div class="rep-cons-table-wrap"><table class="rep-cons-table paid-table">${tableHeadPaid}<tbody>${rowsPagadas}</tbody></table></div>
 
-      <div class="rep-section-title rep-section-pending">Pendiente hasta semana ${r.semanaLimite}<small>Incluye actividades no marcadas todavía</small></div>
+      <div class="rep-section-title rep-section-pending">Pendiente hasta semana ${r.semanaLimite}<small>Incluye actividades no marcadas y el ajuste fuera de avance imputado una sola vez al Conforme.</small></div>
       <div class="rep-cons-table-wrap"><table class="rep-cons-table pend-table">${tableHead}<tbody>${rowsPendientes}</tbody></table></div>
 
       <div class="rep-cons-actions">
@@ -14334,4 +14370,9 @@ body.cq-obra-mode .header .cq-work-tabs .cq-tab-icon{
 #view-finanzas #fuera-list .cq-pf-week-label{display:table;max-width:100%;white-space:normal;overflow-wrap:anywhere;color:#32634d;background:#e8f3eb;border:1px solid #cee2d4;border-radius:5px;font-size:10px;line-height:1.2;font-weight:700;padding:2px 5px;margin-top:3px}
 #view-finanzas #fuera-list .cq-pf-week-unassigned{color:#925c19;background:#fff5df;border-color:#ead7ac}
 @media(min-width:701px){#view-finanzas #fuera-list .cq-pf-week-label{font-size:11px;padding:3px 6px}}
+</style>
+
+
+<style id="cq-reporte-conforme-ajustado">
+#reporte-constructor-print .cq-reporte-ajuste-conforme{color:#8a591d!important;white-space:normal;overflow-wrap:break-word;line-height:1.2}
 </style>
