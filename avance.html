@@ -2509,12 +2509,13 @@ window.cqRevealInitialScreen=function(){
 .cq-fin-share-date{font-size:16px;color:#78907E;text-align:right;white-space:nowrap}
 .cq-fin-share-card{background:#fff;border:1px solid #D5E3D8;border-radius:18px;overflow:hidden;box-shadow:0 3px 14px rgba(28,61,53,.07)}
 .cq-fin-share-table{width:100%;table-layout:fixed;border-collapse:collapse}
-.cq-fin-share-table col:nth-child(1){width:7%}
-.cq-fin-share-table col:nth-child(2){width:29%}
-.cq-fin-share-table col:nth-child(3){width:17%}
-.cq-fin-share-table col:nth-child(4){width:17%}
-.cq-fin-share-table col:nth-child(5){width:16%}
-.cq-fin-share-table col:nth-child(6){width:14%}
+.cq-fin-share-table col:nth-child(1){width:6%}
+.cq-fin-share-table col:nth-child(2){width:24%}
+.cq-fin-share-table col:nth-child(3){width:14.5%}
+.cq-fin-share-table col:nth-child(4){width:14.5%}
+.cq-fin-share-table col:nth-child(5){width:15%}
+.cq-fin-share-table col:nth-child(6){width:15%}
+.cq-fin-share-table col:nth-child(7){width:11%}
 .cq-fin-share-table th{height:58px;padding:0 15px;background:#EEF5F0;border-bottom:1px solid #D4E2D7;color:#688672;font-size:16px;font-weight:900;letter-spacing:.05em;text-transform:uppercase;text-align:left;vertical-align:middle}
 .cq-fin-share-table th.num,.cq-fin-share-table td.num{text-align:right}
 .cq-fin-share-table td{padding:13px 15px;border-bottom:1px solid #E7EEE9;font-size:19px;line-height:1.22;vertical-align:middle;background:#fff}
@@ -2690,19 +2691,19 @@ window.cqRevealInitialScreen=function(){
     </div>
     <div class="modal-body">
       <div class="hint">
-        <strong>A favor (positivo):</strong> se pagó <em>menos</em> que el avance real — el constructor tiene saldo a su favor.<br>
-        <strong>En contra (negativo):</strong> se pagó <em>más</em> que el avance real — se adelantó plata.
+        <strong>A favor (− en el detalle):</strong> se pagó <em>menos</em> que el avance real — aumenta el saldo del Conforme.<br>
+        <strong>En contra (+ en el detalle):</strong> se pagó <em>más</em> que el avance real — reduce el saldo del Conforme.
       </div>
       <div class="field-row">
         <div class="field">
           <label>Fecha</label>
-          <input type="date" id="pf-fecha">
+          <input type="date" id="pf-fecha" onchange="actualizarSemanaPagoFuera()">
         </div>
         <div class="field">
           <label>Tipo</label>
           <select id="pf-tipo">
-            <option value="favor">A favor del constructor (+)</option>
-            <option value="contra">En contra / adelanto (−)</option>
+            <option value="favor">A favor del constructor (−)</option>
+            <option value="contra">En contra / adelanto (+)</option>
           </select>
         </div>
       </div>
@@ -2713,8 +2714,13 @@ window.cqRevealInitialScreen=function(){
         </div>
         <div class="field">
           <label>Concepto</label>
-          <input type="text" id="pf-concepto" placeholder="Ej: Adelanto semana 3">
+          <input type="text" id="pf-concepto" placeholder="Ej: Adelanto semana 3" onchange="actualizarSemanaPagoFuera()">
         </div>
+      </div>
+      <div class="field cq-pf-week-field">
+        <label for="pf-semana">Semana / etapa</label>
+        <select id="pf-semana" onchange="actualizarSemanaPagoFuera()"></select>
+        <div id="pf-semana-info" class="cq-pf-week-info" aria-live="polite"></div>
       </div>
     </div>
     <div class="modal-footer">
@@ -2883,7 +2889,7 @@ window.cqRevealInitialScreen=function(){
       <div class="fuera-header">
         <div>
           <div class="fuera-title">Balance pagos por fuera</div>
-          <div class="fuera-subtitle">A favor = constructor cobra menos · En contra = se adelantó</div>
+          <div class="fuera-subtitle">A favor = se pagó menos · En contra = se adelantó</div>
         </div>
         <div>
           <div style="font-size:10px;color:#7A9E82;text-align:right;margin-bottom:2px">SALDO NETO</div>
@@ -2919,9 +2925,10 @@ window.cqRevealInitialScreen=function(){
       <span>Detalle por semana</span>
       <button type="button" class="fin-share-btn" id="fin-share-btn" onclick="compartirDetalleSemanasImagen()" title="Compartir el detalle por semana como imagen">↗ WhatsApp</button>
     </div>
-    <div style="background:#fff;border:1px solid #DDE8DE;border-radius:10px;overflow:hidden;box-shadow:0 1px 3px rgba(28,61,53,.05)">
+    <div class="cq-detalle-semanal-scroll" style="background:#fff;border:1px solid #DDE8DE;border-radius:10px;overflow:hidden;box-shadow:0 1px 3px rgba(28,61,53,.05)">
       <table class="pagos-table" id="pagos-table"></table>
     </div>
+    <div class="cq-detalle-semanal-note">Fuera de avance por semana: + adelanto · − a favor. El neto ajusta únicamente el saldo del Conforme, sin cambiar el avance físico.</div>
   </div>
 </div>
 
@@ -3357,6 +3364,13 @@ function findConformeTaskRef(){
     for(let i=0;i<items.length;i++){
       if(esNombreConforme(items[i] && items[i].desc)) return {semNum:sem.num,idx:i,item:items[i]};
     }
+  }
+  // Alias histórico de obras como L5 Mz98: "Conforme obra" (sin "de").
+  // Mantener prioridad a la tarea canónica si una obra tiene dos nombres.
+  for(const sem of getSemanas()){
+    const items=getItems(sem.num);
+    const idx=items.findIndex(it=>/\bconforme\s+obra\b/.test(normalizarNombreTarea(it&&it.desc)));
+    if(idx>=0)return {semNum:sem.num,idx,item:items[idx]};
   }
   // Fallback histórico para obras viejas.
   const sem23=getSemanaByNum(23);
@@ -7025,13 +7039,132 @@ function addItemCQ(){
   // auto-open edit for the new item
   setTimeout(()=>editItemCQ(nuevoId), 50);
 }
+// ── Asignación de pagos a semanas (informativa, no altera la contabilidad) ──
+// La semana guardada usa el ID interno, no el número visible que puede renumerarse.
+function contextoSemanasPagoFuera(semanas=getSemanas()){
+  const porId=new Map(semanas.map(s=>[Number(s.num),s]));
+  const porPos=new Map(semanas.map(s=>[Number(s.displayNum||s.num),s]));
+  const porFecha=new Map();
+  for(const cert of getCertificados()){
+    const fecha=cqCertCivilDate(cert.fecha);
+    if(!fecha) continue;
+    if(!porFecha.has(fecha))porFecha.set(fecha,{fecha,certs:[],importes:new Map()});
+    const grupo=porFecha.get(fecha);
+    grupo.certs.push(cert.num);
+    for(const it of (Array.isArray(cert.detalleItems)?cert.detalleItems:[])){
+      const id=Number(it.snum);
+      if(!porId.has(id))continue;
+      const imp=Number(it.importe);
+      const peso=Number.isFinite(imp)&&imp>0?imp:Math.max(0,(Number(it.monto)||0)*(Number(it.diff)||0));
+      // Incluso si un certificado viejo no guarda importe por tarea, conserva
+      // la referencia a la semana; así puede asignarse si es inequívoca.
+      grupo.importes.set(id,(grupo.importes.get(id)||0)+peso);
+    }
+  }
+  const grupos=[...porFecha.values()].sort((a,b)=>a.fecha.localeCompare(b.fecha));
+  return {semanas,porId,porPos,grupos};
+}
+function sugerirSemanaPagoFuera(p,ctx=contextoSemanasPagoFuera()){
+  // Si el concepto especifica explícitamente una semana visible, es una
+  // indicación más precisa que la fecha por sí sola.
+  const concepto=String(p.concepto||'');
+  const m=concepto.match(/\b(?:semana\s+|s\s*)(\d{1,3})\b/i);
+  if(m&&ctx.porPos.has(Number(m[1]))){
+    const s=ctx.porPos.get(Number(m[1]));
+    return {id:Number(s.num),texto:'Según la semana indicada en el concepto',revisar:false};
+  }
+  const fecha=cqCertCivilDate(p.fecha);
+  if(!fecha)return {id:null,texto:'Sin fecha válida. Elegí la semana si la conocés.',revisar:true};
+  // Los pagos entre certificados corresponden al período que cierra el
+  // siguiente certificado; si coincide la fecha, se usa ese certificado.
+  let grupo=ctx.grupos.find(x=>x.fecha>=fecha);
+  let previo=false;
+  if(!grupo&&ctx.grupos.length){
+    const ultimo=ctx.grupos[ctx.grupos.length-1];
+    const dias=(Date.parse(fecha+'T00:00:00Z')-Date.parse(ultimo.fecha+'T00:00:00Z'))/86400000;
+    if(dias<=7){grupo=ultimo;previo=true;}
+  }
+  if(grupo&&grupo.importes.size){
+    // Si se certificaron varias etapas, sugerir la de mayor importe.
+    // En empate, la etapa más avanzada según el orden visible.
+    const ranks=[...grupo.importes.entries()].sort((a,b)=>b[1]-a[1]||
+      Number(ctx.porId.get(b[0]).displayNum||b[0])-Number(ctx.porId.get(a[0]).displayNum||a[0]));
+    const varios=ranks.length>1;
+    const distancia=Math.abs((Date.parse(grupo.fecha+'T00:00:00Z')-Date.parse(fecha+'T00:00:00Z'))/86400000);
+    const revisar=varios||previo||distancia>7;
+    const dia=grupo.fecha.split('-').reverse().join('/');
+    return {id:ranks[0][0],texto:(previo?'Último certificado previo':'Certificado')+' del '+dia+
+      (varios?' · varias etapas; se sugiere la de mayor importe':'')+(revisar?' · revisar':''),
+      revisar};
+  }
+  // Sin certificado relevante no inventamos la etapa de un pago histórico.
+  // Para la carga actual, la actividad abierta puede servir de sugerencia.
+  if(!grupo&&fecha===cqCertToday()){
+    const conformeRef=findConformeTaskRef();
+    const activas=ctx.semanas.filter(s=>getItems(s.num).some((it,i)=>
+      esTareaFisica(s.num,i,it,conformeRef)&&getAv(s.num,i)<0.99));
+    const parcial=activas.find(s=>getItems(s.num).some((it,i)=>
+      esTareaFisica(s.num,i,it,conformeRef)&&getAv(s.num,i)>0&&getAv(s.num,i)<0.99));
+    const activa=parcial||activas[0];
+    if(activa)return {id:Number(activa.num),texto:'Etapa abierta de la obra · revisar',revisar:true};
+  }
+  return {id:null,texto:grupo?'El certificado no identifica una etapa válida. Elegí la semana.':'No hay un certificado próximo a esa fecha. Elegí la semana.',revisar:true};
+}
+function resolverSemanaPagoFuera(p,ctx=contextoSemanasPagoFuera()){
+  // Guardar incluso la sugerencia aceptada impide que pagos ya asignados
+  // se desplacen al crear certificados o renumerar las etapas.
+  if(p.semanaId!=null&&p.semanaId!==''){
+    const id=Number(p.semanaId);
+    if(ctx.porId.has(id))return {id,texto:p.semanaModo==='auto'?'Automática guardada':'Asignación manual',modo:p.semanaModo==='auto'?'auto':'manual',revisar:false};
+    return {id:null,texto:'La etapa asignada ya no existe; revisá el pago.',modo:'manual',revisar:true};
+  }
+  if(p.semanaModo==='manual')return {id:null,texto:'Sin asignación manual',modo:'manual',revisar:true};
+  return {...sugerirSemanaPagoFuera(p,ctx),modo:'sugerida'};
+}
+function actualizarSemanaPagoFuera(inicial){
+  const sel=document.getElementById('pf-semana');
+  const info=document.getElementById('pf-semana-info');
+  const ctx=contextoSemanasPagoFuera();
+  const fecha=document.getElementById('pf-fecha').value;
+  const concepto=document.getElementById('pf-concepto').value;
+  const anterior=state.pagosFuera.find(p=>p.id===pagoFueraEditId);
+  const mismoOrigen=anterior&&cqCertCivilDate(anterior.fecha)===cqCertCivilDate(fecha)&&String(anterior.concepto||'')===String(concepto||'');
+  const sugerencia=mismoOrigen&&anterior.semanaModo==='auto'&&anterior.semanaId!=null
+    ? resolverSemanaPagoFuera(anterior,ctx)
+    : sugerirSemanaPagoFuera({fecha,concepto},ctx);
+  const s=ctx.porId.get(sugerencia.id);
+  const anteriorValor=inicial!==undefined?String(inicial):sel.value||'auto';
+  const manualBorrado=anteriorValor!=='auto'&&anteriorValor!=='none'&&!ctx.porId.has(Number(anteriorValor));
+  sel.innerHTML='<option value="auto">'+escHtml(s?'Automática · S'+(s.displayNum||s.num)+' · '+s.etapa:'Automática · sin sugerencia')+'</option>'+
+    '<option value="none">Sin asignar</option>'+
+    ctx.semanas.map(w=>'<option value="'+Number(w.num)+'">S'+(w.displayNum||w.num)+' · '+escHtml(w.etapa||'')+'</option>').join('');
+  sel.value=manualBorrado?'none':anteriorValor;
+  if(sel.value==='auto')info.textContent=sugerencia.texto;
+  else if(sel.value==='none')info.textContent=manualBorrado?'La etapa anterior fue eliminada. Elegí otra o dejala sin asignar.':'El importe sigue ajustando el Conforme, aunque no se asigne a una semana.';
+  else info.textContent='Asignación manual. No cambia el saldo del Conforme.';
+  return sugerencia;
+}
+function prepararModalSemanaPagoFuera(p){
+  const locked=!!(p&&p.editable===false);
+  ['pf-fecha','pf-tipo','pf-monto','pf-concepto'].forEach(id=>document.getElementById(id).disabled=locked);
+  const original=p&&p.semanaModo!=='auto'&&p.semanaId!=null?String(p.semanaId):p&&p.semanaModo==='manual'?'none':'auto';
+  actualizarSemanaPagoFuera(original);
+}
+function etiquetaSemanaPagoFuera(p,ctx){
+  const r=resolverSemanaPagoFuera(p,ctx);
+  const w=ctx.porId.get(r.id);
+  const texto=w?'S'+(w.displayNum||w.num)+(r.modo==='sugerida'?(r.revisar?' · sugerida, revisar':' · sugerida'):r.modo==='auto'?' · automática':' · asignada'):'Sin asignar';
+  return '<span class="cq-pf-week-label'+(!w?' cq-pf-week-unassigned':'')+'" title="'+escHtml(r.texto)+'">'+escHtml(texto)+'</span>';
+}
+
 function openModal(){
   pagoFueraEditId = null;
   document.querySelector('#modal-fuera .modal-title').textContent = 'Pago por fuera de avances';
-  document.getElementById('pf-fecha').value = new Date().toISOString().slice(0,10);
+  document.getElementById('pf-fecha').value = cqCertToday();
   document.getElementById('pf-tipo').value = 'favor';
   document.getElementById('pf-monto').value = '';
   document.getElementById('pf-concepto').value = '';
+  prepararModalSemanaPagoFuera(null);
   const saveBtn = document.querySelector('#modal-fuera .modal-footer .btn-primary');
   if(saveBtn) saveBtn.textContent = 'Guardar';
   document.getElementById('modal-fuera').classList.add('open');
@@ -7056,18 +7189,27 @@ function savePagoFuera(){
   const tipo    = document.getElementById('pf-tipo').value;
   const monto   = parseFloat(document.getElementById('pf-monto').value);
   const concepto= document.getElementById('pf-concepto').value.trim() || (tipo==='favor'?'A favor':'Adelanto');
-  if(!monto || monto<=0){ alert('Ingresá un monto válido.'); return; }
+  const anterior=state.pagosFuera.find(p=>p.id===pagoFueraEditId);
+  const locked=!!(anterior&&anterior.editable===false);
+  if(!locked&&(!Number.isFinite(monto)||monto<=0)){ alert('Ingresá un monto válido.'); return; }
 
+  const sugerencia=actualizarSemanaPagoFuera();
+  const eleccion=document.getElementById('pf-semana').value;
+  const asignacion={
+    semanaId:eleccion==='auto'?sugerencia.id:eleccion==='none'?null:Number(eleccion),
+    semanaModo:eleccion==='auto'?'auto':'manual'
+  };
   if(pagoFueraEditId){
-    const idx = state.pagosFuera.findIndex(p => p.id === pagoFueraEditId);
-    if(idx >= 0){
-      state.pagosFuera[idx] = { ...state.pagosFuera[idx], fecha, tipo, monto, concepto, editable:true };
-    }
-    pagoFueraEditId = null;
-  } else {
-    state.pagosFuera.push({ id: Date.now().toString(), fecha, tipo, monto, concepto, editable:true });
+    const idx=state.pagosFuera.findIndex(p=>p.id===pagoFueraEditId);
+    if(idx<0){alert('No se encontró el pago.');return;}
+    const actual=state.pagosFuera[idx];
+    // Los movimientos base siguen protegidos: solamente se permite
+    // corregir su asignación semanal, nunca su monto ni su eliminación.
+    state.pagosFuera[idx]=locked?{...actual,...asignacion}:{...actual,fecha,tipo,monto,concepto,...asignacion,editable:true};
+  }else{
+    state.pagosFuera.push({id:Date.now().toString(),fecha,tipo,monto,concepto,...asignacion,editable:true});
   }
-
+  pagoFueraEditId=null;
   persist();
   closeModal();
   renderFinanzas();
@@ -7079,18 +7221,20 @@ function editPagoFuera(id){
   if(!p) return;
 
   pagoFueraEditId = id;
-  document.querySelector('#modal-fuera .modal-title').textContent = 'Modificar pago por fuera';
-  document.getElementById('pf-fecha').value = p.fecha || '';
-  document.getElementById('pf-tipo').value = p.tipo || 'favor';
+  document.querySelector('#modal-fuera .modal-title').textContent = p.editable===false?'Asignar semana del pago':'Modificar pago por fuera';
+  document.getElementById('pf-fecha').value = cqCertCivilDate(p.fecha)||'';
+  document.getElementById('pf-tipo').value = p.tipo==='favor'?'favor':'contra';
   document.getElementById('pf-monto').value = p.monto || '';
   document.getElementById('pf-concepto').value = p.concepto || '';
+  prepararModalSemanaPagoFuera(p);
   document.getElementById('modal-fuera').classList.add('open');
 
   const saveBtn = document.querySelector('#modal-fuera .modal-footer .btn-primary');
-  if(saveBtn) saveBtn.textContent = 'Guardar cambios';
+  if(saveBtn) saveBtn.textContent = p.editable===false?'Guardar semana':'Guardar cambios';
 }
 
 function deletePagoFuera(id){
+  if(state.pagosFuera.find(p=>p.id===id)?.editable===false)return;
   if(!confirm('¿Eliminar este pago?')) return;
   state.pagosFuera = state.pagosFuera.filter(p=>p.id!==id);
   persist();
@@ -7100,6 +7244,60 @@ function deletePagoFuera(id){
 }
 
 // ─── FINANZAS ─────────────────────────────────────────────────────────────
+// Detalle semanal: el ajuste se muestra en la etapa asignada al pago,
+// pero se aplica al saldo SOLO en el Conforme. Nunca se suma al devengado.
+function calcularDetalleSemanalFinanzas(){
+  const ctx=buildCalcContext();
+  const co=calcConformeObra(ctx.brecha);
+  const neto=co.ajustePagos;
+  const semanas=getSemanas();
+  const asignacionCtx=contextoSemanasPagoFuera(semanas);
+  const porSemana=new Map();
+  let sinAsignar=0,sinAsignarCantidad=0;
+  for(const p of state.pagosFuera){
+    const r=resolverSemanaPagoFuera(p,asignacionCtx);
+    const importe=(p.tipo==='favor'?-1:1)*(Number(p.monto)||0);
+    if(r.id==null){sinAsignar+=importe;sinAsignarCantidad++;continue;}
+    const anterior=porSemana.get(r.id)||{neto:0,cantidad:0};
+    porSemana.set(r.id,{neto:anterior.neto+importe,cantidad:anterior.cantidad+1});
+  }
+  const filas=semanas.map(s=>{
+    const c=calcSemana(s,ctx.brecha);
+    const esConforme=co.semNum!=null&&Number(co.semNum)===Number(s.num);
+    const pagoMax=c.totalMonto;
+    // Devengado del Conforme, incluida la brecha de certificados históricos,
+    // sin mezclar con el neto de pagos por fuera.
+    const devengado=esConforme
+      ? getItems(s.num).reduce((sum,it,i)=>i===co.idx?sum:sum+getMonto(s.num,i)*getAv(s.num,i),0)+co.devManual+co.brechaCertificada
+      : c.devengado;
+    const pagos=porSemana.get(Number(s.num));
+    return {sem:'S'+(s.displayNum||s.num),etapa:s.etapa||'',pagoMax,devengado,
+      fuera:pagos?.neto||0,tieneFuera:!!pagos?.cantidad,
+      saldo:pagoMax-devengado-(esConforme?neto:0),pct:c.pctSem,esConforme};
+  });
+  // Los pagos sin etapa verificable siguen en el total de ajustes y consumen
+  // el Conforme, pero no se atribuyen arbitrariamente a una etapa de obra.
+  if(sinAsignarCantidad){
+    filas.push({sem:'—',etapa:'Pagos sin semana asignada ('+sinAsignarCantidad+')',pagoMax:0,devengado:0,
+      fuera:sinAsignar,tieneFuera:true,saldo:0,pct:null,esConforme:false});
+  }
+  if(neto!==0&&!filas.some(f=>f.esConforme)){
+    filas.push({sem:'—',etapa:'Ajuste de saldo (sin Conforme)',pagoMax:0,devengado:0,
+      fuera:0,tieneFuera:false,saldo:-neto,pct:null,esConforme:false});
+  }
+  const sumas=filas.reduce((t,f)=>({
+    pagoMax:t.pagoMax+f.pagoMax,devengado:t.devengado+f.devengado,
+    fuera:t.fuera+f.fuera,saldo:t.saldo+f.saldo
+  }),{pagoMax:0,devengado:0,fuera:0,saldo:0});
+  return {filas,sumas,totalPct:calcTotal(ctx).pctTotal};
+}
+function fmtFueraDetalle(n){
+  return (n>0?'+ ':n<0?'− ':'')+fmt(Math.abs(n));
+}
+function claseFueraDetalle(n){
+  return n>0?'cq-detalle-fuera-ec':n<0?'cq-detalle-fuera-af':'cq-detalle-fuera-neutro';
+}
+
 function renderFinanzas(){
   renderCardAcuerdo();
   renderCardCQ();
@@ -7127,6 +7325,7 @@ function renderFinanzas(){
 
   // Lista pagos fuera
   const allPF = [...state.pagosFuera];
+  const asignacionCtx=contextoSemanasPagoFuera();
   const list = document.getElementById('fuera-list');
   if(!allPF.length){
     list.innerHTML='<div style="padding:20px;text-align:center;color:#A8BFA8;font-size:12px">Sin pagos cargados</div>';
@@ -7134,57 +7333,47 @@ function renderFinanzas(){
     list.innerHTML = `<table class="pagos-table">
       <thead><tr><th>Fecha</th><th>Concepto</th><th>Tipo</th><th class="r">Monto</th><th></th></tr></thead>
       <tbody>${allPF.map(p=>`<tr>
-        <td class="mono">${p.fecha||'—'}</td>
-        <td>${p.concepto}</td>
+        <td class="mono">${escHtml(p.fecha||'—')}</td>
+        <td><span>${escHtml(p.concepto||'')}</span>${etiquetaSemanaPagoFuera(p,asignacionCtx)}</td>
         <td><span class="${p.tipo==='favor'?'tag-af':'tag-ec'}">${p.tipo==='favor'?'A favor':'En contra'}</span></td>
         <td class="r mono" style="color:${p.tipo==='favor'?'#0A6E3A':'#C0392B'}">${p.tipo==='favor'?'-':'+'}${fmt(p.monto)}</td>
-        <td class="r cq-pf-actions">${p.editable!==false?`<button class="btn-mini-edit" onclick="editPagoFuera('${p.id}')" title="Modificar pago" aria-label="Modificar pago">✎</button> <button class="btn-danger-sm" onclick="deletePagoFuera('${p.id}')" title="Eliminar pago" aria-label="Eliminar pago">✕</button>`:'<span style="color:#DDE8DE;font-size:11px">base</span>'}</td>
+        <td class="r cq-pf-actions"><button class="btn-mini-edit" onclick="editPagoFuera('${p.id}')" title="${p.editable===false?'Asignar semana':'Modificar pago'}" aria-label="${p.editable===false?'Asignar semana':'Modificar pago'}">✎</button> ${p.editable!==false?`<button class="btn-danger-sm" onclick="deletePagoFuera('${p.id}')" title="Eliminar pago" aria-label="Eliminar pago">✕</button>`:'<span style="color:#8FA595;font-size:10px">base</span>'}</td>
       </tr>`).join('')}</tbody>
     </table>`;
   }
 
-  // Tabla semanas
+  // Tabla semanas: exactamente los mismos datos que la imagen compartida.
   const table = document.getElementById('pagos-table');
-  const finCalcCtx = buildCalcContext();
-  const semanasFin = getSemanas();
-  let totalPagoMaxSemanas = 0;
-  let totalDevengadoSemanas = 0;
-  let totalSaldoSemanas = 0;
-
-  const filasSemanas = semanasFin.map(s=>{
-    const {totalMonto,devengado,pctSem}=calcSemana(s,finCalcCtx.brecha);
-    const pagoMax = getPagoMax(s.num);
-    const saldo = pagoMax-devengado;
-    totalPagoMaxSemanas += pagoMax;
-    totalDevengadoSemanas += devengado;
-    totalSaldoSemanas += saldo;
-    const done=pctSem>=0.99;
+  const {filas,sumas,totalPct}=calcularDetalleSemanalFinanzas();
+  const filasSemanas=filas.map(f=>{
+    const done=f.pct!=null&&f.pct>=0.99;
     return `<tr>
-      <td class="mono" style="color:#A8BFA8">S${s.displayNum||s.num}</td>
-      <td style="font-size:11px;color:#4A6A50">${s.etapa}</td>
-      <td class="r mono">${fmt(pagoMax)}</td>
-      <td class="r mono" style="color:${done?'#0A6E3A':'#2E7D5E'}">${fmt(devengado)}</td>
-      <td class="r mono" style="color:#A8BFA8">${fmt(saldo)}</td>
+      <td class="mono" style="color:#A8BFA8">${escHtml(f.sem)}</td>
+      <td style="font-size:11px;color:#4A6A50">${escHtml(f.etapa)}</td>
+      <td class="r mono">${fmt(f.pagoMax)}</td>
+      <td class="r mono" style="color:${done?'#0A6E3A':'#2E7D5E'}">${fmt(f.devengado)}</td>
+      <td class="r mono cq-detalle-fuera ${claseFueraDetalle(f.fuera)}">${f.tieneFuera?fmtFueraDetalle(f.fuera):'—'}</td>
+      <td class="r mono ${f.saldo<0?'cq-detalle-saldo-neg':''}" style="color:#A8BFA8">${fmt(f.saldo)}</td>
       <td>
-        ${pctSem===null?'—':`<span class="mono" style="font-size:11px;color:${done?'#0A6E3A':'#2E7D5E'}">${(pctSem*100).toFixed(0)}%</span>
+        ${f.pct===null?'—':`<span class="mono" style="font-size:11px;color:${done?'#0A6E3A':'#2E7D5E'}">${(f.pct*100).toFixed(0)}%</span>
         <div style="height:4px;background:#DDE8DE;border-radius:2px;margin-top:3px;overflow:hidden">
-          <div style="height:100%;border-radius:2px;width:${(pctSem*100).toFixed(0)}%;background:${done?'#0A6E3A':'#2E7D5E'}"></div>
+          <div style="height:100%;border-radius:2px;width:${(f.pct*100).toFixed(0)}%;background:${done?'#0A6E3A':'#2E7D5E'}"></div>
         </div>`}
       </td>
     </tr>`;
   }).join('');
 
-  const avanceTotalPct = calcTotal(finCalcCtx).pctTotal*100;
-
+  const avanceTotalPct=totalPct*100;
   table.innerHTML = `<thead><tr>
-    <th>Sem.</th><th>Etapa</th><th class="r">Pago máx.</th><th class="r">Devengado</th><th class="r">Saldo</th><th style="min-width:110px">Avance</th>
+    <th>Sem.</th><th>Etapa</th><th class="r">Pago máx.</th><th class="r">Devengado</th><th class="r cq-detalle-fuera-hd">Fuera de avance</th><th class="r">Saldo</th><th>Avance</th>
   </tr></thead><tbody>${filasSemanas}</tbody>
   <tfoot><tr class="pagos-total-row">
     <td></td>
     <td class="pagos-total-label">TOTAL</td>
-    <td class="r mono pagos-total-num">${fmt(totalPagoMaxSemanas)}</td>
-    <td class="r mono pagos-total-num">${fmt(totalDevengadoSemanas)}</td>
-    <td class="r mono pagos-total-num">${fmt(totalSaldoSemanas)}</td>
+    <td class="r mono pagos-total-num">${fmt(sumas.pagoMax)}</td>
+    <td class="r mono pagos-total-num">${fmt(sumas.devengado)}</td>
+    <td class="r mono pagos-total-num cq-detalle-fuera ${claseFueraDetalle(sumas.fuera)}">${fmtFueraDetalle(sumas.fuera)}</td>
+    <td class="r mono pagos-total-num ${sumas.saldo<0?'cq-detalle-saldo-neg':''}">${fmt(sumas.saldo)}</td>
     <td class="pagos-total-avance">
       <span class="mono pagos-total-pct">${avanceTotalPct.toFixed(1)}%</span>
       <div class="pagos-total-bar"><div style="width:${avanceTotalPct.toFixed(1)}%"></div></div>
@@ -7203,21 +7392,7 @@ function finanzasFechaCorta(){
 function construirDetalleSemanasShare(){
   const meta=currentObra()||{};
   const cons=currentConstructor()||{};
-  const semanas=getSemanas();
-  const shareCalcCtx=buildCalcContext();
-  let totalPagoMax=0,totalDev=0,totalSaldo=0;
-
-  const filas=semanas.map(s=>{
-    const c=calcSemana(s,shareCalcCtx.brecha);
-    const pagoMax=getPagoMax(s.num);
-    const saldo=pagoMax-c.devengado;
-    const pct=c.pctSem;
-    totalPagoMax+=pagoMax;
-    totalDev+=c.devengado;
-    totalSaldo+=saldo;
-    return {sem:'S'+(s.displayNum||s.num),etapa:s.etapa||'',pagoMax,devengado:c.devengado,saldo,pct};
-  });
-  const totalPct=calcTotal(shareCalcCtx).pctTotal;
+  const {filas,sumas,totalPct}=calcularDetalleSemanalFinanzas();
 
   const hoja=document.createElement('div');
   hoja.className='cq-fin-share-sheet';
@@ -7233,27 +7408,30 @@ function construirDetalleSemanasShare(){
     </div>
     <div class="cq-fin-share-card">
       <table class="cq-fin-share-table">
-        <colgroup><col><col><col><col><col><col></colgroup>
+        <colgroup><col><col><col><col><col><col><col></colgroup>
         <thead><tr>
-          <th>Sem.</th><th>Etapa</th><th class="num">Pago máx.</th><th class="num">Devengado</th><th class="num">Saldo</th><th>Avance</th>
+          <th>Sem.</th><th>Etapa</th><th class="num">Pago máx.</th><th class="num">Devengado</th><th class="num cq-detalle-fuera-hd">Fuera de avance</th><th class="num">Saldo</th><th>Avance</th>
         </tr></thead>
         <tbody>${filas.map(f=>`<tr>
           <td class="sem">${escHtml(f.sem)}</td>
           <td class="etapa">${escHtml(f.etapa)}</td>
           <td class="num money">${fmt(f.pagoMax)}</td>
           <td class="num money dev">${fmt(f.devengado)}</td>
-          <td class="num money saldo">${fmt(f.saldo)}</td>
+          <td class="num money cq-detalle-fuera ${claseFueraDetalle(f.fuera)}">${f.tieneFuera?fmtFueraDetalle(f.fuera):'—'}</td>
+          <td class="num money saldo ${f.saldo<0?'cq-detalle-saldo-neg':''}">${fmt(f.saldo)}</td>
           <td>${f.pct===null?'—':`<div class="cq-fin-share-progress"><span class="cq-fin-share-pct">${Math.round(f.pct*100)}%</span><span class="cq-fin-share-bar"><span style="width:${Math.round(f.pct*100)}%"></span></span></div>`}</td>
         </tr>`).join('')}</tbody>
         <tfoot><tr>
           <td></td><td class="etapa">TOTAL</td>
-          <td class="num money">${fmt(totalPagoMax)}</td>
-          <td class="num money">${fmt(totalDev)}</td>
-          <td class="num money">${fmt(totalSaldo)}</td>
+          <td class="num money">${fmt(sumas.pagoMax)}</td>
+          <td class="num money">${fmt(sumas.devengado)}</td>
+          <td class="num money cq-detalle-fuera ${claseFueraDetalle(sumas.fuera)}">${fmtFueraDetalle(sumas.fuera)}</td>
+          <td class="num money ${sumas.saldo<0?'cq-detalle-saldo-neg':''}">${fmt(sumas.saldo)}</td>
           <td><div class="cq-fin-share-progress"><span class="cq-fin-share-pct">${(totalPct*100).toFixed(1)}%</span><span class="cq-fin-share-bar"><span style="width:${(totalPct*100).toFixed(1)}%"></span></span></div></td>
         </tr></tfoot>
       </table>
     </div>
+    <div class="cq-fin-share-note">Fuera de avance por semana: + adelanto · − a favor. El neto ajusta únicamente el saldo del Conforme, sin cambiar el avance físico.</div>
     <div class="cq-fin-share-foot"><span class="cq-fin-share-brand">CQ Desarrollos</span><span>Detalle financiero por semana</span></div>`;
   document.body.appendChild(hoja);
   return hoja;
@@ -7707,54 +7885,77 @@ function renderReportFinanciero(data){
 // ─── REPORTE CONSTRUCTOR COMPLETO ────────────────────────────────────────
 function calcReporteConstructor(){
   const rows=[];
-  let total=0, certificado=0, pendiente=0, contrato=0, pendienteHasta23=0;
+  let total=0, certificadoPorTarea=0, pendiente=0, contrato=0;
   const semanasObra=getSemanas();
-  const semanaLimite = semanasObra.length;
+  const semanaLimite=semanasObra.length;
+  const conformeRef=findConformeTaskRef();
+
   semanasObra.forEach(s=>{
     getItems(s.num).forEach((it,i)=>{
       const monto=getMonto(s.num,i);
       const av=getAv(s.num,i);
       const lock=(typeof getLockedAv==='function') ? getLockedAv(s.num,i) : 0;
-
       const cert=monto*Math.min(lock,1);
       const totalAvance=monto*av;
       const pendAvance=Math.max(totalAvance-cert,0);
       const dispNum=s.displayNum||getDisplayWeekNum(s.num);
-      const pendHasta = dispNum<=semanaLimite ? Math.max(monto-cert,0) : 0;
+      const esConforme=!!(conformeRef&&Number(conformeRef.semNum)===Number(s.num)&&conformeRef.idx===i);
+      const pendHasta=dispNum<=semanaLimite ? Math.max(monto-cert,0) : 0;
 
-      contrato += monto;
-      total += totalAvance;
-      certificado += cert;
-      pendiente += pendAvance;
-      pendienteHasta23 += pendHasta;
+      contrato+=monto;
+      total+=totalAvance;
+      certificadoPorTarea+=cert;
+      pendiente+=pendAvance;
 
-      if(dispNum<=semanaLimite || totalAvance>0 || cert>0 || pendAvance>0){
+      if(dispNum<=semanaLimite||totalAvance>0||cert>0||pendAvance>0){
         rows.push({
-          sem:s.displayNum||getDisplayWeekNum(s.num),
-          etapa:s.etapa||'',
-          desc:it.desc||'',
-          monto,
-          avance:av,
-          certificado:cert,
-          pendiente:pendAvance,
-          pendienteHasta23:pendHasta,
-          total:totalAvance,
-          incluidoHasta23:(s.displayNum||getDisplayWeekNum(s.num))<=semanaLimite
+          sem:dispNum,etapa:s.etapa||'',desc:it.desc||'',monto,avance:av,
+          certificado:cert,pagadoSaldo:cert,pendiente:pendAvance,pendienteHasta23:pendHasta,
+          total:totalAvance,incluidoHasta23:dispNum<=semanaLimite,
+          esConforme,ajusteFuera:0,ajusteCertificado:0
         });
       }
     });
   });
+
   const obra=(typeof currentObra==='function') ? currentObra() : {};
-  const constructor=((typeof currentConstructor==='function' && currentConstructor()) ? currentConstructor().nombre : '') || state.constructor || 'Constructor';
+  const constructor=((typeof currentConstructor==='function'&&currentConstructor())?currentConstructor().nombre:'')||state.constructor||'Constructor';
+  const pf=(typeof calcPagosFuera==='function')?calcPagosFuera():{afavor:0,encontra:0,neto:0};
+  const acuerdo=Number.isFinite(Number(state?.acuerdo))?Number(state.acuerdo):contrato;
+  // El reporte de PENDIENTE representa pagos, no devengado: utilizar los
+  // certificados efectivamente emitidos igual que Finanzas / saldo constructor.
+  const certificado=typeof sumCertificados==='function'?Number(sumCertificados())||0:certificadoPorTarea;
+  const ajusteCertificado=certificado-certificadoPorTarea;
+  const ajusteFuera=Number(pf.neto)||0;
+  const ajusteTotal=ajusteFuera+ajusteCertificado;
+  const conforme=rows.find(x=>x.esConforme);
+  if(conforme){
+    conforme.ajusteFuera=ajusteFuera;
+    conforme.ajusteCertificado=ajusteCertificado;
+    // Exponer el pago aplicado al saldo del Conforme sin volver a certificarlo.
+    conforme.pagadoSaldo=conforme.certificado+ajusteTotal;
+    conforme.pendienteHasta23=conforme.monto-conforme.pagadoSaldo;
+  }else if(Math.abs(ajusteTotal)>0.005||Math.abs(ajusteFuera)>0.005||Math.abs(ajusteCertificado)>0.005){
+    // No inventar una etapa cuando no hay Conforme identificable.
+    rows.push({sem:null,etapa:'Sin rubro Conforme',desc:'Ajuste de saldo',monto:0,avance:null,
+      certificado:0,pagadoSaldo:ajusteTotal,pendiente:0,pendienteHasta23:-ajusteTotal,total:0,
+      incluidoHasta23:true,esConforme:false,ajusteFuera,ajusteCertificado});
+  }
 
-  // Ajustes de la solapa Finanzas: pagos cargados por fuera del avance.
-  // neto positivo = pago en contra del constructor; neto negativo = a favor del constructor.
-  const pf = (typeof calcPagosFuera==='function') ? calcPagosFuera() : {afavor:0,encontra:0,neto:0};
-  const acuerdo = (state && typeof state.acuerdo==='number') ? state.acuerdo : contrato;
-  const totalPagadoFinanzas = certificado + pf.neto;
-  const saldoConstructor = acuerdo - totalPagadoFinanzas;
-
-  return {obra, constructor, rows, total, certificado, pendiente, pendienteHasta23, contrato, semanaLimite, pf, acuerdo, totalPagadoFinanzas, saldoConstructor};
+  const totalPagadoFinanzas=certificado+ajusteFuera;
+  const saldoConstructor=acuerdo-totalPagadoFinanzas;
+  const pendienteHasta23=rows.reduce((a,x)=>a+(x.incluidoHasta23?x.pendienteHasta23:0),0);
+  return {obra,constructor,rows,total,certificado,certificadoPorTarea,pendiente,pendienteHasta23,contrato,semanaLimite,pf,acuerdo,totalPagadoFinanzas,saldoConstructor};
+}
+function reporteConstructorSemana(x){return x.sem==null?'—':'S'+x.sem;}
+function reporteConstructorAjustes(x){
+  const partes=[];
+  if(Math.abs(x.ajusteFuera||0)>0.005)partes.push('Fuera de avance aplicado: '+fmtFueraDetalle(x.ajusteFuera));
+  if(Math.abs(x.ajusteCertificado||0)>0.005)partes.push('Ajuste certificados: '+fmtFueraDetalle(x.ajusteCertificado));
+  return partes.join(' · ');
+}
+function reporteConstructorPendienteVisible(x){
+  return x.incluidoHasta23&&Math.abs(x.pendienteHasta23)>0.005;
 }
 function reporteConstructorTexto(){
   const r=calcReporteConstructor();
@@ -7772,7 +7973,7 @@ function reporteConstructorTexto(){
   t+=`Saldo constructor: ${fmt(r.saldoConstructor)}\n\n`;
 
   const pagadas=r.rows.filter(x=>x.certificado>0);
-  const pendientes=r.rows.filter(x=>x.incluidoHasta23 && x.pendienteHasta23>0);
+  const pendientes=r.rows.filter(reporteConstructorPendienteVisible);
 
   t+=`PAGADO / CERTIFICADO\n`;
   if(!pagadas.length) t+='Sin actividades pagadas/certificadas.\n';
@@ -7780,7 +7981,10 @@ function reporteConstructorTexto(){
 
   t+=`\nPENDIENTE HASTA SEMANA ${r.semanaLimite}\n`;
   if(!pendientes.length) t+='Sin pendientes.\n';
-  pendientes.forEach(x=>t+=`• S${x.sem} - ${x.desc}: ${fmt(x.pendienteHasta23)}\n`);
+  pendientes.forEach(x=>{
+    const ajustes=reporteConstructorAjustes(x);
+    t+=`• ${reporteConstructorSemana(x)} - ${x.desc}: ${fmt(x.pendienteHasta23)}${ajustes?' ('+ajustes+')':''}\n`;
+  });
   return t;
 }
 function renderReporteConstructor(){
@@ -7795,27 +7999,30 @@ function renderReporteConstructor(){
       return 'rep-row-partial';
     }
     if(mode==='pending'){
-      if(x.certificado>0) return 'rep-row-partial';
+      if(x.pagadoSaldo>0) return 'rep-row-partial';
       return 'rep-row-pending';
     }
     return '';
   }
   function rowHtml(x,mode){
-    const pendingValue = mode==='pending' ? x.pendienteHasta23 : x.pendiente;
-    const pendienteCell = mode==='paid' ? '' : `<td class="rep-cons-money ${pendingValue>0?'rep-cons-pending':'rep-cons-ok'}">${fmt(pendingValue)}</td>`;
+    const isPending=mode==='pending';
+    const pendingValue=isPending?x.pendienteHasta23:x.pendiente;
+    const paidValue=isPending?x.pagadoSaldo:x.certificado;
+    const ajustes=isPending?reporteConstructorAjustes(x):'';
+    const pendienteCell=mode==='paid'?'':`<td class="rep-cons-money ${pendingValue!==0?'rep-cons-pending':'rep-cons-ok'}">${fmt(pendingValue)}</td>`;
     return `
     <tr class="${rowClass(x,mode)}">
-      <td>S${x.sem}</td>
-      <td>${escHtml(x.desc)}<div class="rep-cons-muted">${escHtml(x.etapa||'')}</div></td>
-      <td class="rep-cons-money">${Math.round(x.avance*100)}%</td>
+      <td>${reporteConstructorSemana(x)}</td>
+      <td>${escHtml(x.desc)}<div class="rep-cons-muted">${escHtml(x.etapa||'')}</div>${ajustes?`<div class="rep-cons-muted cq-reporte-ajuste-conforme">${escHtml(ajustes)}</div>`:''}</td>
+      <td class="rep-cons-money">${x.esConforme||x.avance==null?'—':Math.round(x.avance*100)+'%'}</td>
       <td class="rep-cons-money">${fmt(x.monto)}</td>
-      <td class="rep-cons-money rep-cons-ok">${fmt(x.certificado)}</td>
+      <td class="rep-cons-money ${paidValue<0?'rep-cons-pending':'rep-cons-ok'}">${fmt(paidValue)}</td>
       ${pendienteCell}
     </tr>`;
   }
 
   const pagadas = r.rows.filter(x=>x.certificado>0);
-  const pendientesHasta23 = r.rows.filter(x=>x.incluidoHasta23 && x.pendienteHasta23>0);
+  const pendientesHasta23 = r.rows.filter(reporteConstructorPendienteVisible);
 
   const rowsPagadas = pagadas.length ? pagadas.map(x=>rowHtml(x,'paid')).join('') : `<tr><td colspan="5" class="rep-cons-empty">Sin actividades pagadas/certificadas</td></tr>`;
 
@@ -7826,22 +8033,22 @@ function renderReporteConstructor(){
 
     const grupos=new Map();
     rows.forEach(x=>{
-      const key=String(x.sem);
+      const key=x.sem==null?'—':String(x.sem);
       if(!grupos.has(key)) grupos.set(key,[]);
       grupos.get(key).push(x);
     });
 
     return Array.from(grupos.entries()).map(([sem,items])=>{
       const totalMonto=items.reduce((a,x)=>a+(Number(x.monto)||0),0);
-      const totalPagado=items.reduce((a,x)=>a+(Number(x.certificado)||0),0);
+      const totalPagado=items.reduce((a,x)=>a+(Number(x.pagadoSaldo)||0),0);
       const totalPendiente=items.reduce((a,x)=>a+(Number(x.pendienteHasta23)||0),0);
       return `
         <tr class="rep-week-separator">
-          <td class="rep-week-num">S${escHtml(sem)}</td>
-          <td class="rep-week-label">TOTAL SEMANA ${escHtml(sem)}</td>
+          <td class="rep-week-num">${sem==='—'?'—':'S'+escHtml(sem)}</td>
+          <td class="rep-week-label">${sem==='—'?'AJUSTES SIN SEMANA':'TOTAL SEMANA '+escHtml(sem)}</td>
           <td class="rep-week-av"></td>
           <td class="rep-cons-money rep-week-money">${fmt(totalMonto)}</td>
-          <td class="rep-cons-money rep-cons-ok rep-week-money">${fmt(totalPagado)}</td>
+          <td class="rep-cons-money ${totalPagado<0?'rep-cons-pending':'rep-cons-ok'} rep-week-money">${fmt(totalPagado)}</td>
           <td class="rep-cons-money rep-cons-pending rep-week-money">${fmt(totalPendiente)}</td>
         </tr>
         ${items.map(x=>rowHtml(x,'pending')).join('')}`;
@@ -7868,7 +8075,7 @@ function renderReporteConstructor(){
       </div>
       <div class="rep-cons-kpis">
         <div class="rep-cons-kpi" style="background:#EDF4F0;border-color:#C2D9CE"><small style="color:#3A6E58">Acuerdo constructor</small><b style="color:#163D35">${fmt(r.acuerdo)}</b></div>
-        <div class="rep-cons-kpi"><small>Pend. hasta S${r.semanaLimite}</small><b>${fmt(r.pendienteHasta23)}</b></div>
+        <div class="rep-cons-kpi"><small>Pend. hasta S${r.semanaLimite} · ajustado</small><b>${fmt(r.pendienteHasta23)}</b></div>
         <div class="rep-cons-kpi"><small>Avance actual</small><b>${fmt(r.total)}</b></div>
         <div class="rep-cons-kpi" style="background:${r.pf.neto>0?'#FDF3F2':r.pf.neto<0?'#F0F7F4':'#F7F6F3'};border-color:${r.pf.neto>0?'#E8C5C0':r.pf.neto<0?'#C2D9CE':'#EEF4EE'}"><small style="color:${r.pf.neto>0?'#A83228':r.pf.neto<0?'#2E7D5E':'#7A9E82'}">Fuera de avance neto</small><b style="color:${r.pf.neto>0?'#A83228':r.pf.neto<0?'#2E7D5E':'#163D35'}">${(r.pf.neto>=0?'+':'')+fmt(r.pf.neto)}</b></div>
         <div class="rep-cons-kpi" style="background:#EDF4F0;border-color:#C2D9CE"><small style="color:#3A6E58">Total pagado</small><b style="color:#163D35">${fmt(r.totalPagadoFinanzas)}</b></div>
@@ -7878,7 +8085,7 @@ function renderReporteConstructor(){
       <div class="rep-section-title rep-section-paid">Pagado / certificado</div>
       <div class="rep-cons-table-wrap"><table class="rep-cons-table paid-table">${tableHeadPaid}<tbody>${rowsPagadas}</tbody></table></div>
 
-      <div class="rep-section-title rep-section-pending">Pendiente hasta semana ${r.semanaLimite}<small>Incluye actividades no marcadas todavía</small></div>
+      <div class="rep-section-title rep-section-pending">Pendiente hasta semana ${r.semanaLimite}<small>Incluye actividades no marcadas y el ajuste fuera de avance imputado una sola vez al Conforme.</small></div>
       <div class="rep-cons-table-wrap"><table class="rep-cons-table pend-table">${tableHead}<tbody>${rowsPendientes}</tbody></table></div>
 
       <div class="rep-cons-actions">
@@ -11630,12 +11837,13 @@ body.cq-constructor-mode #tab-reporte{
 }
 
 /* Detalle por semana */
-#view-finanzas #pagos-table th:nth-child(1){width:7%!important}
-#view-finanzas #pagos-table th:nth-child(2){width:28%!important}
-#view-finanzas #pagos-table th:nth-child(3){width:17%!important}
-#view-finanzas #pagos-table th:nth-child(4){width:17%!important}
-#view-finanzas #pagos-table th:nth-child(5){width:16%!important}
-#view-finanzas #pagos-table th:nth-child(6){width:15%!important;min-width:0!important}
+#view-finanzas #pagos-table th:nth-child(1){width:6%!important}
+#view-finanzas #pagos-table th:nth-child(2){width:24%!important}
+#view-finanzas #pagos-table th:nth-child(3){width:14.5%!important}
+#view-finanzas #pagos-table th:nth-child(4){width:14.5%!important}
+#view-finanzas #pagos-table th:nth-child(5){width:15%!important}
+#view-finanzas #pagos-table th:nth-child(6){width:15%!important}
+#view-finanzas #pagos-table th:nth-child(7){width:11%!important;min-width:0!important}
 #view-finanzas #pagos-table td:nth-child(2){
   white-space:normal!important;
   overflow-wrap:anywhere!important;
@@ -14120,4 +14328,51 @@ body.cq-obra-mode .header .cq-work-tabs .cq-tab-icon{
     overflow-wrap:break-word!important;
   }
 }
+</style>
+
+
+<style id="cq-finanzas-detalle-fuera-de-avance">
+#view-finanzas .cq-detalle-semanal-scroll{overflow-x:auto!important;overscroll-behavior-x:contain}
+#view-finanzas #pagos-table{min-width:680px}
+#view-finanzas #pagos-table td.mono{overflow:visible!important;text-overflow:clip!important}
+#view-finanzas #pagos-table th.cq-detalle-fuera-hd,.cq-fin-share-table th.cq-detalle-fuera-hd{color:#825318!important;background:#f6eddb!important}
+#view-finanzas #pagos-table .cq-detalle-fuera,#view-finanzas #pagos-table tfoot .pagos-total-row td.cq-detalle-fuera,.cq-fin-share-table .cq-detalle-fuera{background:#fcf8f0!important;font-weight:700!important}
+#view-finanzas #pagos-table .cq-detalle-fuera-ec,#view-finanzas #pagos-table tfoot .pagos-total-row td.cq-detalle-fuera-ec,.cq-fin-share-table .cq-detalle-fuera-ec{color:#a66120!important}
+#view-finanzas #pagos-table .cq-detalle-fuera-af,#view-finanzas #pagos-table tfoot .pagos-total-row td.cq-detalle-fuera-af,.cq-fin-share-table .cq-detalle-fuera-af{color:#0a6e3a!important}
+#view-finanzas #pagos-table .cq-detalle-fuera-neutro,#view-finanzas #pagos-table tfoot .pagos-total-row td.cq-detalle-fuera-neutro,.cq-fin-share-table .cq-detalle-fuera-neutro{color:#a0a69b!important}
+#view-finanzas #pagos-table .cq-detalle-saldo-neg,#view-finanzas #pagos-table tfoot .pagos-total-row td.cq-detalle-saldo-neg,.cq-fin-share-table .cq-detalle-saldo-neg{color:#b23528!important}
+#view-finanzas .cq-detalle-semanal-note{margin:8px 0 0;color:#668074;font-size:11px;line-height:1.35}
+@media(max-width:700px){
+  #view-finanzas #pagos-table th{font-size:10px!important;padding:7px 4px!important;height:auto!important}
+  #view-finanzas #pagos-table td,#view-finanzas #pagos-table td.mono,#view-finanzas #pagos-table td:nth-child(2),#view-finanzas #pagos-table .pagos-total-num{font-size:10px!important;padding:7px 4px!important}
+  #view-finanzas #pagos-table td:last-child .mono{font-size:10px!important}
+  #view-finanzas .cq-detalle-semanal-note{font-size:10px}
+}
+@media(min-width:701px){
+  #view-finanzas #pagos-table th{padding-inline:6px!important;font-size:clamp(9px,1.15vw,13px)!important}
+  #view-finanzas #pagos-table td,#view-finanzas #pagos-table td.mono{padding-inline:6px!important;font-size:clamp(10px,1.22vw,15px)!important}
+}
+.cq-fin-share-table th{font-size:15px;padding-inline:8px;line-height:1.15;letter-spacing:.025em}
+.cq-fin-share-table td,.cq-fin-share-table tfoot td{padding-inline:8px}
+.cq-fin-share-table td.etapa{font-size:18px}
+.cq-fin-share-table td.money,.cq-fin-share-table tfoot td.money{font-size:16px;letter-spacing:-.025em}
+.cq-fin-share-progress{gap:5px}
+.cq-fin-share-pct{font-size:16px;min-width:42px}
+.cq-fin-share-note{margin-top:14px;font-size:15px;line-height:1.3;color:#688173}
+</style>
+
+
+<style id="cq-pf-semana-asignacion-v1">
+#modal-fuera .cq-pf-week-field{margin-top:10px!important}
+#modal-fuera #pf-semana{width:100%!important;min-height:36px!important;font-size:12px!important}
+#modal-fuera .cq-pf-week-info{font-size:10px!important;line-height:1.35;color:#547064;margin-top:5px;min-height:14px}
+#modal-fuera input:disabled,#modal-fuera select:disabled{opacity:.65}
+#view-finanzas #fuera-list .cq-pf-week-label{display:table;max-width:100%;white-space:normal;overflow-wrap:anywhere;color:#32634d;background:#e8f3eb;border:1px solid #cee2d4;border-radius:5px;font-size:10px;line-height:1.2;font-weight:700;padding:2px 5px;margin-top:3px}
+#view-finanzas #fuera-list .cq-pf-week-unassigned{color:#925c19;background:#fff5df;border-color:#ead7ac}
+@media(min-width:701px){#view-finanzas #fuera-list .cq-pf-week-label{font-size:11px;padding:3px 6px}}
+</style>
+
+
+<style id="cq-reporte-conforme-ajustado">
+#reporte-constructor-print .cq-reporte-ajuste-conforme{color:#8a591d!important;white-space:normal;overflow-wrap:break-word;line-height:1.2}
 </style>

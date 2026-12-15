@@ -3400,6 +3400,30 @@ body.cq-acopio-cargando{overflow:hidden!important}
 @media print{#cq-acopio-loading{display:none!important}}
 </style>
 
+<style id="cq-entregas-seleccion-multiple-style">
+#cq-entregas-pendientes-content .cq-entregas-seleccionada td{background:#E4F4EA}
+#cq-entregas-pendientes-content .cq-entregas-seleccionada .cq-llegadas-check-wrap{border-color:#2E7D5E;background:#D7EDDF}
+#cq-entregas-pendientes-content .cq-entregas-seleccionada .cq-llegadas-status{color:#166D4D}
+#view-entregas-pendientes.cq-entregas-modo-multiple{padding-bottom:calc(110px + env(safe-area-inset-bottom,0px))!important}
+.cq-entregas-seleccion-bar{
+  position:fixed;bottom:calc(12px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);
+  z-index:210;width:min(620px,calc(100% - 24px));display:flex;align-items:center;gap:10px;
+  background:#fff;border:1px solid #9FC8B3;border-radius:15px;padding:10px 12px;
+  box-shadow:0 6px 26px rgba(28,61,53,.22);color:var(--green);
+}
+.cq-entregas-seleccion-bar[hidden]{display:none!important}
+.cq-entregas-seleccion-count{flex:1;font-size:13px;font-weight:800}
+.cq-entregas-seleccion-bar .cq-entregas-action{min-height:42px;white-space:nowrap;font-size:12px;flex:0 0 auto;min-width:0}
+@media(max-width:420px){
+  .cq-entregas-seleccion-bar{gap:6px;padding:8px;flex-wrap:wrap}
+  .cq-entregas-seleccion-count{flex:1 0 100%;text-align:center}
+  .cq-entregas-seleccion-bar .cq-entregas-action{flex:1}
+}
+@media (min-width:768px) and (max-width:1366px){
+  .cq-entregas-seleccion-bar .cq-entregas-action{font-size:13px;min-height:44px}
+  .cq-entregas-seleccion-count{font-size:15px}
+}
+</style>
 </head>
 <body class="cq-acopio-cargando">
 
@@ -3511,6 +3535,17 @@ body.cq-acopio-cargando{overflow:hidden!important}
       </div>
       <div class="fld"><label>Código (opcional)</label><input type="text" id="mat-codigo" placeholder="ej: 2303583104"></div>
       <div class="fld"><label>Comentario (opcional)</label><textarea id="mat-comentario" placeholder="Ej: 1 pallet, color, presentación, referencia del proveedor..."></textarea></div>
+      <div class="cq-bulk-rule-box" role="group" aria-label="Regla para calcular el precio acordado">
+        <div style="font-size:11px;font-weight:800;color:var(--green)">Regla de precio acordado</div>
+        <label class="cq-bulk-rule"><input type="radio" name="mat-regla-precio" id="mat-regla-ferro" value="ferro" checked onchange="cqMatElegirRegla('ferro')"><span><b>Ferrocons</b><small>Precio acordado = precio cargado ÷ 1,21</small></span></label>
+        <label class="cq-bulk-rule"><input type="radio" name="mat-regla-precio" id="mat-regla-deplano" value="deplano" onchange="cqMatElegirRegla('deplano')"><span><b>Deplano</b><small>Precio acordado = (precio cargado ÷ 1,21) × 1,105</small></span></label>
+        <label class="cq-bulk-rule"><input type="radio" name="mat-regla-precio" id="mat-regla-custom" value="custom" onchange="cqMatElegirRegla('custom')"><span><b>Puntual (personalizado)</b><small>Definir divisor y multiplicador</small></span></label>
+        <div id="mat-regla-custom-fields" class="cq-bulk-custom-fields" style="display:none">
+          <div class="fld"><label>Dividir por</label><input type="number" id="mat-regla-dividir" oninput="syncMatPrecioAcord()" min="0.000001" step="any" value="1"></div>
+          <div class="fld"><label>Multiplicar por</label><input type="number" id="mat-regla-multiplicar" oninput="syncMatPrecioAcord()" min="0" step="any" value="1"></div>
+        </div>
+        <div id="mat-regla-nota" class="cq-tc-help" aria-live="polite" style="display:none"></div>
+      </div>
       <div class="row2">
         <div class="fld">
           <label>Precio unitario $</label>
@@ -3520,7 +3555,7 @@ body.cq-acopio-cargando{overflow:hidden!important}
         <div class="fld">
           <label>Precio acordado $</label>
           <input type="number" id="mat-precio-acord" min="0" step="0.01" placeholder="0" oninput="cqActualizarConversionMaterial()">
-          <div style="font-size:9px;color:#7A9E82;margin-top:3px">El que se usa para descontar</div>
+          <div style="font-size:9px;color:#7A9E82;margin-top:3px">El que se usa para descontar. Podés editarlo.</div>
         </div>
       </div>
       <div class="row2" style="align-items:start">
@@ -3897,17 +3932,21 @@ body.cq-acopio-cargando{overflow:hidden!important}
   <div class="cq-entregas-head">
     <div>
       <h1>Entregas pendientes</h1>
-      <p>Marcá el tilde cuando el material haya llegado a la obra.</p>
+      <p id="cq-entregas-ayuda">Marcá los ítems recibidos y confirmá la selección.</p>
     </div>
     <div class="cq-entregas-actions">
       <button type="button" class="cq-entregas-action cq-entregas-undo" id="cq-entregas-undo" onclick="deshacer()" disabled>↶ Deshacer</button>
-      <button type="button" class="cq-entregas-action cq-entregas-all" id="cq-entregas-marcar-todo" onclick="marcarTodasEntregasPendientes()">✓ Marcar todo</button>
       <button type="button" class="cq-entregas-action cq-entregas-wsp" id="cq-entregas-whatsapp" onclick="compartirEntregasPendientesPDF()">◉ WhatsApp PDF</button>
       <button type="button" class="cq-entregas-action cq-entregas-folder" id="cq-entregas-folder" onclick="cqToggleCarpetaEntregas()">📁 Entregados (0)</button>
       <button type="button" class="cq-entregas-action cq-entregas-back" onclick="goHome()">← Volver</button>
     </div>
   </div>
   <div id="cq-entregas-pendientes-content"></div>
+  <div class="cq-entregas-seleccion-bar" id="cq-entregas-seleccion-bar" hidden>
+    <span class="cq-entregas-seleccion-count" id="cq-entregas-seleccion-count" role="status" aria-live="polite">0 seleccionados</span>
+    <button type="button" class="cq-entregas-action cq-entregas-back" onclick="cqCancelarSeleccionEntregas()">Cancelar</button>
+    <button type="button" class="cq-entregas-action cq-entregas-all" id="cq-entregas-confirmar-seleccion" onclick="cqMarcarEntregasSeleccionadas()" disabled>✓ Pasar a entregados</button>
+  </div>
   <div id="cq-entregas-archivo-content" style="display:none"></div>
 </div>
 
@@ -6022,9 +6061,15 @@ function cqTCFormulario(id){
 }
 function cqActualizarConversionMaterial(){
   var tc=cqTCFormulario('mat-tc');
-  var pu=Number(document.getElementById('mat-precio-unit').value)||0;
-  var pa=Number(document.getElementById('mat-precio-acord').value)||(pu/1.21);
-  document.getElementById('mat-usd-preview').textContent=tc>0?fmtU(pa/tc):'TC inválido';
+  var preview=document.getElementById('mat-usd-preview');
+  try{
+    var pa=cqMatPrecioAcordadoFormulario();
+    preview.textContent=tc>0?fmtU(pa/tc):'TC inválido';
+    cqMatNotaRegla('');
+  }catch(e){
+    preview.textContent='—';
+    cqMatNotaRegla(e.message);
+  }
 }
 function cqDetalleTC(registro){
   var tc=cqTCValido(registro&&registro.tcIndividual);
@@ -6515,6 +6560,7 @@ function abrirEntregasPendientes(){
   curAcopioId=null;
   cqSeccionAcopio='entregas';
   cqCarpetaEntregasAbierta=false;
+  cqEntregasSeleccion.clear();
   cqOcultarVistasRaiz();
   document.getElementById('view-entregas-pendientes').style.display='block';
   cqResetHeaderRaiz();
@@ -7361,6 +7407,7 @@ function openNuevoMaterial(){
   document.getElementById('mat-comentario').value='';
   document.getElementById('mat-precio-unit').value='';
   document.getElementById('mat-precio-acord').value='';
+  cqMatInicializarRegla(null);
   cqAbrirCampoTC('mat-tc',null);cqActualizarConversionMaterial();
   document.getElementById('mat-unidad').value='';
   document.getElementById('mat-control-stock').value='abierto';
@@ -7384,6 +7431,7 @@ function openEditMaterial(id){
   document.getElementById('mat-comentario').value=m.comentario||'';
   document.getElementById('mat-precio-unit').value=m.precioUnit;
   document.getElementById('mat-precio-acord').value=m.precioAcord;
+  cqMatInicializarRegla(m);
   cqAbrirCampoTC('mat-tc',m);cqActualizarConversionMaterial();
   document.getElementById('mat-unidad').value=m.unidad;
   document.getElementById('mat-control-stock').value=m.controlStock==='limitado'?'limitado':'abierto';
@@ -7396,9 +7444,88 @@ function openEditMaterial(id){
   catSel.innerHTML=renderMatCatOptions(m.cat);
   openModal('modal-mat');
 }
+// Reglas de precio individuales, independientes de la carga masiva.
+function cqMatReglaActual(){
+  var el=document.querySelector('input[name="mat-regla-precio"]:checked');
+  return el?el.value:'';
+}
+function cqMatMostrarRegla(tipo){
+  ['ferro','deplano','custom'].forEach(function(k){
+    document.getElementById('mat-regla-'+k).checked=(k===tipo);
+  });
+  document.getElementById('mat-regla-custom-fields').style.display=tipo==='custom'?'grid':'none';
+}
+function cqMatInicializarRegla(m){
+  document.getElementById('mat-regla-dividir').value='1';
+  document.getElementById('mat-regla-multiplicar').value='1';
+  var tipo='ferro';
+  if(m){
+    // Reconocer las reglas conocidas sin recalcular ni alterar el importe histórico.
+    var pu=Number(m.precioUnit),pa=Number(m.precioAcord);
+    tipo='';
+    if(pu>0&&m.precioAcord!=null&&Number.isFinite(pa)){
+      if(Math.abs(pa-pu/1.21)<=0.0050001)tipo='ferro';
+      else if(Math.abs(pa-(pu/1.21)*1.105)<=0.0050001)tipo='deplano';
+    }
+  }
+  cqMatMostrarRegla(tipo);
+}
+function cqMatNotaRegla(mensaje){
+  var el=document.getElementById('mat-regla-nota');
+  var nota=mensaje||(!cqMatReglaActual()?'Se conserva el precio acordado existente. Elegí una regla para recalcularlo.':'');
+  el.textContent=nota;
+  el.style.display=nota?'block':'none';
+  el.style.color=mensaje?'var(--red)':'';
+}
+function cqMatPrecioSegunRegla(pu,tipo){
+  if(tipo==='ferro')return pu/1.21;
+  if(tipo==='deplano')return (pu/1.21)*1.105;
+  if(tipo==='custom'){
+    var d=document.getElementById('mat-regla-dividir');
+    var m=document.getElementById('mat-regla-multiplicar');
+    var divisor=Number(d.value),multiplicador=Number(m.value);
+    if(d.validity.badInput||d.value===''||!Number.isFinite(divisor)||divisor<=0)throw new Error('En Puntual, "Dividir por" debe ser mayor que 0.');
+    if(m.validity.badInput||m.value===''||!Number.isFinite(multiplicador)||multiplicador<0)throw new Error('En Puntual, "Multiplicar por" debe ser 0 o mayor.');
+    var resultado=(pu/divisor)*multiplicador;
+    if(!Number.isFinite(resultado))throw new Error('El precio calculado no es válido.');
+    return resultado;
+  }
+  throw new Error('Elegí una regla o ingresá el precio acordado manualmente.');
+}
+function cqMatPrecioUnitarioFormulario(){
+  var el=document.getElementById('mat-precio-unit');
+  var pu=Number(el.value);
+  if(el.validity.badInput||!Number.isFinite(pu)||pu<0)throw new Error('Ingresá un precio unitario válido.');
+  return pu;
+}
+function cqMatPrecioAcordadoFormulario(){
+  var pu=cqMatPrecioUnitarioFormulario();
+  var tipo=cqMatReglaActual();
+  // Validar la regla personalizada aun cuando se edite el importe manualmente.
+  var calculado=tipo?cqMatPrecioSegunRegla(pu,tipo):null;
+  var el=document.getElementById('mat-precio-acord');
+  if(el.validity.badInput)throw new Error('Ingresá un precio acordado válido.');
+  if(el.value!==''){
+    var pa=Number(el.value);
+    if(!Number.isFinite(pa)||pa<0)throw new Error('Ingresá un precio acordado válido.');
+    return pa; // Incluye un cero escrito explícitamente.
+  }
+  if(calculado!==null)return Number(calculado.toFixed(2));
+  if(pu===0)return 0;
+  throw new Error('Elegí una regla o ingresá el precio acordado manualmente.');
+}
+function cqMatElegirRegla(tipo){
+  cqMatMostrarRegla(tipo);
+  syncMatPrecioAcord();
+}
 function syncMatPrecioAcord(){
-  var v=parseFloat(document.getElementById('mat-precio-unit').value)||0;
-  if(v>0) document.getElementById('mat-precio-acord').value=(v/1.21).toFixed(2);
+  var unit=document.getElementById('mat-precio-unit');
+  var acord=document.getElementById('mat-precio-acord');
+  try{
+    var v=cqMatPrecioUnitarioFormulario();
+    var tipo=cqMatReglaActual();
+    acord.value=(unit.value!==''&&tipo)?cqMatPrecioSegunRegla(v,tipo).toFixed(2):'';
+  }catch(e){acord.value='';}
   cqActualizarConversionMaterial();
 }
 // CQ 04/11/2026 — ID numérico único para altas desde distintas sesiones.
@@ -7429,8 +7556,11 @@ function guardarMaterial(){
     return;
   }
   var comentario=(document.getElementById('mat-comentario').value||'').trim();
-  var pu=parseFloat(document.getElementById('mat-precio-unit').value)||0;
-  var pa=parseFloat(document.getElementById('mat-precio-acord').value)||(pu/1.21);
+  var pu,pa;
+  try{
+    pu=cqMatPrecioUnitarioFormulario();
+    pa=cqMatPrecioAcordadoFormulario();
+  }catch(e){alert(e.message);return;}
   var unidad=document.getElementById('mat-unidad').value.trim()||'c/u';
   var controlStock=document.getElementById('mat-control-stock').value==='limitado'?'limitado':'abierto';
   var cantidadTotal=controlStock==='limitado'?(parseFloat(document.getElementById('mat-cantidad-total').value)||0):null;
@@ -10196,6 +10326,73 @@ function marcarLlegadaObra(retiroId,checked){
 
 // Control de entregas: sólo modifica el estado de recepción, nunca el retiro económico.
 var cqCarpetaEntregasAbierta=false;
+// La selección es sólo visual y temporal; no se guarda hasta confirmar.
+var cqEntregasSeleccion=new Set();
+function cqClaveEntrega(acopioId,retiroId){
+  return JSON.stringify([String(acopioId),String(retiroId)]);
+}
+function cqActualizarSeleccionEntregas(items){
+  if(items){
+    var vigentes=new Set(items.map(function(it){return cqClaveEntrega(it.acopioId,it.retiro.id);}));
+    cqEntregasSeleccion.forEach(function(k){if(!vigentes.has(k))cqEntregasSeleccion.delete(k);});
+  }
+  var n=cqEntregasSeleccion.size;
+  var activa=n>0&&!cqCarpetaEntregasAbierta;
+  var vista=document.getElementById('view-entregas-pendientes');
+  var bar=document.getElementById('cq-entregas-seleccion-bar');
+  var cnt=document.getElementById('cq-entregas-seleccion-count');
+  var confirmar=document.getElementById('cq-entregas-confirmar-seleccion');
+  var ayuda=document.getElementById('cq-entregas-ayuda');
+  if(vista)vista.classList.toggle('cq-entregas-modo-multiple',activa);
+  if(bar)bar.hidden=!activa;
+  if(cnt)cnt.textContent=n+(n===1?' seleccionado':' seleccionados');
+  if(confirmar)confirmar.disabled=!activa;
+  if(ayuda)ayuda.textContent=cqCarpetaEntregasAbierta?'Historial de materiales recibidos en obra.':'Marcá los ítems recibidos y confirmá la selección.';
+}
+function cqCancelarSeleccionEntregas(){
+  cqEntregasSeleccion.clear();
+  renderEntregasPendientesGlobal();
+}
+function cqCambiarSeleccionEntrega(control){
+  var clave=cqClaveEntrega(control.dataset.acopio,control.dataset.retiro);
+  if(cqCarpetaEntregasAbierta)return;
+  if(control.checked)cqEntregasSeleccion.add(clave);else cqEntregasSeleccion.delete(clave);
+  var fila=control.closest('tr');
+  if(fila){
+    fila.classList.toggle('cq-entregas-seleccionada',control.checked);
+    var estado=fila.querySelector('.cq-llegadas-status');
+    if(estado)estado.textContent=control.checked?'Seleccionado':'Pendiente';
+  }
+  cqActualizarSeleccionEntregas();
+}
+function cqMarcarEntregasSeleccionadas(){
+  if(cqCarpetaEntregasAbierta)return;
+  // Consultar la DB actual, no los objetos anteriores al último snapshot remoto.
+  var items=cqTodosRetirosPendientes().filter(function(it){
+    return cqEntregasSeleccion.has(cqClaveEntrega(it.acopioId,it.retiro.id));
+  });
+  if(!items.length){
+    renderEntregasPendientesGlobal();
+    toast('No hay entregas seleccionadas pendientes');
+    return;
+  }
+  if(!confirm('¿Confirmás que '+(items.length===1?'llegó la entrega seleccionada':'llegaron las '+items.length+' entregas seleccionadas')+'?\n\nEsta acción se puede deshacer.'))return;
+  pushUndo();
+  var ahora=new Date().toISOString();
+  var usuario=cqNombreUsuarioLlegada();
+  items.forEach(function(it){
+    it.retiro.llegoObra=true;
+    it.retiro.llegoObraAt=ahora;
+    it.retiro.llegoObraPor=usuario;
+    it.retiro.entregaHistorialBorrado=false;
+    cqEntregaMarcarCambio(it.retiro);
+  });
+  cqEntregasSeleccion.clear();
+  persist();
+  actualizarContadorEntregasPendientes();
+  renderEntregasPendientesGlobal();
+  toast('✓ '+items.length+(items.length===1?' entrega recibida':' entregas recibidas'));
+}
 function cqEsServicioEntrega(r,m){
   return [r&&r.materialName,m&&m.nom,r&&r.subrubro,m&&m.cat].some(function(v){
     var n=String(v||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
@@ -10244,6 +10441,7 @@ function cqEntregaUndoEstado(antes,despues){
 }
 function cqToggleCarpetaEntregas(){
   cqCarpetaEntregasAbierta=!cqCarpetaEntregasAbierta;
+  cqEntregasSeleccion.clear();
   renderEntregasPendientesGlobal();
 }
 function cqBorrarHistorialEntregas(acopioId,retiroId){
@@ -10540,8 +10738,6 @@ function renderEntregasPendientesGlobal(){
 
   actualizarContadorEntregasPendientes();
   updateUndoBtn();
-  var btnTodo=document.getElementById('cq-entregas-marcar-todo');
-  if(btnTodo)btnTodo.disabled=!items.length;
   var btnWsp=document.getElementById('cq-entregas-whatsapp');
   if(btnWsp)btnWsp.disabled=!items.length;
   var archivo=cqTodosRetirosEntregados();
@@ -10550,7 +10746,7 @@ function renderEntregasPendientesGlobal(){
   var panel=document.getElementById('cq-entregas-archivo-content');
   if(panel)panel.style.display=cqCarpetaEntregasAbierta?'block':'none';
   cont.style.display=cqCarpetaEntregasAbierta?'none':'block';
-  if(btnTodo)btnTodo.style.display=cqCarpetaEntregasAbierta?'none':'';
+  cqActualizarSeleccionEntregas(items);
   if(btnWsp)btnWsp.style.display=cqCarpetaEntregasAbierta?'none':'';
   if(cqCarpetaEntregasAbierta){cqRenderCarpetaEntregas(archivo);return;}
 
@@ -10579,15 +10775,16 @@ function renderEntregasPendientesGlobal(){
       var r=it.retiro,m=it.material;
       var nom=String(r.materialName||(m&&m.nom)||'(material eliminado)');
       var unidad=String(r.materialUnidad||(m&&m.unidad)||'');
-      return '<tr>'
+      var seleccionado=cqEntregasSeleccion.has(cqClaveEntrega(it.acopioId,r.id));
+      return '<tr'+(seleccionado?' class="cq-entregas-seleccionada"':'')+'>'
         +'<td><span class="badge cq-obra-badge" style="'+cqEstiloColorObra(it.obra)+'">'+cqEscapeHtml(it.obra)+'</span>'
         +'<div class="cq-entregas-acopio">'+cqEscapeHtml(it.acopioNombre)+'</div></td>'
         +'<td class="cq-llegadas-producto">'+cqEscapeHtml(nom)+'</td>'
         +'<td class="cq-llegadas-sub">'+cqEscapeHtml(r.subrubro||'—')+'</td>'
         +'<td class="cq-llegadas-qty">'+fmtN(Number(r.qty)||0,2)+' '+cqEscapeHtml(unidad)+'</td>'
-        +'<td class="cq-llegadas-check"><label class="cq-llegadas-check-wrap" title="Marcar como recibido">'
-        +'<input type="checkbox" onchange="marcarLlegadaObraGlobal('+Number(it.acopioId)+','+Number(r.id)+',this)">'
-        +'</label><span class="cq-llegadas-status">Pendiente</span></td>'
+        +'<td class="cq-llegadas-check"><label class="cq-llegadas-check-wrap" title="Seleccionar entrega">'
+        +'<input type="checkbox" data-acopio="'+cqEscapeHtml(it.acopioId)+'" data-retiro="'+cqEscapeHtml(r.id)+'" aria-label="'+cqEscapeHtml('Seleccionar '+nom+' · '+it.obra)+'" '+(seleccionado?'checked ':'')+'onchange="cqCambiarSeleccionEntrega(this)">'
+        +'</label><span class="cq-llegadas-status">'+(seleccionado?'Seleccionado':'Pendiente')+'</span></td>'
         +'</tr>';
     }).join('');
 
@@ -16532,6 +16729,7 @@ document.addEventListener('click',function(e){
 .cq-mass-preview{border:1px solid var(--sand3);border-radius:10px;overflow:auto;max-height:250px;margin-top:10px;background:#fff}
 .cq-mass-preview table{min-width:560px}
 .cq-mass-preview td,.cq-mass-preview th{padding:7px 8px}
+.cq-mass-subrubro{display:block;font-size:10px;font-weight:750;color:var(--green3);margin-top:3px;white-space:normal;line-height:1.25}
 .cq-mass-ok{color:#0A6E3A;font-weight:800}.cq-mass-err{color:var(--red);font-weight:800}
 .cq-mass-count{font-size:10px;font-weight:800;color:var(--green3);margin-top:7px}
 .cq-mass-progress{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:700;display:none;width:min(92vw,520px);background:#fff;border:1px solid rgba(28,61,53,.18);border-radius:14px;padding:11px 13px;box-shadow:0 10px 30px rgba(28,61,53,.20)}
@@ -16565,7 +16763,7 @@ document.addEventListener('click',function(e){
         <label>Obras · podés seleccionar varias</label>
         <div id="cq-mass-obras" class="cq-mass-obras"></div>
       </div>
-      <div class="fld"><label>Subrubro · para toda la carga</label><select id="cq-mass-subrubro"></select></div>
+      <div class="cq-mass-help" style="margin:0 0 10px"><b>Subrubro automático:</b> se toma de la solapa Materiales de este acopio, para cada artículo.</div>
       <div id="cq-mass-destinos" class="cq-mass-help" style="margin-top:-2px;margin-bottom:10px"></div>
 
       <div class="fld" style="margin-bottom:6px"><label>Carga de datos</label>
@@ -16649,6 +16847,7 @@ document.addEventListener('click',function(e){
   function parse(){
     var codes=lineas('cq-mass-codigos'), names=lineas('cq-mass-materiales'), qtys=lineas('cq-mass-cantidades');
     var n=Math.max(codes.length,names.length,qtys.length),idx=matsIndex(),out=[];
+    var validos=typeof subrubrosMaterialesAcopio==='function'?subrubrosMaterialesAcopio():[];
     for(var i=0;i<n;i++){
       var code=String(codes[i]||'').trim(),name=String(names[i]||'').trim(),qtxt=String(qtys[i]||'').trim();
       if(!code&&!name&&!qtxt)continue;
@@ -16668,7 +16867,14 @@ document.addEventListener('click',function(e){
           else error='Varias partidas con distinto TC: registrá el retiro individualmente';
         }
       }
-      out.push({line:i+1,code:code,name:name,qty:qty,mat:mat,error:error});
+      // La solapa Materiales del acopio actual es la única fuente de clasificación.
+      // Resolver después de elegir la partida, nunca desde el historial ni un selector global.
+      var cat=String(mat&&mat.cat||'').trim();
+      var sub=cat?validos.find(function(x){return norm(x)===norm(cat);})||'':'';
+      if(!error&&!sub){
+        error=cat?'Subrubro no vigente: corregilo en Materiales':'Sin subrubro: asignalo en Materiales';
+      }
+      out.push({line:i+1,code:code,name:name,qty:qty,mat:mat,subrubro:sub,error:error});
     }
     return out;
   }
@@ -16707,17 +16913,13 @@ document.addEventListener('click',function(e){
     return d;
   }
   function cargarSelects(){
-    var wrap=document.getElementById('cq-mass-obras'),sub=document.getElementById('cq-mass-subrubro');
-    if(!wrap||!sub)return;
+    var wrap=document.getElementById('cq-mass-obras');
+    if(!wrap)return;
     var objs=typeof getObrasGastosObjects==='function'?getObrasGastosObjects():[];
     wrap.innerHTML=objs.map(function(o,i){
       var checked=(typeof curRetirarObra!=='undefined'&&Number(curRetirarObra)===i)?' checked':'';
       return '<label class="cq-mass-obra-chip"><input type="checkbox" value="'+i+'"'+checked+'><span>'+esc(o.label||o.short||o.id)+'</span></label>';
     }).join('');
-    var subs=typeof subrubrosMaterialesAcopio==='function'?subrubrosMaterialesAcopio():[];
-    sub.innerHTML='<option value="">Seleccionar subrubro…</option>'+subs.map(function(x){return '<option value="'+esc(x)+'">'+esc(x)+'</option>';}).join('');
-    var actual=document.getElementById('retirar-subrubro'),av=actual?String(actual.value||'').trim():'';
-    if(av){var m=subs.find(function(x){return norm(x)===norm(av);});if(m)sub.value=m;}
   }
   window.openCargaMasivaRetiros=function(){
     if(!window.gastosConfigAcopio && typeof cargarConfigGastosAcopio==='function'){
@@ -16730,10 +16932,11 @@ document.addEventListener('click',function(e){
   window.closeCargaMasivaRetiros=function(){var m=document.getElementById('modal-carga-masiva-retiros');if(m)m.classList.remove('open');};
   window.cqPreviewCargaMasivaRetiros=function(){
     var rows=parse(),box=document.getElementById('cq-mass-preview'),cnt=document.getElementById('cq-mass-count'),errs=rows.filter(function(r){return r.error;}).length,obras=obrasSeleccionadas().length;
-    if(cnt)cnt.textContent=rows.length+' fila'+(rows.length===1?'':'s')+(obras?' · '+obras+' obra'+(obras===1?'':'s'):'')+(errs?' · '+errs+' con error':'');
+    var subCount=new Set(rows.filter(function(r){return !r.error;}).map(function(r){return r.subrubro;})).size;
+    if(cnt)cnt.textContent=rows.length+' fila'+(rows.length===1?'':'s')+(obras?' · '+obras+' obra'+(obras===1?'':'s'):'')+(subCount?' · '+subCount+' subrubro'+(subCount===1?'':'s'):'')+(errs?' · '+errs+' con error':'');
     if(!box)return;if(!rows.length){box.style.display='none';box.innerHTML='';return;}
     box.style.display='block';
-    box.innerHTML='<table><thead><tr><th>Código</th><th>Material</th><th class="r">Cantidad</th><th>Estado</th></tr></thead><tbody>'+rows.map(function(r){var mat=r.mat||{};return '<tr><td class="mono">'+esc(r.code||mat.cod||'—')+'</td><td>'+esc(mat.nom||r.name||'—')+'</td><td class="mono r">'+esc(isFinite(r.qty)?r.qty:'—')+'</td><td class="'+(r.error?'cq-mass-err':'cq-mass-ok')+'">'+esc(r.error||'OK')+'</td></tr>';}).join('')+'</tbody></table>';
+    box.innerHTML='<table><thead><tr><th>Código</th><th>Material</th><th class="r">Cantidad</th><th>Estado</th></tr></thead><tbody>'+rows.map(function(r){var mat=r.mat||{};return '<tr><td class="mono">'+esc(r.code||mat.cod||'—')+'</td><td>'+esc(mat.nom||r.name||'—')+(r.subrubro?'<span class="cq-mass-subrubro">'+esc(r.subrubro)+'</span>':'')+'</td><td class="mono r">'+esc(isFinite(r.qty)?r.qty:'—')+'</td><td class="'+(r.error?'cq-mass-err':'cq-mass-ok')+'">'+esc(r.error||'OK')+'</td></tr>';}).join('')+'</tbody></table>';
   };
   document.addEventListener('change',function(e){
     if(e.target&&e.target.closest&&e.target.closest('#cq-mass-obras'))cqPreviewCargaMasivaRetiros();
@@ -16741,21 +16944,18 @@ document.addEventListener('click',function(e){
   });
   window.guardarCargaMasivaRetiros=async function(){
     if(cqMassSyncRunning){alert('La carga masiva anterior todavía se está sincronizando. Esperá a que termine.');return;}
-    var indices=obrasSeleccionadas(),subEl=document.getElementById('cq-mass-subrubro'),sub=String(subEl&&subEl.value||'').trim();
+    var indices=obrasSeleccionadas();
     var destinos=cqMassActualizarDestinos();
     if(!indices.length){alert('Seleccioná al menos una obra.');return;}
-    var validos=typeof subrubrosMaterialesAcopio==='function'?subrubrosMaterialesAcopio():[],subMatch=sub?validos.find(function(x){return norm(x)===norm(sub);}):null;
-    // Igual que la carga estándar: subrubro obligatorio cuando va a Gastos o Pañol.
-    if(destinos.cargarGastos||destinos.cargarPanol){
-      if(!sub){alert('Seleccioná un subrubro para toda la carga.');return;}
-      if(!subMatch){alert('Elegí un subrubro existente de la lista de Gastos.');return;}
-      sub=subMatch;
-    }else{
-      sub=subMatch||'';
-    }
     var rows=parse();if(!rows.length){alert('Cargá al menos una fila con Código, Material y Cantidad.');return;}
     if(destinos.cargarPanol&&rows.some(function(r){return r.qty<0;})){alert('Registrá las devoluciones de Pañol individualmente para validar el stock disponible de cada producto.');return;}
-    var bad=rows.filter(function(r){return r.error;});if(bad.length){cqPreviewCargaMasivaRetiros();alert('Hay '+bad.length+' fila'+(bad.length===1?'':'s')+' con error. Corregilas antes de registrar.');return;}
+    var bad=rows.filter(function(r){return r.error;});
+    if(bad.length){
+      cqPreviewCargaMasivaRetiros();
+      var errores=bad.slice(0,8).map(function(r){return 'Fila '+r.line+' · '+(r.code||r.name||'—')+': '+r.error;});
+      alert('No se registró ningún retiro. Revisá estas filas:\n\n'+errores.join('\n')+(bad.length>8?'\n… y '+(bad.length-8)+' más.':''));
+      return;
+    }
     var obras=indices.map(function(i){return {idx:i,obj:typeof obraGastosActualPorIdx==='function'?obraGastosActualPorIdx(i):null};}).filter(function(x){return !!x.obj;});
     if(obras.length!==indices.length){alert('No se pudo identificar una de las obras seleccionadas.');return;}
     if(destinos.cargarMateriales){
@@ -16775,7 +16975,8 @@ document.addEventListener('click',function(e){
     var labels=obras.map(function(x){return x.obj.label||x.obj.short||x.obj.id||'';});
     var total=rows.length*obras.length;
     var destinoTxt=[];if(destinos.cargarMateriales)destinoTxt.push('Materiales');if(destinos.cargarGastos)destinoTxt.push('Gastos');if(destinos.cargarPanol)destinoTxt.push('Pañol'+(destinos.panolSinPrecio?' sin precio':''));
-    if(!confirm('¿Registrar '+rows.length+' retiro'+(rows.length===1?'':'s')+' en '+obras.length+' obra'+(obras.length===1?'':'s')+'?\nTotal de registros: '+total+'\n\n'+labels.join(' · ')+'\nSubrubro: '+(sub||'—')+'\nDestino: '+(destinoTxt.length?destinoTxt.join(' · '):'solo Acopio')))return;
+    var subrubros=Array.from(new Set(rows.map(function(r){return r.subrubro;})));
+    if(!confirm('¿Registrar '+rows.length+' retiro'+(rows.length===1?'':'s')+' en '+obras.length+' obra'+(obras.length===1?'':'s')+'?\nTotal de registros: '+total+'\n\n'+labels.join(' · ')+'\nSubrubros automáticos ('+subrubros.length+'): '+subrubros.join(' · ')+'\nDestino: '+(destinoTxt.length?destinoTxt.join(' · '):'solo Acopio')))return;
     var a=typeof getAcopio==='function'?getAcopio():null;if(!a){alert('No se pudo identificar el acopio actual.');return;}if(!a.retiros)a.retiros=[];
     var btn=document.getElementById('cq-mass-save');
     var progSub=document.getElementById('cq-mass-progress-sub');
@@ -16787,7 +16988,7 @@ document.addEventListener('click',function(e){
       obras.forEach(function(ow){
         var obraSel=ow.obj,obraLabel=obraSel.label||obraSel.short||obraSel.id||'';
         rows.forEach(function(r){
-          var mat=r.mat,retiroId=base+(seq++);while(a.retiros.some(function(x){return Number(x.id)===Number(retiroId);}))retiroId++;
+          var mat=r.mat,sub=r.subrubro,retiroId=base+(seq++);while(a.retiros.some(function(x){return Number(x.id)===Number(retiroId);}))retiroId++;
           var retiro={id:retiroId,matId:mat.id,materialCode:String(mat.cod||'').trim(),materialName:String(mat.nom||'').trim(),materialUnidad:String(mat.unidad||'').trim(),tcIndividual:cqTCValido(mat.tcIndividual),qty:r.qty,obraIdx:ow.idx,gastosObraId:obraSel.id||'',obraHistorica:obraLabel,fecha:fecha,subrubro:sub,comentario:'',cargarMateriales:destinos.cargarMateriales,materialesSyncEstado:destinos.cargarMateriales?'pendiente':'omitido',materialesSyncError:'',cargarGastos:destinos.cargarGastos,cargarPanol:destinos.cargarPanol,panolSinPrecio:destinos.panolSinPrecio,createdAt:new Date(Date.now()+seq).toISOString(),gastosSyncEstado:destinos.cargarGastos?'pendiente':'omitido',gastosSyncError:'',panolSyncEstado:destinos.cargarPanol?'pendiente':'omitido',panolSyncError:'',llegoObra:false,llegoObraAt:'',llegoObraPor:'',acopioSyncEstado:'pendiente',acopioSyncError:''};
           a.retiros.push(retiro);if(typeof cqProtegerRetiroNuevo==='function')cqProtegerRetiroNuevo(a.id,retiro);if(typeof guardarPreferenciaSubrubroMaterialAcopio==='function')guardarPreferenciaSubrubroMaterialAcopio(mat.id,sub);creados.push(retiro);
         });
