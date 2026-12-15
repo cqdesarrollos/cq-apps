@@ -3424,6 +3424,7 @@ body.cq-acopio-cargando{overflow:hidden!important}
   .cq-entregas-seleccion-count{font-size:15px}
 }
 </style>
+<style id="cq-mat-diagnostico-visual-style">.cq-mat-diagnostico-btn{display:inline-grid;place-items:center;background:transparent;border:0;padding:0;width:100%;min-width:14px;height:24px;vertical-align:middle;cursor:pointer}.cq-mat-diagnostico-btn:focus-visible{outline:2px solid #2E7D5E;border-radius:5px}</style>
 </head>
 <body class="cq-acopio-cargando">
 
@@ -8329,46 +8330,171 @@ function cqMaterialesBloqueoExacto(data,iid,mov,obra){
 function cqRetiroMatBloqueado(a,r){
   return cqMaterialesBloqueoExacto(cqMaterialesDatosConfirmados,integracionRetiroId(a.id,r.id),r.id,cqObraRetiroMateriales(a,r));
 }
-// Indicador visual: criterio del Acopio anterior. NO utilizar para reparar,
-// sincronizar, deduplicar ni escribir movimientos en Materiales.
-// Si existe el identificador exacto y su ficha, los metadatos auxiliares
-// de la carga no deberían por sí solos dejar el punto rojo.
-function cqRetiroExisteVisualAnteriorMateriales(retiro,a){
-  if(!a||!retiro)return false;
-  var iid=integracionRetiroId(a.id,retiro.id);
-  var porId=cqMaterialesCargasPorId.get(String(iid));
-  var obra=cqObraRetiroMateriales(a,retiro);
-  function obraCompatible(c){
-    var destino=String(c.obraName||c.obraNameOrigen||'');
-    return !destino||!obra||cqMismaObraVerifMateriales(obra,destino);
-  }
-  if(porId){
-    return obraCompatible(porId)&&cqCargaTieneFichaCatalogoMaterialesAcopio(porId,retiro);
-  }
-  // En los retiros históricos, recuperar el vínculo por movimiento, como
-  // antes, pero nunca identificar uno perteneciente a otro acopio u obra.
-  var cargas=materialesCargasSnapshotAcopio||[];
-  var historicos=cargas.filter(function(c){
-    if(!c||c.integracionId||String(c.sourceMovementId||'')!==String(retiro.id))return false;
-    if(c.sourceContainerId&&String(c.sourceContainerId)!==String(a.id))return false;
-    if(!c.obraName&&!c.obraNameOrigen)return false;
-    var origen=cqNormVerifMat(c.origen||c.source||c.nota||'');
-    return (!origen||origen.indexOf('acopio')>=0)&&obraCompatible(c)&&cqCargaTieneFichaCatalogoMaterialesAcopio(c,retiro);
+// Comprobación visual de cargas existentes. No crea ni modifica movimientos.
+// Materiales muestra las cantidades de la ficha (matId) usando obraIdx.
+var cqMatVisualCtx=null;
+function cqMatVisualObraRetiro(a,r){
+  // Usar la MISMA obra histórica que se ve en la fila de Acopio.
+  return String(r.obraHistorica||cqObraRetiroMateriales(a,r)||'').trim();
+}
+function cqMatVisualClaveObra(obra){
+  return cqMatClaveObraDirecto(obra)||cqNormVerifMat(obra);
+}
+function cqMatVisualClave(obra,fecha,qty){
+  var o=cqMatVisualClaveObra(obra),f=cqFechaISOCorteAcopio(fecha),q=Number(qty);
+  return o&&f&&Number.isFinite(q)?JSON.stringify([o,f,Math.round(q*1000000)/1000000]):'';
+}
+function cqMatVisualObraCarga(c,obras){
+  var i=c.obraIdx==null||c.obraIdx===''?-1:Number(c.obraIdx);
+  // El reporte de Materiales suma cargas por el índice real; los nombres
+  // guardados en origen pueden ser anteriores al cambio de nombre de obra.
+  return String((Number.isInteger(i)&&i>=0&&obras[i])||c.obraName||c.obraNameOrigen||'');
+}
+function cqMatVisualIid(c){return String(c&&(c.integracionId||c.integrationId)||'').trim();}
+function cqMatVisualAgregar(map,k,v){
+  if(!k)return;
+  var l=map.get(k);if(!l){l=[];map.set(k,l);}l.push(v);
+}
+function cqMatVisualContexto(){
+  if(cqMatVisualCtx)return cqMatVisualCtx;
+  var data=cqMaterialesDatosConfirmados||{};
+  var obras=cqMatObrasDirecto(data);
+  var ctx={obras:obras,cargasPorClave:new Map(),cargasPorId:new Map(),cargasPorMov:new Map(),retirosPorClave:new Map(),retirosPorId:new Map(),retirosPorMov:new Map()};
+  (DB.acopios||[]).forEach(function(a){
+    (a.retiros||[]).forEach(function(r){
+      if(!r)return;
+      var iid=integracionRetiroId(a.id,r.id);
+      var obra=cqMatVisualObraRetiro(a,r);
+      var item={a:a,r:r,iid:iid,obra:obra};
+      ctx.retirosPorId.set(iid,item);
+      cqMatVisualAgregar(ctx.retirosPorMov,String(r.id),item);
+      if(cqRetiroDebeIrAMateriales(r,a))cqMatVisualAgregar(ctx.retirosPorClave,cqMatVisualClave(obra,r.fecha,r.qty),item);
+    });
   });
-  if(historicos.length===1){
-    var h=historicos[0];
-    // Sin contenedor, comprobar que no exista un segundo retiro con el
-    // mismo movimiento y obra, para no mostrar dos verdes por una carga.
-    if(h.sourceContainerId)return true;
-    var posibles=0;
-    (DB.acopios||[]).forEach(function(ac){(ac.retiros||[]).forEach(function(r){
-      if(cqRetiroDebeIrAMateriales(r,ac)&&String(r.id)===String(retiro.id)&&cqMismaObraVerifMateriales(cqObraRetiroMateriales(ac,r),obra))posibles++;
-    });});
-    if(posibles===1)return true;
+  (materialesCargasSnapshotAcopio||[]).forEach(function(c){
+    if(!c)return;
+    cqMatVisualAgregar(ctx.cargasPorId,cqMatVisualIid(c),c);
+    cqMatVisualAgregar(ctx.cargasPorMov,String(c.sourceMovementId||''),c);
+    cqMatVisualAgregar(ctx.cargasPorClave,cqMatVisualClave(cqMatVisualObraCarga(c,obras),c.fecha,c.qty),c);
+  });
+  cqMatVisualCtx=ctx;
+  return ctx;
+}
+function cqMatVisualDatosRetiro(r,a){
+  var m=(a.mats||[]).find(function(x){return String(x.id)===String(r.matId);})||{};
+  return {materialName:String(r.materialName||m.nom||''),materialCode:String(r.materialCode||m.cod||''),matId:r.matId,actualNombre:String(m.nom||''),actualCodigo:String(m.cod||'')};
+}
+function cqMatVisualProducto(c,r,a){
+  var datos=cqMatVisualDatosRetiro(r,a);
+  if(!cqCargaTieneFichaCatalogoMaterialesAcopio(c,datos))return false;
+  var ficha=materialesCatalogoPorIdAcopio.get(String(c.matId));
+  if(!ficha)return false;
+  // Conservar los controles específicos de Codos, Techi Cau, Weber,
+  // Cannes/Tripoli: no sustituir identidad por parecido libre de nombres.
+  var n=cqNormVerifMat(datos.materialName),co=cqNormVerifMat(datos.materialCode);
+  var nf=cqNormVerifMat(ficha.nombre),cf=cqNormVerifMat(ficha.codigo);
+  var nc=cqNormVerifMat(c.materialNameOrigen||c.matName||c.materialName||''),cc=cqNormVerifMat(c.codigoOrigen||c.materialCode||'');
+  if(cqCruceCodoDuratopAdicionalAcopio(n,nf))return false;
+  var especial=cqEsCodoDuratop45HH63NombreAcopio(n)||cqEsCodoDuratop45HH63NombreAcopio(nf)||cqEsTechiCauNombreAcopio(n)||cqEsTechiCauNombreAcopio(nf)||cqEsWeberMembranaNombreAcopio(n)||cqEsWeberMembranaNombreAcopio(nf)||cqIdentidadCannesTripoli(n,nf)!==null;
+  if(especial)return cqMaterialRetiroCompatibleEstricto(n,co,nf,cf);
+  return cqMaterialRetiroCompatibleEstricto(n,co,nf,cf)
+    || cqMaterialRetiroCompatibleEstricto(n,co,nc,cc)
+    || (cqNormVerifMat(datos.actualNombre)===nf&&!!nf);
+}
+function cqMatVisualPerteneceAOtro(c,it,ctx){
+  var iid=cqMatVisualIid(c),mov=String(c.sourceMovementId||'');
+  // No prestar una carga con vínculo de otro retiro vigente aunque sus
+  // cantidades coincidan. Identificadores históricos huérfanos sí son candidatos.
+  if(iid&&iid!==it.iid&&ctx.retirosPorId.has(iid))return true;
+  if(c.sourceContainerId&&String(c.sourceContainerId)!==String(it.a.id))return true;
+  if(mov&&mov!==String(it.r.id)){
+    var conocidos=ctx.retirosPorMov.get(mov)||[];
+    if(conocidos.some(function(x){return !c.sourceContainerId||String(x.a.id)===String(c.sourceContainerId);}))return true;
   }
-  // Sin identificadores confiables conservar la comprobación uno-a-uno
-  // actual: no confundir un producto igual cargado en dos obras.
-  return cqRetiroExisteRealEnMateriales(retiro,a);
+  var origen=cqNormVerifMat([c.origen,c.source,c.sourceLabel,c.nota,iid].filter(Boolean).join(' '));
+  if(origen.indexOf('panol')>=0||origen.indexOf('cajachica')>=0||origen.indexOf('cajagerencia')>=0)return true;
+  return false;
+}
+function cqMatVisualExacto(it,ctx){
+  var id=it.iid, list=ctx.cargasPorId.get(id)||[];
+  return list.find(function(c){
+    return cqMismaObraVerifMateriales(it.obra,cqMatVisualObraCarga(c,ctx.obras))&&cqCargaTieneFichaCatalogoMaterialesAcopio(c,cqMatVisualDatosRetiro(it.r,it.a));
+  })||null;
+}
+function cqMatVisualCoincidentes(it,ctx){
+  var k=cqMatVisualClave(it.obra,it.r.fecha,it.r.qty);
+  return (ctx.cargasPorClave.get(k)||[]).filter(function(c){
+    return !cqMatVisualPerteneceAOtro(c,it,ctx)&&cqMatVisualProducto(c,it.r,it.a);
+  });
+}
+function cqMatVisualResultado(retiro,a){
+  var ctx=cqMatVisualContexto();
+  var it={a:a,r:retiro,iid:integracionRetiroId(a.id,retiro.id),obra:cqMatVisualObraRetiro(a,retiro)};
+  var exacto=cqMatVisualExacto(it,ctx);
+  if(exacto)return {ok:true,tipo:'Identificador del retiro y ficha encontrados',cargas:[exacto]};
+  var canon=ctx.cargasPorId.get(it.iid)||[];
+  // Si existe un ID exacto con obra o ficha incompatible, no cubrir ese
+  // cruce con otra fila: avisar la discrepancia.
+  if(canon.length)return {ok:false,tipo:'El identificador existe, pero la obra visible o la ficha no coincide',cargas:canon};
+  // Compatibilidad con el registro anterior: un movimiento sin ID canónico
+  // pero con contenedor/obra inequívocos sigue confirmando su propio retiro.
+  var porMov=(ctx.cargasPorMov.get(String(retiro.id))||[]).filter(function(c){
+    if(cqMatVisualPerteneceAOtro(c,it,ctx)||!cqMismaObraVerifMateriales(it.obra,cqMatVisualObraCarga(c,ctx.obras)))return false;
+    if(!cqCargaTieneFichaCatalogoMaterialesAcopio(c,cqMatVisualDatosRetiro(retiro,a)))return false;
+    var origen=cqNormVerifMat([c.origen,c.source,c.sourceLabel,c.nota,cqMatVisualIid(c)].filter(Boolean).join(' '));
+    if(origen&&origen.indexOf('acopio')<0)return false;
+    if(c.sourceContainerId)return String(c.sourceContainerId)===String(a.id);
+    return (ctx.retirosPorMov.get(String(retiro.id))||[]).filter(function(x){return cqMismaObraVerifMateriales(x.obra,it.obra);}).length===1;
+  });
+  if(porMov.length===1)return {ok:true,tipo:'Movimiento histórico y ficha encontrados',cargas:porMov};
+  var candidatas=cqMatVisualCoincidentes(it,ctx);
+  if(!candidatas.length)return {ok:false,tipo:'Sin carga coincidente en esa obra, fecha, cantidad y producto',cargas:[]};
+  var clave=cqMatVisualClave(it.obra,retiro.fecha,retiro.qty);
+  var otros=(ctx.retirosPorClave.get(clave)||[]).filter(function(x){return x.iid!==it.iid&&!cqMatVisualExacto(x,ctx);});
+  // Confirmación uno a uno: una carga no debe justificar dos retiros.
+  var conjunto=new Set(candidatas);
+  var competidores=otros.filter(function(x){return cqMatVisualCoincidentes(x,ctx).some(function(c){return conjunto.has(c);});});
+  if(!competidores.length)return {ok:candidatas.length===1,tipo:candidatas.length===1?'Carga existente por obra, producto, fecha y cantidad (vínculo histórico)':'Varias cargas coinciden; vínculo ambiguo',cargas:candidatas};
+  // Si todos los retiros idénticos tienen el mismo conjunto disponible y
+  // hay exactamente una carga para cada uno, los totales coinciden sin duplicar.
+  var equivalentes=competidores.every(function(x){
+    var list=cqMatVisualCoincidentes(x,ctx);
+    return list.length===candidatas.length&&list.every(function(c){return conjunto.has(c);});
+  });
+  var ok=equivalentes&&candidatas.length===competidores.length+1;
+  return {ok:ok,tipo:ok?'Cargas históricas conciliadas uno a uno':'Carga compartida o ambigua: no se puede confirmar cada retiro',cargas:candidatas};
+}
+function cqRetiroExisteVisualAnteriorMateriales(retiro,a){
+  return !!(a&&retiro&&cqMatVisualResultado(retiro,a).ok);
+}
+function cqDiagnosticoPuntoMateriales(id){
+  var a=getAcopio(),r=a&&(a.retiros||[]).find(function(x){return String(x.id)===String(id);});
+  if(!r)return;
+  // Leer los datos ya sincronizados; esta acción no hace escrituras ni lecturas nuevas.
+  cqMatVisualCtx=null;
+  var estado=estadoMaterialesRetiro(r),datos=cqMatVisualDatosRetiro(r,a);
+  var lineas=['MATERIALES · '+(estado.cls==='ok'?'Confirmado':estado.cls==='err'?'No confirmado':'Sin comprobación'),datos.materialName,
+    'Obra: '+cqMatVisualObraRetiro(a,r),'Fecha: '+String(r.fecha||'—')+' · Cantidad: '+String(r.qty),
+    'Retiro: '+integracionRetiroId(a.id,r.id),'Estado: '+estado.txt];
+  if(materialesSnapshotConfirmadoAcopio&&!materialesVerificacionErrorAcopio&&cqRetiroDebeIrAMateriales(r,a)){
+    var v=cqMatVisualResultado(r,a),ctx=cqMatVisualContexto();
+    lineas.push('Resultado: '+v.tipo);
+    var bloqueado=cqRetiroMatBloqueado(a,r);
+    if(bloqueado)lineas.push('Baja manual registrada en Materiales.');
+    var canon=ctx.cargasPorId.get(integracionRetiroId(a.id,r.id))||[];
+    lineas.push('ID exacto: '+(canon.length?'Sí ('+canon.length+')':'No'));
+    lineas.push('Cargas coincidentes: '+v.cargas.length);
+    // Si no hay coincidencia completa, mostrar hasta 3 cargas del mismo
+    // producto y obra para distinguir fechas, cantidades y vínculos.
+    var cercanas=v.cargas.length?v.cargas:(materialesCargasSnapshotAcopio||[]).filter(function(c){
+      return cqMismaObraVerifMateriales(cqMatVisualObraRetiro(a,r),cqMatVisualObraCarga(c,ctx.obras))&&cqMatVisualProducto(c,r,a);
+    });
+    cercanas.slice(0,3).forEach(function(c){
+      lineas.push('• '+cqMatVisualObraCarga(c,ctx.obras)+' · '+String(c.fecha||'sin fecha')+' · '+String(c.qty)+' · ficha '+String(c.matId)+' · '+(cqMatVisualIid(c)||'sin ID')+' · ficha '+(materialesCatalogoIdsAcopio.has(String(c.matId))?'visible':'no encontrada')+' · origen obra '+String(c.obraNameOrigen||c.obraName||'—')+' · índice '+String(c.obraIdx==null?'—':c.obraIdx));
+    });
+    if(r.materialesSyncError)lineas.push('Detalle guardado: '+String(r.materialesSyncError));
+  }
+  alert(lineas.join('\n'));
 }
 function estadoMaterialesRetiro(retiro){
   var a=getAcopio();
@@ -8389,9 +8515,8 @@ function estadoMaterialesRetiro(retiro){
   // existe realmente en materiales/data_planilla_exacta_v4.
   if(materialesSnapshotConfirmadoAcopio&&!materialesVerificacionErrorAcopio){
     if(cqRetiroMatBloqueado(a,retiro))return {cls:'err',txt:'Retiro bloqueado por baja manual en Materiales. Revisar antes de restaurar'};
-    if(cqRetiroExisteVisualAnteriorMateriales(retiro,a)){
-      return {cls:'ok',txt:'Cargado en Materiales · criterio del indicador anterior'};
-    }
+    var visual=cqMatVisualResultado(retiro,a);
+    if(visual.ok){return {cls:'ok',txt:'Cargado en Materiales · '+visual.tipo};}
     if(cqLegacyAmbiguoMateriales(retiro,a))return {cls:'err',txt:'Carga histórica ambigua: revisar identidad antes de reparar'};
   }
 
@@ -8420,7 +8545,7 @@ function estadoMaterialesRetiro(retiro){
 }
 function puntoMaterialesRetiro(retiro){
   var e=estadoMaterialesRetiro(retiro);
-  return '<span class="mat-sync-dot '+e.cls+'" title="'+e.txt.replace(/"/g,'&quot;')+'" aria-label="'+e.txt.replace(/"/g,'&quot;')+'"></span>';
+  return '<button type="button" class="cq-mat-diagnostico-btn" data-retiro="'+cqEscapeHtml(retiro.id)+'" onclick="cqDiagnosticoPuntoMateriales(this.dataset.retiro)" title="'+cqEscapeHtml(e.txt)+'" aria-label="'+cqEscapeHtml(e.txt+' · Tocar para ver diagnóstico')+'"><span class="mat-sync-dot '+e.cls+'"></span></button>';
 }
 
 var cqAutoReparandoMaterialesAcopio=false;
@@ -10363,6 +10488,7 @@ function prepararFiltrosHistorialRetiros(){
 }
 
 function renderRetirarHistorial(){
+  cqMatVisualCtx=null;
   var a=getAcopio();
   prepararFiltrosHistorialRetiros();
 
