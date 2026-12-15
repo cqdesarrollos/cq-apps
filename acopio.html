@@ -6314,22 +6314,20 @@ function gastoSyncEstadoAcopio(r){
     return {cls:'err',txt:'NO está cargado en Gastos. Verificar.'};
   }
 
-  var ac=getAcopio();
-  var st=(r&&r.gastosSyncEstado)||'pendiente';
-  var clave=ac&&r?cqClaveConfirmacionRetiro('gas',ac,r):'';
-  var comprobado=clave&&cqGastosVerificadosRetiros.get(clave);
-  var firma=ac&&r?cqFirmaConfirmacionRetiro('gas',ac,r):'';
-  if(comprobado&&comprobado.s===firma&&st!=='pendiente'&&st!=='sincronizando'){
-    return comprobado.ok?{cls:'ok',txt:'Cargado OK en Gastos'}:{cls:'err',txt:comprobado.err||'NO está cargado en Gastos. Verificar.'};
+  // Al abrir: si el retiro ya está vinculado a una obra de Gastos, arrancar verde
+  // desde el primer render, sin esperar la lectura inicial de Firebase.
+  if(!gastosVerificacionInicialLista && r && r.gastosObraId && r.cargarGastos!==false){
+    return {cls:'ok',txt:'Cargado en Gastos · verificando…'};
   }
-  if(st!=='error' && cqConfirmacionGuardada('gas',ac,r)){
-    return {cls:'ok',txt:'Última confirmación OK en Gastos · verificando'};
-  }
-  if(st==='error')return {cls:'err',txt:(r&&r.gastosSyncError)||'NO está cargado en Gastos. Verificar.'};
-  if(st==='ok'&&r.gastosSyncAt)return {cls:'ok',txt:'Última confirmación OK en Gastos · verificando'};
-  return {cls:'wait',txt:'Verificando Gastos…'};
-}
 
+  var st=(r&&r.gastosSyncEstado)||((r&&r.gastosObraId&&r.cargarGastos!==false)?'pendiente':'error');
+  return {
+    cls:st==='ok'?'ok':(st==='pendiente'?'wait':'err'),
+    txt:st==='ok'?'Cargado OK en Gastos':
+      (st==='pendiente'?'Sincronizando con Gastos…':
+      ((r&&r.gastosSyncError)||'NO está cargado en Gastos. Verificar.'))
+  };
+}
 function puntoGastosRetiro(r){
   var e=gastoSyncEstadoAcopio(r);
   var t=String(e.txt||'').replace(/"/g,'&quot;');
@@ -8331,6 +8329,47 @@ function cqMaterialesBloqueoExacto(data,iid,mov,obra){
 function cqRetiroMatBloqueado(a,r){
   return cqMaterialesBloqueoExacto(cqMaterialesDatosConfirmados,integracionRetiroId(a.id,r.id),r.id,cqObraRetiroMateriales(a,r));
 }
+// Indicador visual: criterio del Acopio anterior. NO utilizar para reparar,
+// sincronizar, deduplicar ni escribir movimientos en Materiales.
+// Si existe el identificador exacto y su ficha, los metadatos auxiliares
+// de la carga no deberían por sí solos dejar el punto rojo.
+function cqRetiroExisteVisualAnteriorMateriales(retiro,a){
+  if(!a||!retiro)return false;
+  var iid=integracionRetiroId(a.id,retiro.id);
+  var porId=cqMaterialesCargasPorId.get(String(iid));
+  var obra=cqObraRetiroMateriales(a,retiro);
+  function obraCompatible(c){
+    var destino=String(c.obraName||c.obraNameOrigen||'');
+    return !destino||!obra||cqMismaObraVerifMateriales(obra,destino);
+  }
+  if(porId){
+    return obraCompatible(porId)&&cqCargaTieneFichaCatalogoMaterialesAcopio(porId,retiro);
+  }
+  // En los retiros históricos, recuperar el vínculo por movimiento, como
+  // antes, pero nunca identificar uno perteneciente a otro acopio u obra.
+  var cargas=materialesCargasSnapshotAcopio||[];
+  var historicos=cargas.filter(function(c){
+    if(!c||c.integracionId||String(c.sourceMovementId||'')!==String(retiro.id))return false;
+    if(c.sourceContainerId&&String(c.sourceContainerId)!==String(a.id))return false;
+    if(!c.obraName&&!c.obraNameOrigen)return false;
+    var origen=cqNormVerifMat(c.origen||c.source||c.nota||'');
+    return (!origen||origen.indexOf('acopio')>=0)&&obraCompatible(c)&&cqCargaTieneFichaCatalogoMaterialesAcopio(c,retiro);
+  });
+  if(historicos.length===1){
+    var h=historicos[0];
+    // Sin contenedor, comprobar que no exista un segundo retiro con el
+    // mismo movimiento y obra, para no mostrar dos verdes por una carga.
+    if(h.sourceContainerId)return true;
+    var posibles=0;
+    (DB.acopios||[]).forEach(function(ac){(ac.retiros||[]).forEach(function(r){
+      if(cqRetiroDebeIrAMateriales(r,ac)&&String(r.id)===String(retiro.id)&&cqMismaObraVerifMateriales(cqObraRetiroMateriales(ac,r),obra))posibles++;
+    });});
+    if(posibles===1)return true;
+  }
+  // Sin identificadores confiables conservar la comprobación uno-a-uno
+  // actual: no confundir un producto igual cargado en dos obras.
+  return cqRetiroExisteRealEnMateriales(retiro,a);
+}
 function estadoMaterialesRetiro(retiro){
   var a=getAcopio();
   if(!a||!retiro)return {cls:'err',txt:'No se pudo verificar Materiales'};
@@ -8344,20 +8383,41 @@ function estadoMaterialesRetiro(retiro){
       :{cls:'off',txt:'Materiales fue omitido en este retiro'};
   }
 
-  if(materialesSnapshotConfirmadoAcopio&&!materialesVerificacionErrorAcopio&&!cqRetiroMatBloqueado(a,retiro)&&cqRetiroExisteRealEnMateriales(retiro,a)){
-    return {cls:'ok',txt:'Cargado OK en Materiales'};
+  // CQ 06/10/2026 — el verde NO se toma más de materialesSyncEstado="ok".
+  // Esa marca pertenece a Acopio y puede quedar vieja si Materiales fue modificado,
+  // reconciliado o perdió una carga. El punto verde sólo aparece si el retiro
+  // existe realmente en materiales/data_planilla_exacta_v4.
+  if(materialesSnapshotConfirmadoAcopio&&!materialesVerificacionErrorAcopio){
+    if(cqRetiroMatBloqueado(a,retiro))return {cls:'err',txt:'Retiro bloqueado por baja manual en Materiales. Revisar antes de restaurar'};
+    if(cqRetiroExisteVisualAnteriorMateriales(retiro,a)){
+      return {cls:'ok',txt:'Cargado en Materiales · criterio del indicador anterior'};
+    }
+    if(cqLegacyAmbiguoMateriales(retiro,a))return {cls:'err',txt:'Carga histórica ambigua: revisar identidad antes de reparar'};
   }
-  if(!materialesSnapshotConfirmadoAcopio||materialesVerificacionErrorAcopio){
-    if(retiro.materialesSyncEstado!=='error'&&cqConfirmacionGuardada('mat',a,retiro))return {cls:'ok',txt:'Última confirmación OK en Materiales · verificando'};
+
+  // Hasta recibir el primer snapshot real no afirmar que falta.
+  if(!materialesSnapshotConfirmadoAcopio){
     return {cls:'wait',txt:'Verificando Materiales…'};
   }
-  if(cqRetiroMatBloqueado(a,retiro))return {cls:'err',txt:'Retiro bloqueado por baja manual en Materiales. Revisar antes de restaurar'};
-  if(cqLegacyAmbiguoMateriales(retiro,a))return {cls:'err',txt:'Carga histórica ambigua: revisar identidad antes de reparar'};
-  var estado=String(retiro.materialesSyncEstado||'');
-  if(estado==='pendiente'||estado==='sincronizando')return {cls:'wait',txt:'Sincronizando con Materiales…'};
-  return {cls:'err',txt:'NO está cargado correctamente en Materiales. Verificar / reparar.'};
-}
+  if(materialesVerificacionErrorAcopio){
+    return {cls:'wait',txt:'No se pudo verificar Materiales todavía'};
+  }
 
+  var estado=String(retiro.materialesSyncEstado||'');
+  if(estado==='pendiente'||estado==='sincronizando'){
+    return {cls:'wait',txt:'Sincronizando con Materiales…'};
+  }
+
+  // Si Acopio decía OK pero el destino no lo tiene, mostrar la inconsistencia real.
+  if(estado==='ok'){
+    return {cls:'err',txt:'No se encontró el vínculo en Materiales aunque Acopio figuraba OK. Verificar / reparar.'};
+  }
+  if(estado==='error'){
+    return {cls:'err',txt:'NO está cargado en Materiales. Verificar / reparar.'};
+  }
+
+  return {cls:'err',txt:'NO está cargado en Materiales. Verificar.'};
+}
 function puntoMaterialesRetiro(retiro){
   var e=estadoMaterialesRetiro(retiro);
   return '<span class="mat-sync-dot '+e.cls+'" title="'+e.txt.replace(/"/g,'&quot;')+'" aria-label="'+e.txt.replace(/"/g,'&quot;')+'"></span>';
