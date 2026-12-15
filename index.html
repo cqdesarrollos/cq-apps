@@ -7605,10 +7605,7 @@ body{overflow-x:hidden!important;background:#061f49!important}
       <div class="cq-fb-note" id="cqFbLocalAlert" role="status" hidden></div>
       <div class="cq-fb-section-title"><span>Aplicaciones y datos Firebase</span><span id="cqFbProgress" style="font-size:10px;color:#718980;font-weight:700">14 fuentes</span></div>
       <div class="cq-fb-list" id="cqFbModules" aria-live="polite"></div>
-      <div class="cq-fb-section-title">Verificación de vínculos · Acopio → Materiales</div>
-<div class="cq-fb-note">Compara los identificadores de retiros desde el 05/08/2026, incluidos acopios archivados. Los registros sin ID confirmado requieren revisión.</div>
-<div class="cq-fb-help-actions"><button type="button" id="cqFbLinksScan" class="cq-fb-help-btn">Verificar vínculos</button><button type="button" id="cqFbLinksExport" class="cq-fb-help-btn" hidden>Descargar informe</button></div>
-<div id="cqFbLinksStatus" class="cq-fb-note" role="status">Sin verificar.</div><div id="cqFbLinksRows" class="cq-fb-list" style="grid-template-columns:1fr"></div>
+      <div class="cq-fb-help-actions"><a class="cq-fb-help-btn" href="Control.html">Abrir Control de Integraciones</a></div>
 <div class="cq-fb-section-title">Almacenamiento del sitio</div>
       <div class="cq-fb-note" id="cqFbSiteUsage">Se consulta el espacio aproximado de caché e IndexedDB del navegador, cuando está disponible. No representa la cuota de Firestore.</div>
       <div class="cq-fb-keys" id="cqFbBigKeys"></div>
@@ -7862,35 +7859,6 @@ async function scan(){
 }
 // El panel se abre mediante un script clásico, sin depender de descargar Firebase.
 // La consulta al servidor sólo se efectúa cuando Gerencia pulsa «Verificar ahora».
-
-let cqLinkReport=null;
-const linkScan=el('cqFbLinksScan'), linkExport=el('cqFbLinksExport');
-function linkDate(v){const s=String(v||'');const m=s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})/);return m?m[3]+'-'+m[2].padStart(2,'0')+'-'+m[1].padStart(2,'0'):s.slice(0,10);}
-async function scanLinks(){
- if(window._cqGerenciaProfile?.role!=='gerencia'||!auth.currentUser)return;
- linkScan.disabled=true;linkExport.hidden=true;cqLinkReport=null;el('cqFbLinksRows').replaceChildren();el('cqFbLinksStatus').textContent='Comparando datos actuales del servidor…';
- try{
-  const [a,m]=await Promise.all([getDocFromServer(doc(db,'acopio_cq/acopio_cq_compartido_v3')),getDocFromServer(doc(db,'materiales/data_planilla_exacta_v4'))]);
-  const ac=a.data()?.db?.acopios, cargas=m.data()?.cargas;
-  if(!Array.isArray(ac)||!Array.isArray(cargas))throw new Error('No se encontraron las estructuras esperadas.');
-  const ids=new Map();for(const c of cargas){const k=String(c?.integracionId||'');if(k){if(!ids.has(k))ids.set(k,[]);ids.get(k).push(c);}}
-  const issues=[];let total=0,ok=0;
-  for(const x of ac)for(const r of (x.retiros||[])){
-   if(r.cargarMateriales!==true||linkDate(r.fecha)<'2026-08-05')continue;
-   total++;const id='acopio_'+x.id+'_'+r.id, matches=ids.get(id)||[];
-   const status=matches.length===0?'Sin ID confirmado':matches.length>1?'ID duplicado':Number(matches[0].qty)!==Number(r.qty)||linkDate(matches[0].fecha)!==linkDate(r.fecha)?'Cantidad o fecha distinta':'OK';
-   if(status==='OK'){ok++;continue;}
-   issues.push({acopioId:x.id,acopio:x.nombre, retiroId:r.id, obra:r.obraHistorica||r.gastosObraId||String(r.obraIdx),material:r.materialName||r.materialCode||String(r.matId),cantidad:r.qty,fecha:r.fecha,estado:status});
-  }
-  cqLinkReport={fecha:new Date().toISOString(),total,ok,issues};linkExport.hidden=false;
-  el('cqFbLinksStatus').textContent=total+' retiros · '+ok+' con ID, cantidad y fecha coincidentes · '+issues.length+' para revisar. No se modificaron datos.';
-  const groups=new Map();for(const i of issues){if(!groups.has(i.acopioId))groups.set(i.acopioId,[]);groups.get(i.acopioId).push(i);}
-  for(const [id,rows] of groups){const card=document.createElement('div');card.className='cq-fb-item';const title=document.createElement('strong');title.textContent=rows[0].acopio+' · '+rows.length+' para revisar';card.append(title);for(const i of rows.slice(0,10)){const line=document.createElement('div');line.className='cq-fb-item-sub';line.textContent=i.fecha+' · '+i.obra+' · '+i.material+' × '+i.cantidad+' · '+i.estado;card.append(line);}const b=document.createElement('a');b.className='cq-fb-link';b.style.marginTop='8px';b.textContent='Abrir reparación en Acopio';b.href='acopio.html?origen=gerencia&cqRevisarAcopio='+encodeURIComponent(id);card.append(b);el('cqFbLinksRows').append(card);}
- }catch(e){el('cqFbLinksStatus').textContent='No se pudo verificar: '+String(e.message||e);}
- finally{linkScan.disabled=false;}
-}
-linkScan.addEventListener('click',scanLinks);
-linkExport.addEventListener('click',()=>{if(!cqLinkReport)return;const u=URL.createObjectURL(new Blob([JSON.stringify(cqLinkReport,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download='auditoria_acopio_materiales.json';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);});
 
 window.cqFirebaseDiagScan=scan;
 getLocal();
