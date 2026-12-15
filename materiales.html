@@ -4610,19 +4610,22 @@ body{background:linear-gradient(180deg,#f8faf8 0%,#f3f5f3 100%)!important;color:
 </style>
 <style id="cq-v9-catalogo-inicio-style">
 /* CQ V9: sólo presentación de arranque, sin escrituras en Firebase. */
-html:not(.cq-v9-catalogo-listo) .view { visibility:hidden!important; }
+html:not(.cq-v9-catalogo-listo),html:not(.cq-v9-catalogo-listo) body{background:#ecf1f4!important;}
+html:not(.cq-v9-catalogo-listo) body::before{display:none!important;}
+html:not(.cq-v9-catalogo-listo) body :is(.hdr,.view,#cqHomeVisible,#cqBackupVisible){visibility:hidden!important;}
+html:not(.cq-v9-catalogo-listo) #cq-v9-catalogo-inicio{visibility:visible!important;}
 #cq-v9-catalogo-inicio {
   position:fixed;inset:0;z-index:2147483645;
-  background:linear-gradient(155deg,#f7f8f5,#edf4ef);
+  background:#ecf1f4;
   display:flex;align-items:center;justify-content:center;
-  padding:22px;font-family:'Space Grotesk',system-ui,sans-serif;color:#1c3d35;
+  padding:22px;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;color:#173b37;
 }
 html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
 #cq-v9-catalogo-inicio .cq-v9-card {box-sizing:border-box;width:min(390px,100%);background:#fff;
-  border:1px solid #dbe8df;border-radius:20px;padding:30px 24px;
-  text-align:center;box-shadow:0 14px 45px rgba(28,61,53,.1);}
+  border:1px solid #d7e1e7;border-radius:12px;padding:24px 20px;
+  text-align:center;box-shadow:0 2px 8px #18394c0b;}
 #cq-v9-catalogo-inicio .cq-v9-spinner {width:35px;height:35px;margin:0 auto 16px;
-  border:3px solid #d8e8de;border-top-color:#2e7d5e;border-radius:50%;animation:cq-v9-spin 1s linear infinite;}
+  border:3px solid #dce6ed;border-top-color:#168258;border-radius:50%;animation:cq-v9-spin 1s linear infinite;}
 @keyframes cq-v9-spin {to {transform:rotate(360deg)}}
 #cq-v9-catalogo-inicio .cq-v9-title {font-size:17px;font-weight:900;margin:0 0 7px;}
 #cq-v9-catalogo-inicio .cq-v9-status {font-size:12px;line-height:1.5;color:#658072;margin:0;}
@@ -4633,10 +4636,10 @@ html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
 </style>
 </head>
 <body>
-<div id="cq-v9-catalogo-inicio" role="status" aria-live="polite" aria-label="Cargando catálogo de Materiales">
+<div id="cq-v9-catalogo-inicio" role="status" aria-live="polite" aria-label="Cargando Materiales">
   <div class="cq-v9-card">
     <div class="cq-v9-spinner" aria-hidden="true"></div>
-    <p class="cq-v9-title">Cargando catálogo…</p>
+    <p class="cq-v9-title">Cargando Materiales…</p>
     <p class="cq-v9-status" id="cq-v9-catalogo-estado">Sincronizando Materiales y subrubros protegidos.</p>
     <button class="cq-v9-retry" type="button" onclick="location.reload()">Reintentar carga</button>
   </div>
@@ -5399,6 +5402,15 @@ html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
 var OBRAS_BASE = ["14/66", "26/59", "10/15", "17/55", "8/54", "20/89", "19/83", "3/85", "11/93", "8/86", "4/86", "25/100", "19/99", "4/100", "25/85", "5/94", "25/82", "12/93", "13/93", "7/100", "6/92", "18/78", "5/98", "27/99", "2/99"];
 var OBRA_GASTOS_DESDE_IDX=OBRAS_BASE.indexOf('12/93');
 var obrasGastosMateriales=null;
+var cqObrasGastosConfirmadas=false;
+function cqRecibirObrasGastosMateriales(datos,snap){
+  if(!datos||!Array.isArray(datos.obras))return false;
+  var esCache=!!(snap&&snap.metadata&&snap.metadata.fromCache);
+  if(esCache&&cqObrasGastosConfirmadas)return false;
+  obrasGastosMateriales=datos.obras;
+  if(!esCache)cqObrasGastosConfirmadas=true;
+  return true;
+}
 
 function claveLoteMz(v){
   var raw=String(v||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
@@ -5471,7 +5483,7 @@ function nombreObraUnificadoMateriales(baseName,idx){
 // No se reemplaza el listener en tiempo real ni el contenido remoto.
 var cqObrasGastosLecturaEnCurso=null;
 async function cargarObrasGastosMateriales(force){
-  if(obrasGastosMateriales&&!force)return obrasGastosMateriales;
+  if(obrasGastosMateriales&&cqObrasGastosConfirmadas&&!force)return obrasGastosMateriales;
   if(!window._dbReady||!window._getDoc)return null;
   if(cqObrasGastosLecturaEnCurso)return cqObrasGastosLecturaEnCurso;
   cqObrasGastosLecturaEnCurso=(async function(){
@@ -5479,7 +5491,7 @@ async function cargarObrasGastosMateriales(force){
       var snap=await window._getDoc(window._doc(window._db,'config','app'));
       if(!snap.exists())return null;
       var d=snap.data()||{};
-      obrasGastosMateriales=Array.isArray(d.obras)?d.obras:[];
+      cqRecibirObrasGastosMateriales(d,snap);
       return obrasGastosMateriales;
     }catch(e){
       console.warn('No se pudieron cargar las obras de Gastos en Materiales',e);
@@ -9057,6 +9069,7 @@ async function initApp(){
   }
   updateModoUI();
   renderActive();
+  if(window.__cqV9InicioCatalogo)window.__cqV9InicioCatalogo.comprobar();
 }
 
 
@@ -10040,7 +10053,7 @@ async function startFirebase(){
             if(!snap.exists())return;
             try{
               var cfg=snap.data()||{};
-              obrasGastosMateriales=Array.isArray(cfg.obras)?cfg.obras:[];
+              if(!cqRecibirObrasGastosMateriales(cfg,snap))return;
               var migroCfg=estabilizarObrasGastosMateriales();
               migroCfg=renombrarExtrasSegunGastos()||migroCfg;
               migroCfg=consolidarExtrasDuplicadasConGastos()||migroCfg;
@@ -10049,6 +10062,7 @@ async function startFirebase(){
               migroCfg=normalizarNombresObraCargasMateriales()||migroCfg;
               if(migroCfg)localStorage.setItem(DB_KEY,JSON.stringify(state));
               renderActive();
+              if(window.__cqV9InicioCatalogo)window.__cqV9InicioCatalogo.comprobar();
             }catch(e){
               console.warn('No se pudo aplicar config/app en Materiales',e);
             }
@@ -10097,7 +10111,7 @@ function toggleModoFirebase(){
 // V9: la pantalla se libera sólo cuando existen las tres fuentes de lectura.
 // No guarda ni altera el estado; la última aplicación de autoridad usa la rutina V8.
 window.__cqV9InicioCatalogo=(function(){
-  var listo={principal:false,subrubros:false,autoridad:false};
+  var listo={principal:false,subrubros:false,autoridad:false,visual:false};
   var publicado=false;
   function estado(){
     var el=document.getElementById('cq-v9-catalogo-estado');if(!el)return;
@@ -10105,10 +10119,13 @@ window.__cqV9InicioCatalogo=(function(){
     if(!listo.principal)faltan.push('datos de Materiales');
     if(!listo.subrubros)faltan.push('subrubros de Gastos');
     if(!listo.autoridad)faltan.push('clasificaciones protegidas');
-    el.textContent=faltan.length?'Sincronizando '+faltan.join(', ')+'.':'Clasificaciones verificadas.';
+    if(!Array.isArray(obrasGastosMateriales))faltan.push('nombres de obras');
+    if(!listo.visual)faltan.push('diseño');
+    el.textContent=faltan.length?'Sincronizando '+faltan.join(', ')+'.':'Materiales listo.';
   }
   function comprobar(){
-    if(publicado||!listo.principal||!listo.subrubros||!listo.autoridad)return;
+    if(publicado)return;
+    if(!listo.principal||!listo.subrubros||!listo.autoridad||!listo.visual||!Array.isArray(obrasGastosMateriales)){estado();return;}
     try{
       if(typeof window.__cqV9AplicarAutoridadInicio!=='function' || !window.__cqV9AplicarAutoridadInicio()){
         estado();return;
@@ -10168,6 +10185,7 @@ function cqRefrescarObrasAlVolver(){
     var migro=estabilizarObrasGastosMateriales();
     if(migro)localStorage.setItem(DB_KEY,JSON.stringify(state));
     renderActive();
+    if(window.__cqV9InicioCatalogo)window.__cqV9InicioCatalogo.comprobar();
   }).catch(function(e){
     cqUltimoRefrescoObrasAlVolver=0;
     console.warn('Actualización permisos Materiales al volver',e);
@@ -13284,6 +13302,12 @@ function fmtFechaHistorialCompactaMateriales(fecha){
   return fmtFecha(fecha);
 }
 
+function cqNombreObraVisibleCarga(c){
+  var nombre=String(c.obraName||c.obraNameOrigen||'');
+  var clave=claveLoteMz(nombre)||claveLoteMz(c.obraNameOrigen);
+  var g=obraGastosPorClaveMateriales(clave);
+  return g?(g.label||g.short||g.id||nombre):nombre;
+}
 function renderCargaTab(){
   initCargaForm();
 
@@ -13395,6 +13419,7 @@ function renderCargaTab(){
   var histHTML=cargas.length===0
     ? '<div class="empty-hist">Sin cargas para mostrar.</div>'
     : cargas.map(function(c){
+        var obraVisible=cqNombreObraVisibleCarga(c);
         var isEditing=(editingCargaId===c.id);
         var isPendingDel=(pendingDeleteId===c.id);
         var dia=String(c.fecha||'');
@@ -13402,7 +13427,7 @@ function renderCargaTab(){
         aplusDiaAnterior=dia;
         var entryRow='<div class="hist-entry'+(isEditing?' editing':'')+(isPendingDel?' cq-aplus-pending':'')+'">'
           +'<div class="hist-fecha" title="'+escapeHtml(fmtFecha(c.fecha))+'">'+fmtFechaHistorialCompactaMateriales(c.fecha)+'</div>'
-          +'<div class="hist-mat" title="'+escapeHtml(c.matName+' · '+c.obraName)+'"><span class="hist-mat-name">'+escapeHtml(c.matName)+'</span><span class="cq-aplus-hist-meta"><span class="hist-obra-tag">'+escapeHtml(c.obraName)+'</span><span class="cq-aplus-hist-source">'+(c.nota?'<span class="hist-nota-inline">'+escapeHtml(c.nota)+'</span>':'')+'</span></span></div>'
+          +'<div class="hist-mat" title="'+escapeHtml(c.matName+' · '+obraVisible)+'"><span class="hist-mat-name">'+escapeHtml(c.matName)+'</span><span class="cq-aplus-hist-meta"><span class="hist-obra-tag">'+escapeHtml(obraVisible)+'</span><span class="cq-aplus-hist-source">'+(c.nota?'<span class="hist-nota-inline">'+escapeHtml(c.nota)+'</span>':'')+'</span></span></div>'
           +'<div class="hist-val">'+fmtN(c.qty)+'</div>'
           +(window.__cqMaterialesEmployeeRO
             ? ''
@@ -13558,7 +13583,7 @@ window.moveObraConfig=moveObraConfig;
 // Start on Cargar tab
 updateModoUI();
 showTab('carga');
-setTimeout(function(){showTab('carga');},2200);
+// Una sola selección inicial; el render posterior conserva la solapa activa.
 
 </script>
 
@@ -15650,6 +15675,14 @@ window.abrirGraficoDirecto = function(){
       var snap=await window._getDoc(window._doc(window._db,'config','app'));
       if(!snap.exists())throw new Error('No existe config/app');
       var d=snap.data()||{};
+      // La misma lectura de Gastos trae la lista de obras. Reutilizarla si todavía
+      // no tenemos nombres confirmados, sin solicitar otro documento.
+      if(!cqObrasGastosConfirmadas&&cqRecibirObrasGastosMateriales(d,snap)){
+        estabilizarObrasGastosMateriales();
+        renombrarExtrasSegunGastos();
+        reubicarCargasPorNombreEstableMateriales();
+        normalizarNombresObraCargasMateriales();
+      }
       var arr=d.subrubros&&Array.isArray(d.subrubros.mat)?d.subrubros.mat:[];
       var out=[];
       arr.forEach(function(x){
@@ -21135,3 +21168,28 @@ html body #view-obras .cq-report-obras-actions #btn-archivadas-reporte::before{f
 html body #view-obras .cq-report-obras-actions .cq-report-head-btn[onclick*="openOrdenObras"]::before{content:""!important;display:inline-block!important;position:static!important;transform:none!important;width:16px!important;height:16px!important;flex:0 0 16px!important;background:currentColor!important;mask:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M6%203v18m-4-4%204%204%204-4M18%2021V3m-4%204%204-4%204%204%22%2F%3E%3C%2Fsvg%3E") center/contain no-repeat!important;-webkit-mask:url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%20fill%3D%22none%22%20stroke%3D%22black%22%20stroke-width%3D%222%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%3E%3Cpath%20d%3D%22M6%203v18m-4-4%204%204%204-4M18%2021V3m-4%204%204-4%204%204%22%2F%3E%3C%2Fsvg%3E") center/contain no-repeat!important;box-shadow:none!important;margin:0!important;}
 html body #view-obras .cq-report-obras-actions .cq-report-head-btn[onclick*="openOrdenObras"]::before{font-size:0!important;line-height:0!important;opacity:1!important;}
 </style>
+
+<style id="cq-aplus-catalogo-observaciones-ocre">
+/* Observaciones del catalogo: solo texto ocre en negrita, sin fondo. */
+html body #view-catalogo #catalogo-content .catalog-mobile-obs,
+html body #view-catalogo #catalogo-content table tbody td:nth-child(4) > div{
+  color:#8B6336!important;
+  font-weight:700!important;
+  background:transparent!important;
+  border:0!important;
+  border-radius:0!important;
+  box-shadow:none!important;
+  padding:0!important;
+  line-height:1.35!important;
+}
+</style>
+
+<script id="cq-aplus-inicio-visual-listo">
+(function(){
+  function listo(){
+    if(window.__cqV9InicioCatalogo)window.__cqV9InicioCatalogo.marcar('visual');
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',listo,{once:true});
+  else listo();
+})();
+</script>
