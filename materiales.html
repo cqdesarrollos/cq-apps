@@ -4338,9 +4338,8 @@ body{background:linear-gradient(180deg,#f8faf8 0%,#f3f5f3 100%)!important;color:
 </style>
 
 
-<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js"></script>
+<!-- CQ: Excel/PDF se cargan en segundo plano después de publicar la pantalla.
+     El botón de exportación también puede iniciarlos si aún no están disponibles. -->
 
 
 <style id="cq-reporte-export-materiales-v1">
@@ -5482,13 +5481,21 @@ function nombreObraUnificadoMateriales(baseName,idx){
 // CQ 19/11/2026: una sola consulta de config/app para inicios concurrentes.
 // No se reemplaza el listener en tiempo real ni el contenido remoto.
 var cqObrasGastosLecturaEnCurso=null;
+var cqConfigGastosLecturaEnCurso=null;
+function cqLeerConfigGastosMateriales(){
+  if(cqConfigGastosLecturaEnCurso)return cqConfigGastosLecturaEnCurso;
+  cqConfigGastosLecturaEnCurso=Promise.resolve().then(function(){
+    return window._getDoc(window._doc(window._db,'config','app'));
+  }).finally(function(){cqConfigGastosLecturaEnCurso=null;});
+  return cqConfigGastosLecturaEnCurso;
+}
 async function cargarObrasGastosMateriales(force){
   if(obrasGastosMateriales&&cqObrasGastosConfirmadas&&!force)return obrasGastosMateriales;
   if(!window._dbReady||!window._getDoc)return null;
   if(cqObrasGastosLecturaEnCurso)return cqObrasGastosLecturaEnCurso;
   cqObrasGastosLecturaEnCurso=(async function(){
     try{
-      var snap=await window._getDoc(window._doc(window._db,'config','app'));
+      var snap=await cqLeerConfigGastosMateriales();
       if(!snap.exists())return null;
       var d=snap.data()||{};
       cqRecibirObrasGastosMateriales(d,snap);
@@ -10132,6 +10139,7 @@ window.__cqV9InicioCatalogo=(function(){
       }
       publicado=true;
       document.documentElement.classList.add('cq-v9-catalogo-listo');
+      try{cqPrepararExportesEnSegundoPlano();}catch(e){console.warn('Preparación de exportes diferida',e);}
     }catch(e){
       console.warn('Materiales: catálogo todavía no listo para mostrar',e);
       estado();
@@ -11404,23 +11412,47 @@ async function exportarReporteMaterialesExcel(){
 }
 window.exportarReporteMaterialesExcel=exportarReporteMaterialesExcel;
 
+var cqScriptsReporte=Object.create(null);
 function cqCargarScriptReporte(src){
-  return new Promise(function(resolve,reject){
-    var existente=Array.from(document.scripts).find(function(s){return s.src===src;});
-    if(existente){
-      if(existente.dataset.loaded==='1')return resolve();
-      existente.addEventListener('load',resolve,{once:true});
-      existente.addEventListener('error',reject,{once:true});
-      setTimeout(resolve,1200);
-      return;
-    }
-    var s=document.createElement('script');
-    s.src=src;
-    s.async=true;
-    s.onload=function(){s.dataset.loaded='1';resolve();};
-    s.onerror=reject;
-    document.head.appendChild(s);
+  if(cqScriptsReporte[src])return cqScriptsReporte[src];
+  var script=document.createElement('script');
+  var promesa=new Promise(function(resolve,reject){
+    script.src=src;
+    script.async=true;
+    script.onload=function(){script.dataset.loaded='1';resolve();};
+    script.onerror=function(){reject(new Error('No se pudo cargar '+src));};
+    document.head.appendChild(script);
+  }).catch(function(error){
+    // Un fallo de red no deja bloqueado el próximo intento de exportación.
+    delete cqScriptsReporte[src];
+    if(script.parentNode)script.parentNode.removeChild(script);
+    throw error;
   });
+  cqScriptsReporte[src]=promesa;
+  return promesa;
+}
+var cqExcelReporteURL='https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
+var cqPdfReporteURL='https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js';
+var cqTablaPdfReporteURL='https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js';
+function cqPrepararPdfReporte(){
+  var base=window.jspdf&&window.jspdf.jsPDF?Promise.resolve():cqCargarScriptReporte(cqPdfReporteURL);
+  return base.then(function(){
+    if(!window.jspdf||!window.jspdf.jsPDF)throw new Error('PDF no disponible');
+    var api=window.jspdf.jsPDF.API;
+    if(!api||typeof api.autoTable!=='function')return cqCargarScriptReporte(cqTablaPdfReporteURL);
+  });
+}
+var cqExportesProgramados=false;
+function cqPrepararExportesEnSegundoPlano(){
+  if(cqExportesProgramados)return;
+  cqExportesProgramados=true;
+  function preparar(){
+    // No impedir el uso de Materiales si el CDN falla.
+    if(typeof XLSX==='undefined')cqCargarScriptReporte(cqExcelReporteURL).catch(function(e){console.warn('Excel se cargará al exportar',e);});
+    cqPrepararPdfReporte().catch(function(e){console.warn('PDF se cargará al exportar',e);});
+  }
+  if(typeof window.requestIdleCallback==='function')window.requestIdleCallback(preparar,{timeout:2500});
+  else setTimeout(preparar,1000);
 }
 
 function cqAbrirPDFImprimible(data){
@@ -11462,9 +11494,8 @@ async function exportarReporteMaterialesPDF(){
   }
 
   try{
-    if(!window.jspdf || !window.jspdf.jsPDF){
-      await cqCargarScriptReporte('https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js');
-    }
+    // El complemento debe estar instalado antes de instanciar el documento.
+    await cqPrepararPdfReporte();
     if(window.jspdf && window.jspdf.jsPDF){
       var jsPDF=window.jspdf.jsPDF;
       var doc=new jsPDF({orientation:'landscape',unit:'mm',format:'a4'});
@@ -11475,11 +11506,6 @@ async function exportarReporteMaterialesPDF(){
       doc.setFont('helvetica','normal');
       doc.setFontSize(7.5);
       doc.text('Fecha: '+new Date().toLocaleDateString('es-AR')+' · Obras: '+data.obras.join(' · '),10,16);
-
-      // Si autoTable no está cargado, cargarlo en el momento.
-      if(typeof doc.autoTable!=='function'){
-        await cqCargarScriptReporte('https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js');
-      }
 
       if(typeof doc.autoTable==='function'){
         doc.autoTable({
@@ -15669,10 +15695,30 @@ window.abrirGraficoDirecto = function(){
     }
   }
 
-  async function cargar(){
+  var cqSubrubrosEnCurso=null;
+  var cqSubrubrosInicioOk=false;
+  var cqSubrubrosReintentoProgramado=false;
+  function cargar(){
+    if(cqSubrubrosEnCurso)return cqSubrubrosEnCurso;
+    cqSubrubrosEnCurso=cargarSubrubrosGastos().finally(function(){cqSubrubrosEnCurso=null;});
+    return cqSubrubrosEnCurso;
+  }
+  function cargarInicio(){
+    if(cqSubrubrosInicioOk)return Promise.resolve(true);
+    return cargar().then(function(ok){
+      if(ok)cqSubrubrosInicioOk=true;
+      else if(window._dbReady&&!cqSubrubrosReintentoProgramado){
+        // Si varios disparadores coincidieron en una lectura fallida, conservar un reintento.
+        cqSubrubrosReintentoProgramado=true;
+        setTimeout(cargarInicio,800);
+      }
+      return ok;
+    });
+  }
+  async function cargarSubrubrosGastos(){
     try{
       if(!window._dbReady||!window._getDoc||!window._doc||!window._db)return false;
-      var snap=await window._getDoc(window._doc(window._db,'config','app'));
+      var snap=await cqLeerConfigGastosMateriales();
       if(!snap.exists())throw new Error('No existe config/app');
       var d=snap.data()||{};
       // La misma lectura de Gastos trae la lista de obras. Reutilizarla si todavía
@@ -15857,13 +15903,13 @@ window.abrirGraficoDirecto = function(){
     if(h)h.insertAdjacentHTML('afterend','');
   }
 
-  document.addEventListener('firebase-ready',function(){setTimeout(cargar,0);});
-  document.addEventListener('cq-firebase-ready',function(){setTimeout(cargar,0);});
+  document.addEventListener('firebase-ready',function(){setTimeout(cargarInicio,0);});
+  document.addEventListener('cq-firebase-ready',function(){setTimeout(cargarInicio,0);});
   document.addEventListener('DOMContentLoaded',function(){
     rotular();
-    setTimeout(cargar,350);
+    setTimeout(cargarInicio,350);
   });
-  setTimeout(cargar,1200);
+  setTimeout(cargarInicio,1200);
 })();
 </script>
 
