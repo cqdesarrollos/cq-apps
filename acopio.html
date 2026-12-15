@@ -8172,35 +8172,15 @@ function cqCargaMaterialesCoincideRetiro(c,retiro,a){
 // Para evitar falsos verdes, sólo acepta la huella material+cantidad+fecha cuando existe
 // UNA ÚNICA carga automática de Acopio compatible en el snapshot completo.
 function cqCargaMaterialesCoincideRetiroUnico(c,retiro,a){
-  if(cqCargaMaterialesCoincideRetiro(c,retiro,a))return true;
-  if(!c||!retiro)return false;
-  var origen=cqNormVerifMat(c.origen||c.source||c.nota||'');
-  if(!(c.automatico===true || origen.indexOf('acopio')>=0))return false;
-  if(origen && origen.indexOf('acopio')<0)return false;
-
-  var m=getMat(retiro.matId);
-  var nomRet=cqNormVerifMat(retiro.materialName||(m&&m.nom)||'');
-  var codRet=cqNormVerifMat(retiro.materialCode||(m&&m.cod)||'');
-  var nomCarga=cqNormVerifMat(c.materialNameOrigen||c.matName||c.materialName||'');
-  var codCarga=cqNormVerifMat(c.codigoOrigen||c.materialCode||'');
-  var matOk=cqMaterialRetiroCompatibleEstricto(nomRet,codRet,nomCarga,codCarga);
-  var qtyOk=Math.abs(Number(c.qty||0)-Number(retiro.qty||0))<0.000001;
-  var fechaOk=!c.fecha || !retiro.fecha || String(c.fecha)===String(retiro.fecha);
-  if(!(matOk&&qtyOk&&fechaOk))return false;
-
-  var compatibles=(materialesCargasSnapshotAcopio||[]).filter(function(x){
-    if(!x)return false;
-    var ox=cqNormVerifMat(x.origen||x.source||x.nota||'');
-    if(!(x.automatico===true || ox.indexOf('acopio')>=0))return false;
-    if(ox && ox.indexOf('acopio')<0)return false;
-    var nx=cqNormVerifMat(x.materialNameOrigen||x.matName||x.materialName||'');
-    var cx=cqNormVerifMat(x.codigoOrigen||x.materialCode||'');
-    var mok=cqMaterialRetiroCompatibleEstricto(nomRet,codRet,nx,cx);
-    var qok=Math.abs(Number(x.qty||0)-Number(retiro.qty||0))<0.000001;
-    var fok=!x.fecha || !retiro.fecha || String(x.fecha)===String(retiro.fecha);
-    return mok&&qok&&fok;
-  });
-  return compatibles.length===1 && compatibles[0]===c;
+  if(!c||!retiro||!a)return false;
+  var iid=integracionRetiroId(a.id,retiro.id);
+  if(c.integracionId)return String(c.integracionId)===iid;
+  // Sólo respaldo histórico con identidad de movimiento y obra comprobables.
+  if(!c.sourceMovementId||String(c.sourceMovementId)!==String(retiro.id))return false;
+  if(c.sourceContainerId&&String(c.sourceContainerId)!==String(a.id))return false;
+  var obraRet=cqNormVerifMat(retiro.obraHistorica||((getObrasGastosObjects().find(function(o){return String(o.id)===String(retiro.gastosObraId||'');})||{}).label)||getObras()[retiro.obraIdx]||'');
+  var obraCarga=cqNormVerifMat(c.obraNameOrigen||c.obraName||'');
+  return !!(obraRet&&obraCarga&&obraRet===obraCarga&&cqCargaMaterialesCoincideRetiro(c,retiro,a));
 }
 
 async function cargarIntegracionesAuditadasMaterialesAcopio(){
@@ -9270,7 +9250,9 @@ function cqMatAplicarEventoDirecto(data,ev){
   // sourceMovementId sí identifica al retiro exacto.
   if(idx<0 && sourceId){
     idx=data.cargas.findIndex(function(c){
-      return String(c&&c.sourceMovementId||'')===sourceId
+      return !c.integracionId && String(c&&c.sourceMovementId||'')===sourceId
+        && (!c.sourceContainerId||String(c.sourceContainerId)===String(ev.sourceContainerId))
+        && cqNormVerifMat(c.obraNameOrigen||c.obraName||'')===cqNormVerifMat(ev.obraName||'')
         && cqMatOrigenDirecto({source:c&&c.origen||c&&c.source||c&&c.nota||''})==='acopio';
     });
   }
@@ -17652,6 +17634,11 @@ document.addEventListener('cq-acopio-datos-confirmados',function(){
 });
 })();
 </script>
+<script id="cq-diagnostico-acopio-enlace">(function(){
+ var id=new URLSearchParams(location.search).get('cqRevisarAcopio');if(!id)return;
+ function abrir(){if(!window.__cqAcopioInicialConfirmado)return;var a=(DB.acopios||[]).find(function(x){return String(x.id)===id;});if(!a)return;abrirAcopio(a.id);var b=document.getElementById('cq-reparar-materiales-btn');if(b){b.scrollIntoView({block:'center'});b.focus();} }
+ document.addEventListener('cq-acopio-datos-confirmados',function(){setTimeout(abrir,300);},{once:true});if(window.__cqAcopioInicialConfirmado)setTimeout(abrir,300);
+})();</script>
 </body>
 </html>
 
