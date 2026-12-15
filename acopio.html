@@ -3400,6 +3400,32 @@ body.cq-acopio-cargando{overflow:hidden!important}
 @media print{#cq-acopio-loading{display:none!important}}
 </style>
 
+<style id="cq-entregas-seleccion-multiple-style">
+.cq-entregas-multiple{background:#E8F2ED;color:#166D4D;border-color:#9FC8B3}
+.cq-entregas-multiple[aria-pressed="true"]{background:#166D4D;color:#fff;border-color:#166D4D}
+#cq-entregas-pendientes-content .cq-entregas-seleccionada td{background:#E4F4EA}
+#cq-entregas-pendientes-content .cq-entregas-seleccionada .cq-llegadas-check-wrap{border-color:#2E7D5E;background:#D7EDDF}
+#cq-entregas-pendientes-content .cq-entregas-seleccionada .cq-llegadas-status{color:#166D4D}
+#view-entregas-pendientes.cq-entregas-modo-multiple{padding-bottom:110px!important}
+.cq-entregas-seleccion-bar{
+  position:fixed;bottom:calc(12px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);
+  z-index:210;width:min(620px,calc(100% - 24px));display:flex;align-items:center;gap:10px;
+  background:#fff;border:1px solid #9FC8B3;border-radius:15px;padding:10px 12px;
+  box-shadow:0 6px 26px rgba(28,61,53,.22);color:var(--green);
+}
+.cq-entregas-seleccion-bar[hidden]{display:none!important}
+.cq-entregas-seleccion-count{flex:1;font-size:13px;font-weight:800}
+.cq-entregas-seleccion-bar .cq-entregas-action{min-height:42px;white-space:nowrap;font-size:12px;flex:0 0 auto;min-width:0}
+@media(max-width:420px){
+  .cq-entregas-seleccion-bar{gap:6px;padding:8px;flex-wrap:wrap}
+  .cq-entregas-seleccion-count{flex:1 0 100%;text-align:center}
+  .cq-entregas-seleccion-bar .cq-entregas-action{flex:1}
+}
+@media (min-width:768px) and (max-width:1366px){
+  .cq-entregas-multiple,.cq-entregas-seleccion-bar .cq-entregas-action{font-size:13px;min-height:44px}
+  .cq-entregas-seleccion-count{font-size:15px}
+}
+</style>
 </head>
 <body class="cq-acopio-cargando">
 
@@ -3908,10 +3934,11 @@ body.cq-acopio-cargando{overflow:hidden!important}
   <div class="cq-entregas-head">
     <div>
       <h1>Entregas pendientes</h1>
-      <p>Marcá el tilde cuando el material haya llegado a la obra.</p>
+      <p id="cq-entregas-ayuda">Marcá el tilde cuando el material haya llegado a la obra.</p>
     </div>
     <div class="cq-entregas-actions">
       <button type="button" class="cq-entregas-action cq-entregas-undo" id="cq-entregas-undo" onclick="deshacer()" disabled>↶ Deshacer</button>
+      <button type="button" class="cq-entregas-action cq-entregas-multiple" id="cq-entregas-multiple" aria-pressed="false" onclick="cqToggleSeleccionEntregas()">☑ Seleccionar varios</button>
       <button type="button" class="cq-entregas-action cq-entregas-all" id="cq-entregas-marcar-todo" onclick="marcarTodasEntregasPendientes()">✓ Marcar todo</button>
       <button type="button" class="cq-entregas-action cq-entregas-wsp" id="cq-entregas-whatsapp" onclick="compartirEntregasPendientesPDF()">◉ WhatsApp PDF</button>
       <button type="button" class="cq-entregas-action cq-entregas-folder" id="cq-entregas-folder" onclick="cqToggleCarpetaEntregas()">📁 Entregados (0)</button>
@@ -3919,6 +3946,11 @@ body.cq-acopio-cargando{overflow:hidden!important}
     </div>
   </div>
   <div id="cq-entregas-pendientes-content"></div>
+  <div class="cq-entregas-seleccion-bar" id="cq-entregas-seleccion-bar" hidden>
+    <span class="cq-entregas-seleccion-count" id="cq-entregas-seleccion-count" role="status" aria-live="polite">0 seleccionados</span>
+    <button type="button" class="cq-entregas-action cq-entregas-back" onclick="cqToggleSeleccionEntregas(false)">Cancelar</button>
+    <button type="button" class="cq-entregas-action cq-entregas-all" id="cq-entregas-confirmar-seleccion" onclick="cqMarcarEntregasSeleccionadas()" disabled>✓ Pasar a entregados</button>
+  </div>
   <div id="cq-entregas-archivo-content" style="display:none"></div>
 </div>
 
@@ -6594,6 +6626,8 @@ function abrirEntregasPendientes(){
   curAcopioId=null;
   cqSeccionAcopio='entregas';
   cqCarpetaEntregasAbierta=false;
+  cqEntregasModoMultiple=false;
+  cqEntregasSeleccion.clear();
   cqOcultarVistasRaiz();
   document.getElementById('view-entregas-pendientes').style.display='block';
   cqResetHeaderRaiz();
@@ -10382,6 +10416,90 @@ function marcarLlegadaObra(retiroId,checked){
 
 // Control de entregas: sólo modifica el estado de recepción, nunca el retiro económico.
 var cqCarpetaEntregasAbierta=false;
+// La selección es sólo visual y temporal; no se guarda hasta confirmar.
+var cqEntregasModoMultiple=false;
+var cqEntregasSeleccion=new Set();
+function cqClaveEntrega(acopioId,retiroId){
+  return JSON.stringify([String(acopioId),String(retiroId)]);
+}
+function cqActualizarSeleccionEntregas(items){
+  if(items){
+    var vigentes=new Set(items.map(function(it){return cqClaveEntrega(it.acopioId,it.retiro.id);}));
+    cqEntregasSeleccion.forEach(function(k){if(!vigentes.has(k))cqEntregasSeleccion.delete(k);});
+    if(!items.length){cqEntregasModoMultiple=false;cqEntregasSeleccion.clear();}
+  }
+  var activa=cqEntregasModoMultiple&&!cqCarpetaEntregasAbierta;
+  var vista=document.getElementById('view-entregas-pendientes');
+  var btn=document.getElementById('cq-entregas-multiple');
+  var bar=document.getElementById('cq-entregas-seleccion-bar');
+  var cnt=document.getElementById('cq-entregas-seleccion-count');
+  var confirmar=document.getElementById('cq-entregas-confirmar-seleccion');
+  var ayuda=document.getElementById('cq-entregas-ayuda');
+  var todo=document.getElementById('cq-entregas-marcar-todo');
+  if(vista)vista.classList.toggle('cq-entregas-modo-multiple',activa);
+  if(btn){
+    btn.style.display=cqCarpetaEntregasAbierta?'none':'';
+    btn.setAttribute('aria-pressed',String(activa));
+    btn.textContent=activa?'✕ Cancelar selección':'☑ Seleccionar varios';
+    if(items)btn.disabled=!items.length;
+  }
+  if(todo)todo.style.display=cqCarpetaEntregasAbierta||activa?'none':'';
+  if(bar)bar.hidden=!activa;
+  var n=cqEntregasSeleccion.size;
+  if(cnt)cnt.textContent=n+(n===1?' seleccionado':' seleccionados');
+  if(confirmar)confirmar.disabled=!n||!activa;
+  if(ayuda)ayuda.textContent=cqCarpetaEntregasAbierta?'Historial de materiales recibidos en obra.':activa?'Marcá los ítems recibidos y confirmá la selección.':'Marcá el tilde cuando el material haya llegado a la obra.';
+}
+function cqToggleSeleccionEntregas(forzar){
+  if(cqCarpetaEntregasAbierta)return;
+  cqEntregasModoMultiple=typeof forzar==='boolean'?forzar:!cqEntregasModoMultiple;
+  cqEntregasSeleccion.clear();
+  renderEntregasPendientesGlobal();
+}
+function cqCambiarSeleccionEntrega(control){
+  var clave=cqClaveEntrega(control.dataset.acopio,control.dataset.retiro);
+  if(!cqEntregasModoMultiple){
+    marcarLlegadaObraGlobal(control.dataset.acopio,control.dataset.retiro,control);
+    return;
+  }
+  if(control.checked)cqEntregasSeleccion.add(clave);else cqEntregasSeleccion.delete(clave);
+  var fila=control.closest('tr');
+  if(fila){
+    fila.classList.toggle('cq-entregas-seleccionada',control.checked);
+    var estado=fila.querySelector('.cq-llegadas-status');
+    if(estado)estado.textContent=control.checked?'Seleccionado':'Pendiente';
+  }
+  cqActualizarSeleccionEntregas();
+}
+function cqMarcarEntregasSeleccionadas(){
+  if(!cqEntregasModoMultiple||cqCarpetaEntregasAbierta)return;
+  // Consultar la DB actual, no los objetos anteriores al último snapshot remoto.
+  var items=cqTodosRetirosPendientes().filter(function(it){
+    return cqEntregasSeleccion.has(cqClaveEntrega(it.acopioId,it.retiro.id));
+  });
+  if(!items.length){
+    renderEntregasPendientesGlobal();
+    toast('No hay entregas seleccionadas pendientes');
+    return;
+  }
+  if(!confirm('¿Confirmás que '+(items.length===1?'llegó la entrega seleccionada':'llegaron las '+items.length+' entregas seleccionadas')+'?\n\nEsta acción se puede deshacer.'))return;
+  pushUndo();
+  var ahora=new Date().toISOString();
+  var usuario=cqNombreUsuarioLlegada();
+  items.forEach(function(it){
+    it.retiro.llegoObra=true;
+    it.retiro.llegoObraAt=ahora;
+    it.retiro.llegoObraPor=usuario;
+    it.retiro.entregaHistorialBorrado=false;
+    cqEntregaMarcarCambio(it.retiro);
+  });
+  cqEntregasModoMultiple=false;
+  cqEntregasSeleccion.clear();
+  persist();
+  actualizarContadorEntregasPendientes();
+  renderEntregasPendientesGlobal();
+  toast('✓ '+items.length+(items.length===1?' entrega recibida':' entregas recibidas'));
+}
 function cqEsServicioEntrega(r,m){
   return [r&&r.materialName,m&&m.nom,r&&r.subrubro,m&&m.cat].some(function(v){
     var n=String(v||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
@@ -10430,6 +10548,8 @@ function cqEntregaUndoEstado(antes,despues){
 }
 function cqToggleCarpetaEntregas(){
   cqCarpetaEntregasAbierta=!cqCarpetaEntregasAbierta;
+  cqEntregasModoMultiple=false;
+  cqEntregasSeleccion.clear();
   renderEntregasPendientesGlobal();
 }
 function cqBorrarHistorialEntregas(acopioId,retiroId){
@@ -10736,7 +10856,7 @@ function renderEntregasPendientesGlobal(){
   var panel=document.getElementById('cq-entregas-archivo-content');
   if(panel)panel.style.display=cqCarpetaEntregasAbierta?'block':'none';
   cont.style.display=cqCarpetaEntregasAbierta?'none':'block';
-  if(btnTodo)btnTodo.style.display=cqCarpetaEntregasAbierta?'none':'';
+  cqActualizarSeleccionEntregas(items);
   if(btnWsp)btnWsp.style.display=cqCarpetaEntregasAbierta?'none':'';
   if(cqCarpetaEntregasAbierta){cqRenderCarpetaEntregas(archivo);return;}
 
@@ -10765,15 +10885,16 @@ function renderEntregasPendientesGlobal(){
       var r=it.retiro,m=it.material;
       var nom=String(r.materialName||(m&&m.nom)||'(material eliminado)');
       var unidad=String(r.materialUnidad||(m&&m.unidad)||'');
-      return '<tr>'
+      var seleccionado=cqEntregasModoMultiple&&cqEntregasSeleccion.has(cqClaveEntrega(it.acopioId,r.id));
+      return '<tr'+(seleccionado?' class="cq-entregas-seleccionada"':'')+'>'
         +'<td><span class="badge cq-obra-badge" style="'+cqEstiloColorObra(it.obra)+'">'+cqEscapeHtml(it.obra)+'</span>'
         +'<div class="cq-entregas-acopio">'+cqEscapeHtml(it.acopioNombre)+'</div></td>'
         +'<td class="cq-llegadas-producto">'+cqEscapeHtml(nom)+'</td>'
         +'<td class="cq-llegadas-sub">'+cqEscapeHtml(r.subrubro||'—')+'</td>'
         +'<td class="cq-llegadas-qty">'+fmtN(Number(r.qty)||0,2)+' '+cqEscapeHtml(unidad)+'</td>'
-        +'<td class="cq-llegadas-check"><label class="cq-llegadas-check-wrap" title="Marcar como recibido">'
-        +'<input type="checkbox" onchange="marcarLlegadaObraGlobal('+Number(it.acopioId)+','+Number(r.id)+',this)">'
-        +'</label><span class="cq-llegadas-status">Pendiente</span></td>'
+        +'<td class="cq-llegadas-check"><label class="cq-llegadas-check-wrap" title="'+(cqEntregasModoMultiple?'Seleccionar entrega':'Marcar como recibido')+'">'
+        +'<input type="checkbox" data-acopio="'+cqEscapeHtml(it.acopioId)+'" data-retiro="'+cqEscapeHtml(r.id)+'" aria-label="'+cqEscapeHtml((cqEntregasModoMultiple?'Seleccionar ':'Confirmar llegada de ')+nom+' · '+it.obra)+'" '+(seleccionado?'checked ':'')+'onchange="cqCambiarSeleccionEntrega(this)">'
+        +'</label><span class="cq-llegadas-status">'+(seleccionado?'Seleccionado':'Pendiente')+'</span></td>'
         +'</tr>';
     }).join('');
 
@@ -10781,7 +10902,7 @@ function renderEntregasPendientesGlobal(){
       +'<div class="cq-llegadas-day-hd"><span class="cq-llegadas-day-date">'+cqEscapeHtml(ft)+'</span>'
       +'<span class="cq-llegadas-day-count">'+arr.length+' pendiente'+(arr.length===1?'':'s')+'</span></div>'
       +'<div class="cq-llegadas-table-card"><div class="tbl-wrap"><table class="cq-llegadas-table">'
-      +'<thead><tr><th>Obra</th><th>Producto</th><th>Subrubro</th><th class="r">Cantidad</th><th style="text-align:center">Llegó</th></tr></thead>'
+      +'<thead><tr><th>Obra</th><th>Producto</th><th>Subrubro</th><th class="r">Cantidad</th><th style="text-align:center">'+(cqEntregasModoMultiple?'Elegir':'Llegó')+'</th></tr></thead>'
       +'<tbody>'+filas+'</tbody></table></div></div></section>';
   }).join('');
 }
