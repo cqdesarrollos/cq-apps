@@ -3016,52 +3016,130 @@ const cqAvanceFallosLocales=new Set();
 const cqAvanceLecturasFallidas=new Set();
 const cqAvanceCopiasProtegidas=new Set();
 const cqAvanceAvisosNoGuardado=new Set();
+const cqAvanceMotivosLocales=new Map();
+// Un fallo en una copia auxiliar no equivale a una escritura de Firebase
+// fallida. Sólo podemos pasar el detalle a segundo plano si toda la
+// lectura inicial está confirmada y no hay marcas de cambios pendientes.
+function cqAvanceRemotoConfirmadoSinPendientes(){
+  try{
+    const dot=document.getElementById('firebase-status');
+    if(!dot||!dot.classList.contains('ok')||!isFirebaseEnabled()||
+       !firebaseInitialLoadDone||cqSyncErrorText||_cqAvancePersistDirty||
+       cqAvanceConfigTokenVolatil||cqAvanceObraTokensVolatiles.size)return false;
+    const cfg=localStorage.getItem(CQ_DIRTY_CONFIG_KEY);
+    if(cfg&&cfg!==cqAvanceConfigTokenConfirmado)return false;
+    const raw=localStorage.getItem(CQ_DIRTY_OBRAS_KEY);
+    const pending=raw?JSON.parse(raw):{};
+    if(!pending||typeof pending!=='object'||Array.isArray(pending))return false;
+    for(const [id,token] of Object.entries(pending)){
+      if(token&&String(token)!==String(cqAvanceObraTokensConfirmados.get(id)||''))return false;
+    }
+    return true;
+  }catch(_){return false;}
+}
+function cqAvanceDetalleMemoria(){
+  const listo=cqAvanceRemotoConfirmadoSinPendientes();
+  if(!cqAvanceFallosLocales.size)return;
+  const detalle=[...cqAvanceFallosLocales].slice(0,12).map(k=>{
+    const motivos=cqAvanceMotivosLocales.get(k);
+    return '• '+k+(motivos?' · '+[...motivos.values()].join(' / '):'');
+  }).join('\n');
+  alert((listo?'Avances está confirmado en Firebase. Hay limitaciones en alguna copia auxiliar de este dispositivo.':
+    'Avances no pudo leer o guardar una copia local. Si hay un cambio no confirmado, no cierres ni recargues hasta verificarlo.')+
+    '\n\n'+detalle+'\n\nPara recuperar espacio, usá Recuperar acceso en el index. No se borraron datos automáticamente.');
+}
 function cqAvanceMostrarMemoria(){
   try{
     const dot=document.getElementById('firebase-status');
     if(!dot)return;
+    const hayFallos=cqAvanceFallosLocales.size>0;
+    const urgente=hayFallos&&!cqAvanceRemotoConfirmadoSinPendientes();
     let badge=document.getElementById('cq-avance-alerta-memoria');
-    if(!badge&&cqAvanceFallosLocales.size){
+    if(!badge&&urgente){
       badge=document.createElement('button');
       badge.type='button';badge.id='cq-avance-alerta-memoria';badge.textContent='⚠';
       badge.setAttribute('aria-label','Almacenamiento local limitado');
       badge.title='Memoria local limitada · tocar para ver detalle';
       badge.style.cssText='flex:0 0 auto;background:#fff1ce;color:#855809;border:1px solid #e2ad4e;border-radius:6px;padding:1px 5px;min-height:20px;font-size:12px;font-weight:900;cursor:pointer';
-      badge.addEventListener('click',()=>alert('Avances no pudo leer o guardar una copia local. La confirmación de Firebase se controla por separado. Si hay un cambio no confirmado, no cierres ni recargues hasta verificarlo. Para diagnosticar la memoria usá Recuperar acceso en el index.'));
+      badge.addEventListener('click',cqAvanceDetalleMemoria);
       dot.insertAdjacentElement('afterend',badge);
     }
-    if(badge)badge.hidden=!cqAvanceFallosLocales.size;
+    if(badge){
+      badge.hidden=!urgente;
+      badge.style.setProperty('display',urgente?'inline-flex':'none','important');
+    }
+    // Cuando Firebase confirma los registros, el detalle sigue accesible
+    // tocando ON, sin una alerta permanente al lado. No se fuerza el verde.
+    if(!dot.dataset.cqMemoriaDiag){
+      dot.dataset.cqMemoriaDiag='1';
+      dot.addEventListener('click',()=>{if(cqAvanceFallosLocales.size)cqAvanceDetalleMemoria();});
+      dot.addEventListener('keydown',e=>{
+        if(cqAvanceFallosLocales.size&&(e.key==='Enter'||e.key===' ')){e.preventDefault();cqAvanceDetalleMemoria();}
+      });
+    }
+    if(hayFallos){
+      dot.title=urgente?'Almacenamiento local limitado · tocar para diagnóstico':
+        'Firebase confirmado · copia local limitada · tocar para diagnóstico';
+      dot.setAttribute('role','button');dot.setAttribute('tabindex','0');
+    }else{
+      dot.removeAttribute('title');dot.removeAttribute('role');dot.removeAttribute('tabindex');
+    }
   }catch(_){}
 }
-function cqAvanceFalloLocal(k,e){
+function cqAvanceFalloLocal(k,e,tipo='escritura'){
   if(!cqAvanceFallosLocales.has(k))console.warn('Avances · almacenamiento local no disponible',k,e);
+  let motivos=cqAvanceMotivosLocales.get(k);
+  if(!motivos){motivos=new Map();cqAvanceMotivosLocales.set(k,motivos);}
+  motivos.set(tipo,String(e?.name||'Error')+': '+String(e?.message||e||''));
   cqAvanceFallosLocales.add(k);cqAvanceMostrarMemoria();
 }
+function cqAvanceLimpiarFallo(k,tipo){
+  const motivos=cqAvanceMotivosLocales.get(k);
+  if(!motivos)return;
+  if(tipo)motivos.delete(tipo);else motivos.clear();
+  if(!motivos.size){cqAvanceMotivosLocales.delete(k);cqAvanceFallosLocales.delete(k);}
+  cqAvanceMostrarMemoria();
+}
 function cqAvanceLocalGet(k){
-  try{const v=window.localStorage.getItem(k);cqAvanceLecturasFallidas.delete(k);return v;}
-  catch(e){cqAvanceLecturasFallidas.add(k);cqAvanceFalloLocal(k,e);return null;}
+  try{
+    const v=window.localStorage.getItem(k);
+    cqAvanceLecturasFallidas.delete(k);
+    cqAvanceLimpiarFallo(k,'lectura');
+    return v;
+  }catch(e){cqAvanceLecturasFallidas.add(k);cqAvanceFalloLocal(k,e,'lectura');return null;}
 }
 function cqAvanceLocalSet(k,v){
   if(cqAvanceCopiasProtegidas.has(k)){
-    cqAvanceFalloLocal(k,new Error('Copia local no verificada: se conserva hasta la lectura de Firebase'));
+    cqAvanceFalloLocal(k,new Error('Copia local no verificada: se conserva hasta la lectura de Firebase'),'proteccion');
     return false;
   }
   try{
-    window.localStorage.setItem(k,v);
-    if(cqAvanceFallosLocales.delete(k))cqAvanceMostrarMemoria();
+    // Evitar reescribir una copia idéntica en cada carga/render.
+    // Se mantiene la misma clave y el mismo JSON, sin migraciones.
+    let igual=false;
+    try{igual=window.localStorage.getItem(k)===String(v);}catch(_){}
+    if(!igual)window.localStorage.setItem(k,v);
+    cqAvanceLecturasFallidas.delete(k);
+    cqAvanceLimpiarFallo(k);
     return true;
-  }catch(e){cqAvanceFalloLocal(k,e);return false;}
+  }catch(e){cqAvanceFalloLocal(k,e,'escritura');return false;}
 }
 function cqAvanceLocalRemove(k){
   if(cqAvanceCopiasProtegidas.has(k))return false;
-  try{window.localStorage.removeItem(k);return true;}
-  catch(e){cqAvanceFalloLocal(k,e);return false;}
+  try{
+    window.localStorage.removeItem(k);
+    cqAvanceLecturasFallidas.delete(k);
+    cqAvanceLimpiarFallo(k);
+    return true;
+  }catch(e){cqAvanceFalloLocal(k,e,'borrado');return false;}
 }
 function cqAvanceProtegerCopia(k,e){
   cqAvanceCopiasProtegidas.add(k);
-  cqAvanceFalloLocal(k,e||new Error('Copia local incompatible'));
+  cqAvanceFalloLocal(k,e||new Error('Copia local incompatible'),'proteccion');
 }
-function cqAvanceConfirmarCopia(k){cqAvanceCopiasProtegidas.delete(k);}
+function cqAvanceConfirmarCopia(k){
+  if(cqAvanceCopiasProtegidas.delete(k))cqAvanceLimpiarFallo(k,'proteccion');
+}
 function cqAvanceLeerJSON(k,valida){
   const raw=cqAvanceLocalGet(k);
   if(raw===null){
@@ -3094,7 +3172,7 @@ function cqAvanceEstadoValido(x){
 }
 function cqAvanceAvisarNoGuardado(k){
   setFirebaseStatus('Sin copia local · no confirmado','err');
-  cqAvanceFalloLocal(k,new Error('Operación sin copia local confirmada'));
+  cqAvanceFalloLocal(k,new Error('Operación sin copia local confirmada'),'sinconfirmar');
   if(!cqAvanceAvisosNoGuardado.has(k)){
     cqAvanceAvisosNoGuardado.add(k);
     alert('El cambio está en pantalla, pero no se pudo guardar localmente. No hay confirmación de Firebase. No cierres ni recargues hasta recuperar espacio o verificar el cambio.');
@@ -5077,8 +5155,10 @@ if(!obrasConfig.find(o=>o.id===curObraId)) curObraId = obrasConfig[0].id;
 let estadosObras = {};
 obrasConfig.forEach((o,idx)=>{
   const legacyKey='simon_state',key='mano_obra_'+o.id;
-  const migratedLegacy=idx===0?cqAvanceLeerJSON(legacyKey,cqAvanceEstadoValido):null;
   const cached=cqAvanceLeerJSON(key,cqAvanceEstadoValido);
+  // Sólo comprobar simon_state si realmente hace falta como recuperación.
+  // La copia histórica no invalida una copia actual correcta.
+  const migratedLegacy=idx===0&&!cached?cqAvanceLeerJSON(legacyKey,cqAvanceEstadoValido):null;
   const saved=cached||migratedLegacy;
   try{estadosObras[o.id]=normalizeState(saved,o);}
   catch(e){
@@ -5154,6 +5234,7 @@ function setFirebaseStatus(text, cls='local'){
   if(!el) return;
   el.className = 'fb-status ' + cls;
   el.textContent = text;
+  cqAvanceMostrarMemoria();
 }
 function markSaving(){ setFirebaseStatus('Guardando…','sync'); }
 function markSaved(){ setFirebaseStatus('ON','ok'); }
@@ -5990,6 +6071,7 @@ function cqScheduleAvancePersist(delay=750){
   _cqLocallyTouchedObras.add(curObraId);
   estadosObras[curObraId]=state;
   _cqAvancePersistDirty=true;
+  if(cqAvanceFallosLocales.size)cqAvanceMostrarMemoria();
   if(_cqAvancePersistTimer) clearTimeout(_cqAvancePersistTimer);
   _cqAvancePersistTimer=setTimeout(()=>{
     _cqAvancePersistTimer=null;
@@ -8841,10 +8923,8 @@ async function initApp() {
         cqAvanceLocalSet('mano_obra_config',JSON.stringify(obrasConfig));
         cqAvanceLocalSet('mano_obra_constructores',JSON.stringify(constructoresConfig));
       }catch(e){}
-      if(!obrasConfig.find(o=>o.id===curObraId)){
-        curObraId=obrasConfig[0].id;
-        cqAvanceLocalSet('mano_obra_actual',curObraId);
-      }
+      if(!obrasConfig.find(o=>o.id===curObraId))curObraId=obrasConfig[0].id;
+      cqAvanceLocalSet('mano_obra_actual',curObraId);
 
     // Prioriza la obra que esté seleccionada AHORA, no la que estaba al iniciar.
     const priorityId=curObraId;
