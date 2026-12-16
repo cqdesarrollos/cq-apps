@@ -4308,16 +4308,31 @@ var LOCAL_DIRTY_BASE_KEY='cq_acopio_dirty_base_v2';
 var cqAcopioLecturasFallidas=new Set(),cqAcopioEscriturasFallidas=new Set();
 var cqAcopioCopiaValida=false,cqAcopioCacheInvalida=false,cqAcopioPrincipalConfirmado=false;
 var cqAcopioGuardadoLocalOK=null,cqAcopioCopiaBase=null;
+// Estado EXCLUSIVAMENTE visual: no se borra ninguna marca de protección local.
+var cqAcopioEstadoAvisoFirebase='checking';
+function cqAcopioLimitacionLocal(){
+  return !!(cqAcopioLecturasFallidas.size||cqAcopioEscriturasFallidas.size||
+    cqAcopioCacheInvalida||cqAcopioGuardadoLocalOK===false);
+}
+function cqAcopioAvisoFirebaseConfirmado(){
+  return !!(cqAcopioPrincipalConfirmado&&cqAcopioEstadoAvisoFirebase==='ok'&&
+    !localDirty&&!saveRequested&&!firebaseSaving&&
+    (typeof navigator==='undefined'||navigator.onLine!==false));
+}
 function cqAcopioAvisarLocal(){
   try{
     var el=document.getElementById('cq-acopio-local-aviso');
     if(!el)return;
-    var limitado=cqAcopioLecturasFallidas.size||cqAcopioEscriturasFallidas.size||cqAcopioCacheInvalida;
+    var limitado=cqAcopioLimitacionLocal();
     var msg='';
-    if(localDirty&&(cqAcopioGuardadoLocalOK===false||cqAcopioEscriturasFallidas.size)){
-      msg='Cambios sin confirmación completa. No cierres ni recargues hasta verificar el SYNC.';
-    }else if(limitado){
-      msg='Almacenamiento local limitado o inaccesible. Verificá la confirmación de Firebase antes de cerrar.';
+    // El aviso puede ocultarse sólo con el principal confirmado y sin cambios
+    // pendientes. El diagnóstico local conserva la limitación real.
+    if(!cqAcopioAvisoFirebaseConfirmado()){
+      if((localDirty||saveRequested)&&limitado){
+        msg='Cambios sin confirmación completa. No cierres ni recargues hasta verificar el SYNC.';
+      }else if(limitado){
+        msg='Almacenamiento local limitado o inaccesible. Verificá la confirmación de Firebase antes de cerrar.';
+      }
     }
     el.textContent=msg;el.style.display=msg?'block':'none';
   }catch(e){}
@@ -4838,7 +4853,11 @@ function formatDateTime(v){
   if(isNaN(d.getTime()))return String(v);
   return d.toLocaleDateString('es-AR')+' '+d.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 }
-function setSyncStatus(txt,err,at){
+function setSyncStatus(txt,err,at,confirmadoServidor){
+  if(err)cqAcopioEstadoAvisoFirebase='err';
+  else if(confirmadoServidor===true)cqAcopioEstadoAvisoFirebase='ok';
+  else if(confirmadoServidor===false)cqAcopioEstadoAvisoFirebase='checking';
+  else if(txt!=='Sync: ON'&&txt!=='Sync: actualizado')cqAcopioEstadoAvisoFirebase='checking';
   var el=document.getElementById('sync-status');
   if(el){
     el.textContent=txt;
@@ -4846,7 +4865,10 @@ function setSyncStatus(txt,err,at){
   }
   var last=document.getElementById('sync-last');
   if(last && at) last.textContent='Última sync: '+formatDateTime(at);
+  cqAcopioAvisarLocal();
 }
+window.addEventListener('offline',cqAcopioAvisarLocal);
+window.addEventListener('online',cqAcopioAvisarLocal);
 
 function cloneDBSinBackups(){
   var clean=sanitizeDB(JSON.parse(JSON.stringify(DB)));
@@ -5227,9 +5249,11 @@ function scheduleFirebaseSave(){
   clearTimeout(saveTimer);
   if(!window._cqFirebaseReady||!window._cqFirebase){
     saveRequested=true;
+    cqAcopioAvisarLocal();
     return;
   }
   saveRequested=true;
+  cqAcopioAvisarLocal();
   saveTimer=setTimeout(function(){
     saveTimer=null;
     saveToFirebase();
@@ -5431,7 +5455,7 @@ async function saveToFirebase(){
 
     cqFirebaseRetryMs=1000;
     if(localDirty||saveRequested){setSyncStatus('Sync: guardando...');cqAcopioAvisarLocal();}
-    else setSyncStatus('Sync: ON',false,payload.updatedAt);
+    else setSyncStatus('Sync: ON',false,payload.updatedAt,true);
   }catch(e){
     console.warn('Error guardando Acopio en Firebase',e);
     localDirty=true;
@@ -5443,6 +5467,7 @@ async function saveToFirebase(){
     cqFirebaseRetryMs=Math.min(cqFirebaseRetryMaxMs,Math.max(1000,cqFirebaseRetryMs*2));
   }finally{
     firebaseSaving=false;
+    cqAcopioAvisarLocal();
 
     // Si algo cambió durante la escritura o quedó pendiente, volver a guardar.
     if(localDirty || saveRequested){
@@ -5729,7 +5754,7 @@ async function loadFromFirebase(){
       if(localDirty||saveRequested)throw new Error('No se pudo confirmar la inicialización de Acopio en Firebase.');
     }
 
-    setSyncStatus('Sync: ON',false,(snap.exists()&&snap.data().updatedAt)?snap.data().updatedAt:new Date().toISOString());
+    setSyncStatus('Sync: ON',false,(snap.exists()&&snap.data().updatedAt)?snap.data().updatedAt:new Date().toISOString(),true);
     listenFirebase();
     // Si al cargar se repuso alguna ficha protegida, publicar la reparación.
     if(localDirty||saveRequested)scheduleFirebaseSave();
@@ -5860,7 +5885,8 @@ function listenFirebase(){
       cqGuardarLocalSeguro();
       lastSyncedAt=remoteUpdatedAt;
       guardarBaseAcopio(remoteUpdatedAt);
-      setSyncStatus('Sync: actualizado',false,remoteUpdatedAt||new Date().toISOString());
+      setSyncStatus('Sync: actualizado',false,remoteUpdatedAt||new Date().toISOString(),
+        !snap.metadata||(!snap.metadata.fromCache&&!snap.metadata.hasPendingWrites));
       if(teniaAltasRecientes)console.warn('CQ Acopio: snapshot remoto omitió '+altasSnapshot.repuestos+' altas recientes; se volverán a guardar.');
 
       // Si el snapshot venía atrasado y todavía contenía un retiro borrado,
@@ -16760,7 +16786,9 @@ window.cqMostrarDiagnosticoFirebase=function(){
       '\\nFirestore: '+(d.firestore?'OK':'NO')+
       '\\nEtapa: '+(d.lastStage||'—')+
       '\\nError: '+(d.lastError||'—')+
-      '\\nOrigen: '+location.origin;
+      '\\nOrigen: '+location.origin+
+      String.fromCharCode(10)+'Copia local: '+(cqAcopioLimitacionLocal()?'limitada o inaccesible':'sin incidencias detectadas')+
+      String.fromCharCode(10)+'Confirmación del principal: '+(cqAcopioAvisoFirebaseConfirmado()?'OK':'pendiente o no disponible');
   }
   document.getElementById('cq-sync-diag').style.display='block';
 };

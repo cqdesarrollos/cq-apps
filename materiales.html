@@ -7789,7 +7789,7 @@ function cqEstadoLocalSeguro(s){
     'restoredIntegrationIds','deletedCatNames','obraOrder','obraOrderKeys'];
   var mapas=['overrides','historial','obrasTerminadas','obraNombres','matNombres','matCodigos',
     'matComentarios','matCategorias','catRenames','categoriaMemoria','reporteComentarios',
-    'catalogoManual','categoriaManual','categoriaManualIdentidad','reporteObrasArchivadas','reporteObrasArchivoMeta'];
+    'catalogoManual','categoriaManual','categoriaManualIdentidad','reporteObrasArchivadas','reporteObrasArchivoMeta','unificacionesMateriales'];
   if(listas.some(function(k){return s[k]!=null&&!Array.isArray(s[k]);})||
      mapas.some(function(k){return s[k]!=null&&(typeof s[k]!=='object'||Array.isArray(s[k]));}))return null;
   if(['extraMats','materialesNuevos','extraCats','cargas'].some(function(k){
@@ -8614,7 +8614,40 @@ function cqCodigoSeguroMaterialesParaNombre(codigo,nombre){
   if(c===CQ_MAT_WEBER_MEMBRANA_CODIGO && !cqEsWeberMembranaMateriales(nombre))return '';
   return c;
 }
+function cqMaterialUnificadoPorNombre(nombre,codigo,id){
+  var mapa=(state&&state.unificacionesMateriales)||{};
+  var nk=claveMaterialUnificar(nombre||''),cd=String(codigo||'').trim().toLowerCase();
+  var coincidencias=Object.values(mapa).filter(function(r){
+    if(!r)return false;
+    if(cd&&r.codigo&&cd!==String(r.codigo).trim().toLowerCase())return false;
+    return (!!nk&&(nk===claveMaterialUnificar(r.nombreAnterior)||nk===claveMaterialUnificar(r.nombreOficial)))||
+      (!nk&&id!=null&&String(id)===String(r.idRetirado));
+  });
+  if(coincidencias.length!==1)return null;
+  var r=coincidencias[0];
+  return getAllMats().find(function(m){return Number(m.id)===Number(r.idConservado)&&!isMatDeleted(m.id);})||null;
+}
+function cqAplicarUnificacionesMateriales(){
+  var mapa=(state&&state.unificacionesMateriales)||{};
+  var bajas=new Set(Object.values(mapa).filter(Boolean).map(function(r){return String(r.idRetirado);}));
+  if(!bajas.size)return;
+  // Sólo retirar los IDs expresamente fusionados, antes de cualquier
+  // normalización automática de nombres. Nunca reubicar por similitud.
+  ALL_MATS=ALL_MATS.filter(function(m){return !bajas.has(String(m.id));});
+  CATS.forEach(function(c){c.items=(c.items||[]).filter(function(m){return !bajas.has(String(m.id));});});
+  ['extraMats','materialesNuevos'].forEach(function(k){
+    if(Array.isArray(state[k]))state[k]=state[k].filter(function(m){return !bajas.has(String(m.id));});
+  });
+  if(!Array.isArray(state.deletedMatIds))state.deletedMatIds=[];
+  bajas.forEach(function(id){if(!isMatDeleted(id))state.deletedMatIds.push(Number(id));});
+  (state.cargas||[]).forEach(function(c){
+    var r=c&&mapa[String(c.matId)];
+    if(r){c.matId=Number(r.idConservado);c.matName=(state.matNombres||{})[r.idConservado]||r.nombreOficial;}
+  });
+}
 function cqBuscarMaterialExactoPorNombreMateriales(nombre){
+  var unificado=cqMaterialUnificadoPorNombre(nombre);
+  if(unificado)return unificado;
   var nk=claveMaterialUnificar(nombre);
   if(!nk)return null;
   return getAllMats().find(function(m){
@@ -8691,6 +8724,13 @@ function cqRepararIdentidadCargasAutomaticasMateriales(){
     if(!nombreOrigen && codigoOrigen===CQ_MAT_CODO_DURATOP_45_63_CODIGO)nombreOrigen=CQ_MAT_CODO_DURATOP_45_63_NOMBRE;
     if(!nombreOrigen && codigoOrigen===CQ_MAT_WEBER_MEMBRANA_CODIGO)nombreOrigen=CQ_MAT_WEBER_MEMBRANA_NOMBRE;
     if(!nombreOrigen)return;
+    var unificado=cqMaterialUnificadoPorNombre(nombreOrigen,codigoOrigen,c.matId);
+    if(unificado){
+      if(Number(c.matId)!==Number(unificado.id)||c.matName!==unificado.mat){
+        c.matId=unificado.id;c.matName=unificado.mat;cambio=true;
+      }
+      return;
+    }
 
     var actual=getAllMats().find(function(m){return Number(m.id)===Number(c.matId)&&!isMatDeleted(m.id);})||null;
     var nkOrigen=claveMaterialUnificar(nombreOrigen);
@@ -8845,6 +8885,7 @@ function cqDepurarCargasErroneasAdicional100_0206(){
 
 
 function normalizeState(){
+  cqAplicarUnificacionesMateriales();
   if(!state.overrides)state.overrides={};
   if(!state.historial)state.historial={};
   if(!state.extraObras)state.extraObras=[];
@@ -9168,6 +9209,8 @@ async function cqGuardarMaterialesSeguro(extra,alConfirmar){
   await window._runTransaction(window._db,async function(tx){
     var snap=await tx.get(ref);
     var remoto=snap.exists()?(snap.data()||{}):{};
+    if(JSON.stringify(local.unificacionesMateriales||{})!==JSON.stringify(remoto.unificacionesMateriales||{}))
+      throw new Error('El catálogo fue unificado en otro dispositivo. Recargá Materiales antes de guardar.');
     var remCargas=Array.isArray(remoto.cargas)?remoto.cargas:[];
     var locCargas=Array.isArray(local.cargas)?local.cargas:[];
     function esAuto(c){
@@ -9714,6 +9757,8 @@ function buscarMaterialIntegracion(codigo,nombre,origen,materialId,categoriaOrig
   var mats=getAllMats().filter(function(mat){return !isMatDeleted(mat.id);});
   var nk=claveMaterialUnificar(nombre);
 
+  var unificado=cqMaterialUnificadoPorNombre(nombre,codigo,materialId);
+  if(unificado)return unificado;
   var incomingId=materialId!=null?String(materialId):'';
   if(incomingId){
     var byId=mats.find(function(mat){return String(mat.id)===incomingId;})||null;
@@ -20247,6 +20292,7 @@ function aplicarAutoridad(){
     Object.keys(autoridad).forEach(function(k){
       var r=autoridad[k]; if(!r||r.manual!==true||r.active===false||!r.nombre||!Number.isFinite(Number(r.id)))return;
       var id=Number(r.id);
+      if(state.unificacionesMateriales&&state.unificacionesMateriales[String(id)])return;
       // Los registros migrados se conservan para consulta, pero NO prevalecen
       // sobre las clasificaciones actuales de Acopio ni las de otras aplicaciones.
       if(!decisionExplicita(r))return;
@@ -20333,6 +20379,7 @@ function diferencias(main,entries){
   var res=[];
   Object.keys(entries).forEach(function(k){
     var r=entries[k];if(!r||r.manual!==true)return;
+    if(main.unificacionesMateriales&&main.unificacionesMateriales[String(r.id)])return;
     if(r.active===false){
       var clave='name:'+norm(r.nombre).replace(/ /g,'');
       var aparece=(main.extraMats||[]).some(function(m){return String(m.id)===String(r.id)||norm(m.mat)===norm(r.nombre);});
@@ -20389,6 +20436,7 @@ function prepararCambios(main,entries,renombresAutorizados){
   var deletedNames=Array.isArray(main.deletedMaterialKeys)?main.deletedMaterialKeys.slice():[];
   Object.keys(entries).forEach(function(k){
     var r=entries[k];if(!r||r.manual!==true)return;
+    if(main.unificacionesMateriales&&main.unificacionesMateriales[String(r.id)])return;
     if(r.active===false){
       // Una baja protegida antigua NO debe eliminar a otro producto que hoy use su ID.
       var ocupanteBaja=(extra.concat(main.materialesNuevos||[]))
@@ -20596,6 +20644,108 @@ function checkDatos(d){
   if(!d.categoria){alert('Elegí un subrubro válido de Gastos.');return false;}
   return true;
 }
+// CQ: unificación manual de una ficha de planilla con una ficha dinámica.
+function prepararFusionCatalogo(main,entries,origen,destino,d){
+  var a=Number(origen.id),b=Number(destino.id);
+  if(a>=10000||b<10000||!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||
+      (typeof CALCULATED_MATS!=='undefined'&&(CALCULATED_MATS[a]||CALCULATED_MATS[b])))
+    throw new Error('Esta combinación requiere una revisión especial de históricos. No se modificó ningún material.');
+  if(borrado(main,a)||borrado(main,b))throw new Error('Una ficha fue eliminada. Recargá el catálogo.');
+  var baseMat=activos().find(function(m){return Number(m.id)===a;});
+  var ficha=(main.extraMats||[]).concat(main.materialesNuevos||[]).find(function(m){return Number(m.id)===b;});
+  if(!baseMat||!ficha||norm(ficha.mat)!==norm(d.nombre)||norm(baseMat.mat)!==norm(d.nombreOriginal))
+    throw new Error('No se pudieron verificar las dos fichas en Firebase y en la planilla. Recargá antes de unificar.');
+  if(entries[String(b)]&&(entries[String(b)].active===false||
+      norm(entries[String(b)].nombre)!==norm(ficha.mat)))
+    throw new Error('El respaldo de la segunda ficha tiene una identidad en conflicto.');
+  var codigo=function(m){return limpia((main.matCodigos||{})[m.id]||m.codigo||
+    (Number(m.id)<10000&&typeof CODIGOS_ACOPIO_POR_ID!=='undefined'?CODIGOS_ACOPIO_POR_ID[m.id]:'')||'');};
+  var ca=codigo(baseMat),cb=codigo(ficha);
+  var codigos=[ca,cb,limpia(d.codigo)].filter(Boolean);
+  if(new Set(codigos.map(function(c){return c.toLowerCase().replace(/\s+/g,'');})).size>1)
+    throw new Error('Los códigos de las fichas o del formulario son diferentes ('+(ca||'sin código')+' / '+(cb||'sin código')+'). Revisalos antes de unificar.');
+  var cargas=(main.cargas||[]).filter(function(c){return c&&(Number(c.matId)===a||Number(c.matId)===b);});
+  var ids=new Set(),integraciones=new Set();
+  cargas.forEach(function(c){
+    var id=c.id!=null?String(c.id):'',iid=limpia(c.integracionId);
+    if(!Number.isFinite(Number(c.qty))||!Number.isSafeInteger(Number(c.obraIdx))||Number(c.obraIdx)<0)
+      throw new Error('Hay una cantidad o una obra no verificable. No se unificó.');
+    if((id&&ids.has(id))||(iid&&integraciones.has(iid)))
+      throw new Error('Hay movimientos con identificadores repetidos. Revisalos antes de unificar para no duplicar cantidades.');
+    if(id)ids.add(id);if(iid)integraciones.add(iid);
+  });
+  var over=main.overrides||{},hist=main.historial||{};
+  var baseA=Array.isArray(baseMat.data)?baseMat.data:[],baseB=Array.isArray(ficha.data)?ficha.data:[];
+  var indices=new Set();
+  [baseA,baseB].forEach(function(data){data.forEach(function(v,i){if(v!=null)indices.add(i);});});
+  [over,hist].forEach(function(mapa){Object.keys(mapa).forEach(function(k){
+    var m=k.match(/^(\d+)-(\d+)$/);
+    if(m&&(Number(m[1])===a||Number(m[1])===b))indices.add(Number(m[2]));
+  });});
+  var cantidades=[],totalA=0,totalB=0;
+  Array.from(indices).sort(function(x,y){return x-y;}).forEach(function(i){
+    var ka=a+'-'+i,kb=b+'-'+i;
+    var va=over[ka]!=null?Number(over[ka]):baseA[i]!=null?Number(baseA[i]):null;
+    var vb=over[kb]!=null?Number(over[kb]):baseB[i]!=null?Number(baseB[i]):null;
+    if((va!=null&&!Number.isFinite(va))||(vb!=null&&!Number.isFinite(vb)))
+      throw new Error('Hay una cantidad histórica no verificable. No se unificó.');
+    totalA+=va||0;totalB+=vb||0;
+    cantidades.push({i:i,a:va,b:vb,ha:hist[ka]||null,hb:hist[kb]||null});
+  });
+  var movimientosA=cargas.filter(function(c){return Number(c.matId)===a;}),
+      movimientosB=cargas.filter(function(c){return Number(c.matId)===b;});
+  var sum=function(cs){return cs.reduce(function(t,c){return t+Number(c.qty);},0);};
+  var detalle={a:a,b:b,nombreA:limpia(origen.mat),nombreB:limpia(ficha.mat),codigoA:ca,codigoB:cb,
+    categoriaA:limpia((main.matCategorias||{})[a]||origen.catName),
+    categoriaB:limpia((main.matCategorias||{})[b]||ficha.catName),
+    cantidadA:totalA+sum(movimientosA),cantidadB:totalB+sum(movimientosB),
+    movimientosA:movimientosA.length,movimientosB:movimientosB.length,
+    codigoFinal:codigos[0]||'',categoriaFinal:d.categoria};
+  // La confirmación contiene la huella de los datos que se mostraron. Si cambia
+  // una carga, cantidad o ficha durante la consulta, se pide revisar otra vez.
+  var firma=JSON.stringify([detalle,cantidades,cargas]);
+  return {detalle:detalle,firma:firma,cantidades:cantidades,baseMat:baseMat,ficha:ficha};
+}
+function ejecutarFusionCatalogo(main,entries,p,d){
+  var a=p.detalle.a,b=p.detalle.b,nombre=d.nombre;
+  main.overrides=Object.assign({},main.overrides||{});
+  main.historial=Object.assign({},main.historial||{});
+  p.cantidades.forEach(function(r){
+    var ka=a+'-'+r.i,kb=b+'-'+r.i;
+    if(r.b!=null)main.overrides[ka]=(r.a||0)+r.b;
+    if(r.hb){
+      main.historial[ka]={fecha:(r.ha&&r.ha.fecha)||r.hb.fecha||'',val:(r.a||0)+(r.b||0),
+        historialUnificado:[r.ha,r.hb].filter(Boolean)};
+    }
+    delete main.overrides[kb];delete main.historial[kb];
+  });
+  main.cargas=(main.cargas||[]).map(function(c){
+    if(!c||![a,b].includes(Number(c.matId)))return c;
+    return Object.assign({},c,{matId:a,matName:nombre});
+  });
+  // Mantener la ficha de la planilla y publicar una ficha persistente del mismo
+  // ID con el nombre oficial: los módulos externos pueden usar el nombre antiguo
+  // de su base estática o el nuevo del catálogo y ambos llegan al mismo ID.
+  main.extraMats=(main.extraMats||[]).filter(function(m){return Number(m.id)!==b&&Number(m.id)!==a;});
+  main.extraMats.push({id:a,mat:nombre,codigo:p.detalle.codigoFinal,catName:d.categoria,
+    comentarios:d.comentarios,prom:Number(p.baseMat.prom)||0,data:copia(p.baseMat.data||[]),manualCreated:true});
+  if(Array.isArray(main.materialesNuevos))main.materialesNuevos=main.materialesNuevos.filter(function(m){return ![a,b].includes(Number(m.id));});
+  ['matNombres','matCodigos','matComentarios','matCategorias','catalogoManual','categoriaManual'].forEach(function(k){
+    if(main[k])delete main[k][String(b)];
+  });
+  main.deletedMatIds=(main.deletedMatIds||[]).filter(function(x){return Number(x)!==b;}).concat([b]);
+  // No crear un tombstone por NOMBRE de la ficha retirada: ese nombre ahora
+  // pertenece al ID conservado. El antiguo ID queda reservado.
+  main.deletedMaterialKeys=(main.deletedMaterialKeys||[]).filter(function(k){
+    return k!=='name:'+norm(nombre).replace(/ /g,'');
+  });
+  main.unificacionesMateriales=Object.assign({},main.unificacionesMateriales||{});
+  main.unificacionesMateriales[String(b)]={idRetirado:b,idConservado:a,nombreAnterior:p.detalle.nombreA,
+    nombreOficial:nombre,codigo:p.detalle.codigoFinal,fecha:new Date().toISOString(),
+    movimientos:p.detalle.movimientosA+p.detalle.movimientosB};
+  delete entries[String(b)]; // El respaldo no puede volver a dar de alta el ID retirado.
+  return {idRetirado:b,idConservado:a};
+}
 function guardarNuevaEntrada(entries,main,d,accion){
   var extras=(Array.isArray(main.extraMats)?main.extraMats:[])
     .concat(Array.isArray(main.materialesNuevos)?main.materialesNuevos:[]);
@@ -20610,7 +20760,10 @@ function guardarNuevaEntrada(entries,main,d,accion){
   var enRespaldo=Object.keys(entries).map(function(k){var r=entries[k];return r&&r.active!==false?{id:r.id,mat:r.nombre,codigo:r.codigo,catName:r.categoria,manualCreated:r.manualCreated}:null;}).filter(Boolean);
   var existentes=extras.concat(conocidos,enRespaldo).filter(function(m,i,a){return a.findIndex(function(x){return String(x.id)===String(m.id);})===i;});
   var enNombre=existentes.find(function(m){return norm(m.mat)===norm(d.nombre) && !borrado(main,m.id);});
-  var id;
+  if(accion!=='editar'&&!enNombre&&Object.values(main.unificacionesMateriales||{}).some(function(r){
+    return r&&norm(r.nombreAnterior)===norm(d.nombre)&&!borrado(main,r.idConservado);
+  }))throw new Error('Ese nombre anterior ya pertenece a un material unificado. Buscá su nombre oficial en el catálogo.');
+  var id,fusion=null;
   if(accion==='editar'){
     id=Number(d.id);
     var viejo=existentes.find(function(m){return String(m.id)===String(id);});
@@ -20642,8 +20795,17 @@ function guardarNuevaEntrada(entries,main,d,accion){
     // código u observaciones del material seleccionado. Sólo bloquear cuando
     // el usuario intenta RENOMBRARLO a un nombre ocupado por otro ID.
     if(norm(d.nombre)!==nombreOriginal){
-      var duplicado=existentes.find(function(m){return String(m.id)!==String(id) && norm(m.mat)===norm(d.nombre)&&!borrado(main,m.id);});
-      if(duplicado)throw new Error('Ya existe otro material con ese nombre. No se fusionaron productos automáticamente.');
+      var duplicados=existentes.filter(function(m){return String(m.id)!==String(id) && norm(m.mat)===norm(d.nombre)&&!borrado(main,m.id);});
+      if(duplicados.length>1)throw new Error('Hay más de una ficha con ese nombre. Requiere revisión; no se modificó ninguna.');
+      if(duplicados.length){
+        var p=prepararFusionCatalogo(main,entries,viejo,duplicados[0],d);
+        if(!d.firmaFusion)return {fusionPendiente:{detalle:p.detalle,firma:p.firma}};
+        if(d.firmaFusion!==p.firma)throw new Error('Las fichas o sus movimientos cambiaron desde la confirmación. Volvé a revisar y guardar.');
+        d=Object.assign({},d,{codigo:p.detalle.codigoFinal,
+          comentarios:[d.comentarios,limpia((main.matComentarios||{})[p.detalle.b]||p.ficha.comentarios)].filter(Boolean)
+            .filter(function(v,i,x){return x.indexOf(v)===i;}).join(' · ')});
+        fusion=ejecutarFusionCatalogo(main,entries,p,d);
+      }else if(d.firmaFusion)throw new Error('La ficha a unificar cambió. Recargá y volvé a revisar.');
     }
   }else if(enNombre){
     id=Number(enNombre.id);
@@ -20690,6 +20852,7 @@ function guardarNuevaEntrada(entries,main,d,accion){
   if(entries[String(id)]&&entries[String(id)].manualCreated)reg.manualCreated=true;
   // Una ficha auto-creada que el usuario corrigió manualmente se vuelve permanente.
   if(accion==='editar'&&extraActual)reg.manualCreated=true;
+  if(fusion)reg.manualCreated=true;
   Object.keys(entries).forEach(function(key){
     var anterior=entries[key];
     if(anterior&&anterior.active===false&&norm(anterior.nombre)===norm(d.nombre))delete entries[key];
@@ -20707,7 +20870,7 @@ function guardarNuevaEntrada(entries,main,d,accion){
       return c;
     });
   }
-  return {id:id,reg:reg,existia:!!enNombre,nombreAnterior:viejoNombre};
+  return {id:id,reg:reg,existia:!!enNombre,nombreAnterior:viejoNombre,fusion:fusion};
 }
 async function transaccionCatalogo(datos,accion){
   // Cada operación espera su turno sin perder el contenido del formulario.
@@ -20733,6 +20896,7 @@ async function transaccionCatalogo(datos,accion){
       var renombresAutorizados={};
       for(var i=0;i<lista.length;i++){
         var guardado=guardarNuevaEntrada(entries,main,lista[i],accion);
+        if(guardado.fusionPendiente)return {fusionPendiente:guardado.fusionPendiente};
         result.push(guardado);
         if(accion==='editar'&&guardado.nombreAnterior&&
            norm(guardado.nombreAnterior)!==norm(lista[i].nombre))
@@ -20753,13 +20917,30 @@ async function transaccionCatalogo(datos,accion){
       if(main.cargas)patch.cargas=main.cargas;
       patch.updatedAt=new Date().toISOString();
       patch.catalogoManualWriter='CQ Materiales v7 (ediciones serializadas)';
-      tx.set(base(),patch,{merge:true});
-      var respaldoNuevo=Object.assign({},a,{version:3,entries:entries,updatedAt:patch.updatedAt,lastAction:accion});
+      var fusionHecha=result.some(function(r){return !!r.fusion;});
+      // En fusión se sustituye el documento COMPLETO recién leído (en la misma
+      // transacción), para retirar las claves de overrides de verdad. merge:true
+      // conservaría hojas de mapas omitidas. No se toca ninguna colección externa.
+      var principalNuevo=fusionHecha?Object.assign({},main,patch):null;
+      if(fusionHecha)tx.set(base(),principalNuevo);
+      else tx.set(base(),patch,{merge:true});
+      var respaldoNuevo=Object.assign({},a,{version:3,entries:entries,updatedAt:patch.updatedAt,lastAction:fusionHecha?'unificar':accion});
       tx.set(respaldo(),respaldoNuevo);
       // runTransaction sólo termina una vez que Firestore acepta ambas escrituras.
-      return {resultados:result,respaldoNuevo:respaldoNuevo};
+      return {resultados:result,respaldoNuevo:respaldoNuevo,principalNuevo:principalNuevo};
     });
+    if(hecho.fusionPendiente){setSyncStatus('Firebase: conectado','ok');return hecho;}
     var confirmados=hecho.resultados;
+    if(hecho.principalNuevo){
+      // Adoptar la fusión confirmada antes de aplicar los nombres. Evita que
+      // normalizaciones de una copia anterior vuelvan a sumar la ficha retirada.
+      // Primero sustituir la autoridad anterior: la ficha retirada no puede
+      // reaparecer al normalizar la copia confirmada.
+      autoridad=copia(hecho.respaldoNuevo.entries||{});
+      state=copia(hecho.principalNuevo);delete state.updatedAt;
+      cqAplicarUnificacionesMateriales();
+      normalizeState();
+    }
     // La transacción ya fue aceptada por Firestore. Una lectura posterior puede
     // encontrar una edición concurrente, lo cual NO equivale a 'no se guardó'.
     var ver=null, discrepancia='';
@@ -20769,7 +20950,7 @@ async function transaccionCatalogo(datos,accion){
       discrepancia='';
       confirmados.forEach(function(x){
         var r=guardados[String(x.id)],esperado=x.reg;
-        if(!r||norm(r.nombre)!==norm(esperado.nombre)||
+        if(!r||(x.fusion&&guardados[String(x.fusion.idRetirado)])||norm(r.nombre)!==norm(esperado.nombre)||
           norm(r.categoria)!==norm(esperado.categoria)||
           limpia(r.comentarios)!==limpia(esperado.comentarios)){
           discrepancia='ID '+x.id+' ('+esperado.nombre+'): esperado '+esperado.categoria+
@@ -20841,7 +21022,22 @@ window.guardarNombreMat=guardarNombreMat=async function(){
   if(botonGuardar){botonGuardar.disabled=true;botonGuardar.textContent='Guardando…';}
   try{
     setSyncStatus('Firebase: guardando edición...');
-    await transaccionCatalogo(d,'editar');
+    var resultado=await transaccionCatalogo(d,'editar');
+    if(resultado&&resultado.fusionPendiente){
+      var p=resultado.fusionPendiente,x=p.detalle;
+      var fmt=function(n){return Number(n).toLocaleString('es-AR',{maximumFractionDigits:3});};
+      var msg='Ya existe otro material con ese nombre. ¿Son exactamente el mismo producto?\n\n'+
+        'CONSERVAR ID #'+x.a+' · '+x.nombreA+'\nCódigo: '+(x.codigoA||'sin código')+' · '+x.categoriaA+
+        '\nCantidad total: '+fmt(x.cantidadA)+' · '+x.movimientosA+' cargas\n\n'+
+        'UNIR ID #'+x.b+' · '+x.nombreB+'\nCódigo: '+(x.codigoB||'sin código')+' · '+x.categoriaB+
+        '\nCantidad total: '+fmt(x.cantidadB)+' · '+x.movimientosB+' cargas\n\n'+
+        'Nombre final: '+d.nombre+'\nSubrubro final: '+x.categoriaFinal+
+        '\nCantidad conjunta: '+fmt(x.cantidadA+x.cantidadB)+
+        '\nSe conservan las cantidades por obra y todos los vínculos de las cargas.\n\n¿Confirmás la unificación?';
+      if(!confirm(msg))return false;
+      resultado=await transaccionCatalogo(Object.assign({},d,{firmaFusion:p.firma}),'editar');
+      closeEditarNombreMat();showToast('✓ Materiales unificados y confirmados en Firebase');return true;
+    }
     closeEditarNombreMat();showToast('✓ Nombre, subrubro y observaciones confirmados en Firebase');
     return true;
   }catch(e){
