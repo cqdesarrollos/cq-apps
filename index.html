@@ -2664,6 +2664,18 @@ window.cqOpenFirebaseDiagnostic=function(){
 .cq-recovery-stat span{color:#b6d0ca;font-size:11px}
 #cq-recovery-status{font-size:12px;color:#cfe7dc;margin:10px 0;min-height:16px;white-space:pre-line}
 #cq-login-recovery-modal .cq-recovery-primary{width:100%;background:linear-gradient(135deg,#62e69f,#22bf79);color:#07392b;border:0;min-height:43px}
+#cq-login-recovery-modal .cq-recovery-cache,#cq-login-recovery-modal .cq-recovery-deep{
+  width:100%;min-height:42px;margin-top:8px;border-radius:10px;font-weight:800
+}
+#cq-login-recovery-modal .cq-recovery-cache{
+  background:#173f4c;color:#d6eff8;border:1px solid #547e8c
+}
+#cq-login-recovery-modal .cq-recovery-deep{
+  background:#483924;color:#ffe6ab;border:1px solid #9f7d43
+}
+#cq-login-recovery-modal .cq-recovery-deep-note{
+  font-size:11px!important;color:#d0c9b8!important;margin:8px 0 0!important;line-height:1.4
+}
 #cq-login-recovery-modal .cq-recovery-secondary{display:flex;gap:8px;margin-top:9px}
 #cq-login-recovery-modal .cq-recovery-secondary button{flex:1;min-width:0}
 #cq-login-recovery-modal textarea{
@@ -2723,10 +2735,13 @@ window.cqOpenFirebaseDiagnostic=function(){
       <h2 id="cq-recovery-heading">Recuperar acceso</h2>
       <button type="button" class="cq-recovery-close" id="cq-recovery-close" aria-label="Cerrar">×</button>
     </div>
-    <p>Limpiá los datos temporales que se pueden reconstruir. Se conservan los movimientos, configuraciones y pendientes locales de las apps.</p>
+    <p>Elegí una limpieza. La rápida y la de caché conservan los datos locales de trabajo. La completa restablece el almacenamiento del sitio.</p>
     <div class="cq-recovery-stat"><span>Almacenamiento local estimado</span><strong id="cq-recovery-size">—</strong><span id="cq-recovery-write">Comprobando escritura…</span></div>
     <p id="cq-recovery-status" role="status" aria-live="polite"></p>
-    <button type="button" class="cq-recovery-primary" id="cq-recovery-run">Limpiar y reintentar</button>
+    <button type="button" class="cq-recovery-primary" id="cq-recovery-run">Limpieza rápida</button>
+    <button type="button" class="cq-recovery-cache" id="cq-recovery-real-cache">Limpiar caché de Chrome</button>
+    <button type="button" class="cq-recovery-deep" id="cq-recovery-deep">Limpiar caché y datos del sitio</button>
+    <p class="cq-recovery-deep-note">La limpieza completa borra las copias, los borradores y los datos locales del sitio. No modifica Firebase. Usala sólo después de verificar que todas las apps estén sincronizadas y cerrar las demás pestañas de CQ.</p>
     <div class="cq-recovery-secondary">
       <button type="button" id="cq-recovery-copy">Copiar diagnóstico</button>
       <button type="button" id="cq-recovery-reload">Recargar acceso</button>
@@ -2755,6 +2770,7 @@ window.cqOpenFirebaseDiagnostic=function(){
   const $=id=>document.getElementById(id);
   const modal=$("cq-login-recovery-modal");
   const run=$("cq-recovery-run"),copy=$("cq-recovery-copy"),reload=$("cq-recovery-reload");
+  const realCache=$("cq-recovery-real-cache"),deep=$("cq-recovery-deep");
   const status=$("cq-recovery-status"),size=$("cq-recovery-size"),write=$("cq-recovery-write");
   const detail=$("cq-recovery-detail"),warn=$("cq-auth-recovery-warning");
   const closeButton=$("cq-recovery-close");
@@ -2871,6 +2887,7 @@ window.cqOpenFirebaseDiagnostic=function(){
   }
   function setBusy(v){
     busy=v;run.disabled=v;copy.disabled=v;reload.disabled=v;closeButton.disabled=v;
+    realCache.disabled=v;deep.disabled=v;
   }
   function openRecovery(ev){
     if(!modal.hidden)return;
@@ -2921,6 +2938,85 @@ window.cqOpenFirebaseDiagnostic=function(){
       showDiagnosis();
     }finally{if(!reloading)setBusy(false);}
   });
+  // Detección conservadora de marcas que las apps CQ ya usan para identificar
+  // trabajo local pendiente. No equivale a comprobar Firebase en tiempo real.
+  const marcasPendientes=new Set([
+    "cq_acopio_local_dirty_v1","cq_caja_chica_dirty_v1",
+    "mano_obra_dirty_config_v2","mano_obra_dirty_obras_v2",
+    "cq_materiales_orden_obras_pendiente_v1",
+    "cq_actualizacion_proyectos_v28_dirty","cq_flujo_original_pendiente_v1",
+    "cq_flujo_draft_current_v3"
+  ]);
+  function marcaOcupada(raw){
+    if(raw===null||raw.trim()==="")return false;
+    try{
+      const x=JSON.parse(raw);
+      if(x===null||x===false||x===0||x==="")return false;
+      if(Array.isArray(x))return x.length>0;
+      if(typeof x==="object")return Object.keys(x).length>0;
+      return true;
+    }catch(_){return true;}
+  }
+  function detectarPendientes(){
+    try{
+      const store=window.localStorage,riesgos=[];
+      for(let i=0;i<store.length;i++){
+        const k=store.key(i);
+        if(k==null)continue;
+        if(marcasPendientes.has(k)||/^cq_audit_queue_/.test(k)){
+          if(marcaOcupada(store.getItem(k)))riesgos.push(k);
+        }
+      }
+      return {ok:true,riesgos};
+    }catch(_){return {ok:false,riesgos:[]};}
+  }
+  function mostrarBloqueo(p){
+    detail.value=p.ok?"Marcas de posibles pendientes locales:\n"+p.riesgos.join("\n"):
+      "No se pudo leer el almacenamiento local para comprobar marcas de pendientes.";
+    detail.hidden=false;
+    status.textContent=p.ok?
+      "Se detectaron posibles movimientos, registros o borradores pendientes. La limpieza completa está bloqueada. Usá «Limpiar caché de Chrome» o verificá los pendientes primero.":
+      "No fue posible revisar los datos locales. Por seguridad sólo se habilita la limpieza de caché, sin borrar datos.";
+  }
+  async function solicitarLimpieza(modo){
+    if(busy)return;
+    if(navigator.onLine===false){status.textContent="Conectate a internet para solicitar la limpieza real del navegador.";return;}
+    if(location.protocol!=="https:"){status.textContent="La limpieza real requiere abrir el sitio publicado por HTTPS.";return;}
+    if(modo==="completa"){
+      const p=detectarPendientes();
+      if(!p.ok||p.riesgos.length){mostrarBloqueo(p);return;}
+      if(!confirm("LIMPIEZA COMPLETA DE CQ\n\nEsto elimina el almacenamiento local del sitio, incluidos respaldos, borradores y cualquier cambio no confirmado. No borra datos de Firebase. Es posible que tengas que iniciar sesión otra vez.\n\nAntes de continuar, cerrá las otras pestañas de CQ y verificá que todas las aplicaciones estén sincronizadas.\n\n¿Confirmás que podés borrar TODOS los datos locales de este sitio?"))return;
+      // Revalidar después de confirmar, por si otra pestaña guardó un pendiente.
+      const actual=detectarPendientes();
+      if(!actual.ok||actual.riesgos.length){mostrarBloqueo(actual);return;}
+    }else if(!confirm("¿Limpiar la caché de archivos del navegador para este sitio? No elimina movimientos, borradores ni datos locales."))return;
+    setBusy(true);detail.hidden=true;
+    status.textContent=modo==="completa"?"Solicitando limpieza completa al navegador…":"Solicitando limpieza de caché HTTP al navegador…";
+    let reloading=false;
+    try{
+      const response=await fetch("/.netlify/functions/cq-limpieza",{
+        method:"POST",cache:"no-store",credentials:"same-origin",redirect:"error",
+        headers:{"Content-Type":"application/json","X-CQ-Recovery":"confirmado-v1"},
+        body:JSON.stringify({modo,confirmacion:modo==="completa"?"LIMPIAR DATOS LOCALES":"LIMPIAR CACHE"})
+      });
+      if(!response.ok)throw new Error("El servidor no habilitó la limpieza ("+response.status+").");
+      const header=response.headers.get("Clear-Site-Data")||"";
+      const result=await response.json();
+      if(!result.ok||result.modo!==modo||!header.includes('"cache"')||
+         (modo==="completa"&&!header.includes('"storage"')))throw new Error("No llegó la instrucción de limpieza del navegador.");
+      // El header es una solicitud del servidor; el navegador decide cómo
+      // ejecutarla. No afirmar que se borró toda la memoria sin comprobarlo.
+      if(modo==="completa")document.documentElement.classList.remove("cq-gerencia-recordada");
+      lastClean=modo==="completa"?"Solicitud de limpieza de caché y almacenamiento del sitio":"Solicitud de limpieza de caché HTTP del sitio";
+      status.textContent="Chrome recibió la solicitud. Volviendo a cargar el acceso…";
+      reloading=true;
+      setTimeout(()=>{try{reloadAccess();}catch(_){status.textContent="Tocá «Recargar acceso» para volver a intentar.";setBusy(false);}},1000);
+    }catch(e){
+      status.textContent=String(e&&e.message||e)+" Verificá que la función cq-limpieza esté publicada. No se hará un borrado alternativo desde el HTML.";
+    }finally{if(!reloading)setBusy(false);}
+  }
+  realCache.addEventListener("click",()=>solicitarLimpieza("cache"));
+  deep.addEventListener("click",()=>solicitarLimpieza("completa"));
   copy.addEventListener("click",async function(){
     const text=diagnosticText();
     try{
