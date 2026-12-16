@@ -5046,6 +5046,7 @@ html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
     <span class="sync-meta" id="sync-meta">Sin sync</span>
   </div>
 </div>
+<div id="cq-mat-local-warning" role="status" aria-live="polite" style="display:none;background:#fff3cd;color:#704c08;border-bottom:1px solid #e5c477;padding:7px 12px;font-size:12px;font-weight:600;text-align:center"></div>
 
 
 
@@ -7733,9 +7734,49 @@ function hexToRgba(hex,a){
 }
 var DB_KEY = 'cq_materiales_planilla_exacta_v4';
 var cqPrincipalConfirmado=false,cqCacheMaterialesInvalida=false;
-function cqMaterialesLeerLocal(k){try{return localStorage.getItem(k);}catch(e){return null;}}
+// CQ: las limitaciones del navegador no deben interrumpir Firebase ni hacer
+// pasar una copia en memoria por un guardado confirmado.
+var cqMatLecturasFallidas=new Set(),cqMatEscriturasFallidas=new Set();
+var cqMatGuardadoSinConfirmar='',cqMatShadowEnMemoria=null;
+function cqMatAvisoLocal(){
+  try{
+    var el=document.getElementById('cq-mat-local-warning');
+    if(!el)return;
+    var falla=cqMatLecturasFallidas.size>0||cqMatEscriturasFallidas.size>0||cqCacheMaterialesInvalida;
+    var msg=cqMatGuardadoSinConfirmar||(falla?'Almacenamiento local limitado o inaccesible. Verificá la confirmación de Firebase antes de cerrar o recargar.':'');
+    el.textContent=msg;el.style.display=msg?'block':'none';
+  }catch(e){}
+}
+function cqMaterialesLeerLocal(k){
+  // Si no cupo una decisión manual nueva, no reinstalar el shadow viejo.
+  if(k==='cq_materiales_manual_shadow_v1'&&cqMatShadowEnMemoria!==null)return cqMatShadowEnMemoria;
+  try{
+    var valor=localStorage.getItem(k);
+    if(cqMatLecturasFallidas.delete(k))cqMatAvisoLocal();
+    return valor;
+  }catch(e){cqMatLecturasFallidas.add(k);cqMatAvisoLocal();return null;}
+}
 function cqMaterialesEscribirLocal(k,v){
-  try{localStorage.setItem(k,v);return true;}catch(e){console.warn('Materiales: almacenamiento local no disponible',k,e);return false;}
+  try{
+    localStorage.setItem(k,v);
+    if(k==='cq_materiales_manual_shadow_v1')cqMatShadowEnMemoria=null;
+    if(cqMatEscriturasFallidas.delete(k))cqMatAvisoLocal();
+    return true;
+  }catch(e){
+    if(k==='cq_materiales_manual_shadow_v1')cqMatShadowEnMemoria=String(v);
+    cqMatEscriturasFallidas.add(k);cqMatAvisoLocal();
+    console.warn('Materiales: almacenamiento local no disponible',k,e);return false;
+  }
+}
+function cqMaterialesBorrarLocal(k){
+  try{localStorage.removeItem(k);if(cqMatEscriturasFallidas.delete(k))cqMatAvisoLocal();return true;}
+  catch(e){cqMatEscriturasFallidas.add(k);cqMatAvisoLocal();return false;}
+}
+function cqMatResultadoGuardado(remoto,local){
+  cqMatGuardadoSinConfirmar=remoto?'':local
+    ?'Cambios en este dispositivo, pendientes de confirmación de Firebase. Verificá la conexión.'
+    :'Cambios sin confirmar: no cierres ni recargues la aplicación hasta verificar el guardado.';
+  cqMatAvisoLocal();
 }
 function cqMaterialesEstadoVacio(){return {overrides:{},historial:{},extraObras:[],cargas:[]};}
 function cqEstadoLocalSeguro(s){
@@ -7757,10 +7798,13 @@ function cqEstadoLocalSeguro(s){
 }
 var state = (function(){
   var raw=cqMaterialesLeerLocal(DB_KEY);
-  if(!raw)return cqMaterialesEstadoVacio();
+  if(!raw){
+    if(cqMatLecturasFallidas.has(DB_KEY)){cqCacheMaterialesInvalida=true;cqMatAvisoLocal();}
+    return cqMaterialesEstadoVacio();
+  }
   var anterior=null;
   try{anterior=JSON.parse(raw);var valido=cqEstadoLocalSeguro(anterior);if(valido)return valido;}catch(e){}
-  cqCacheMaterialesInvalida=true;
+  cqCacheMaterialesInvalida=true;cqMatAvisoLocal();
   console.warn('Materiales: copia local incompatible; se recuperará desde Firebase sin borrar la caché.');
   var provisional=cqMaterialesEstadoVacio();
   // Aunque un campo del inventario sea incompatible, no perder las decisiones
@@ -7777,7 +7821,8 @@ var state = (function(){
 })();
 function cqGuardarEstadoLocalSeguro(){
   if(cqCacheMaterialesInvalida&&!cqPrincipalConfirmado)return false;
-  try{return cqMaterialesEscribirLocal(DB_KEY,JSON.stringify(state));}catch(e){return false;}
+  try{return cqMaterialesEscribirLocal(DB_KEY,JSON.stringify(state));}
+  catch(e){cqMatEscriturasFallidas.add(DB_KEY);cqMatAvisoLocal();return false;}
 }
 if(!state.overrides) state.overrides={};
 if(!state.historial) state.historial={};
@@ -7792,7 +7837,7 @@ var cqArchivoReporteCache=null,cqArchivoReporteTimer=null;
 var cqArchivoReportePendiente=false,cqArchivoReporteGuardando=false;
 var cqArchivoReporteAvisar=false;
 function cqArchivoReporteLeerLocal(key){
-  try{return JSON.parse(localStorage.getItem(key)||'null')||{};}catch(e){return {};}
+  try{return JSON.parse(cqMaterialesLeerLocal(key)||'null')||{};}catch(e){return {};}
 }
 // La ausencia de una clave en una copia vieja nunca significa restauración.
 // Sólo una decisión false explícita y más reciente puede restaurar una obra.
@@ -7833,7 +7878,7 @@ function cqArchivoReporteProtegerEstado(){
   state.reporteObrasArchivadas=fusion.reporteObrasArchivadas;
   state.reporteObrasArchivoMeta=fusion.reporteObrasArchivoMeta;
   try{
-    if(!cqArchivoReporteIgual(disco,fusion))localStorage.setItem(CQ_ARCHIVO_REPORTE_LOCAL,JSON.stringify(fusion));
+    if(!cqArchivoReporteIgual(disco,fusion))cqMaterialesEscribirLocal(CQ_ARCHIVO_REPORTE_LOCAL,JSON.stringify(fusion));
   }catch(e){console.warn('No se pudo guardar archivo de Reporte localmente',e);}
   return fusion;
 }
@@ -7892,7 +7937,13 @@ async function cqArchivoReporteConfirmar(){
   }catch(e){
     cqArchivoReportePendiente=true;
     console.warn('Archivo de Reporte pendiente de sincronizar',e);
-    if(cqArchivoReporteAvisar)try{showToast('Archivo guardado localmente · pendiente de sincronizar');}catch(e){}
+    if(cqArchivoReporteAvisar)try{
+      var disco=cqArchivoReporteLeerLocal(CQ_ARCHIVO_REPORTE_LOCAL);
+      var localOk=!cqMatLecturasFallidas.has(CQ_ARCHIVO_REPORTE_LOCAL)&&cqArchivoReporteIgual(disco,cqArchivoReporteProtegerEstado());
+      // Verificar contra la copia recién leída o contra el estado completo.
+      localOk=localOk||cqGuardarEstadoLocalSeguro();
+      showToast(localOk?'Archivo guardado localmente · pendiente de sincronizar':'Archivo sin confirmar · no cierres la app');
+    }catch(e){}
   }finally{
     cqArchivoReporteGuardando=false;
     if(ok&&cqArchivoReportePendiente)cqArchivoReporteProgramar(0);
@@ -7910,7 +7961,7 @@ if(!state.obraOrder) state.obraOrder=[];
 var CQ_ORDEN_OBRAS_PENDIENTE='cq_materiales_orden_obras_pendiente_v1';
 var cqOrdenPendiente=(function(){
   try{
-    var p=JSON.parse(localStorage.getItem(CQ_ORDEN_OBRAS_PENDIENTE)||'null');
+    var p=JSON.parse(cqMaterialesLeerLocal(CQ_ORDEN_OBRAS_PENDIENTE)||'null');
     return p&&Array.isArray(p.keys)&&Array.isArray(p.indices)&&p.token?p:null;
   }catch(e){return null;}
 })();
@@ -8333,7 +8384,7 @@ function cqIgnorarIntegracionRespaldo(x){
 
 function cqLeerTombstonesLocales(){
   try{
-    var raw=JSON.parse(localStorage.getItem(CQ_CARGAS_BORRADAS_LOCAL_KEY)||'null')||{};
+    var raw=JSON.parse(cqMaterialesLeerLocal(CQ_CARGAS_BORRADAS_LOCAL_KEY)||'null')||{};
     return {
       ids:Array.isArray(raw.ids)?raw.ids.map(String):[],
       keys:Array.isArray(raw.keys)?raw.keys.map(String):[],
@@ -8355,7 +8406,7 @@ function cqFusionarTombstonesLocalesEnState(){
 
 function cqGuardarTombstonesLocalesDesdeState(){
   try{
-    localStorage.setItem(CQ_CARGAS_BORRADAS_LOCAL_KEY,JSON.stringify({
+    cqMaterialesEscribirLocal(CQ_CARGAS_BORRADAS_LOCAL_KEY,JSON.stringify({
       ids:cqFusionarTombstones([],state.ignoredIntegrationIds),
       keys:cqFusionarTombstones([],state.ignoredIntegrationKeys),
       fps:cqFusionarTombstones([],state.ignoredIntegrationFingerprints),
@@ -9196,7 +9247,7 @@ async function cqGuardarMaterialesSeguro(extra){
 
 async function persist(){
   normalizeState();
-  cqGuardarEstadoLocalSeguro();
+  var localOk=cqGuardarEstadoLocalSeguro();
   if(window._dbReady&&modoFirebase){
     try{
       setSyncStatus('Firebase: guardando...');
@@ -9204,6 +9255,7 @@ async function persist(){
       await cqGuardarMaterialesSeguro();
       await updateLastSync('guardó cambios');
       setSyncStatus('Firebase: guardado','ok');
+      cqMatResultadoGuardado(true,localOk);
 
       // Revisar inmediatamente Acopio + Pañol después de cualquier alta/modificación.
       // Así un material recién creado sin código recibe el código sin tener que recargar.
@@ -9213,11 +9265,26 @@ async function persist(){
           completarCodigosDesdeAcopioYPanol(false).catch(function(e){console.warn(e);});
         },500);
       }
+      return true;
     }catch(e){
       console.warn('Firebase error',e);
-      setSyncStatus('Firebase: error','err');
+      setSyncStatus('Firebase: sin confirmar','err');
+      cqMatResultadoGuardado(false,localOk);
+      return false;
     }
   }
+  if(modoFirebase){
+    setSyncStatus('Firebase: pendiente','err');
+    cqMatResultadoGuardado(false,localOk);
+    return false;
+  }
+  if(!localOk){
+    setSyncStatus('Modo prueba: sin guardar','err');
+    cqMatResultadoGuardado(false,false);
+  }else{
+    cqMatGuardadoSinConfirmar='';cqMatAvisoLocal();
+  }
+  return localOk;
 }
 async function initApp(){
   normalizeState();
@@ -9495,6 +9562,7 @@ async function loadFromFirebase(){
       // La copia local sólo se reemplaza después de una lectura remota correcta.
       cqPrincipalConfirmado=true;
       cqCacheMaterialesInvalida=false;
+      cqMatAvisoLocal();
       cqGuardarEstadoLocalSeguro();
       if(depAcopioCorte.integraciones.length){
         cqDesactivarIntegracionesAcopio(depAcopioCorte.integraciones,'retiro_anterior_05_08_2026').catch(function(e){console.warn(e);});
@@ -10476,8 +10544,8 @@ function getObraOrder(){
 }
 function cqOrdenGuardarLocal(){
   try{
-    if(cqOrdenPendiente)localStorage.setItem(CQ_ORDEN_OBRAS_PENDIENTE,JSON.stringify(cqOrdenPendiente));
-    else localStorage.removeItem(CQ_ORDEN_OBRAS_PENDIENTE);
+    if(cqOrdenPendiente)cqMaterialesEscribirLocal(CQ_ORDEN_OBRAS_PENDIENTE,JSON.stringify(cqOrdenPendiente));
+    else cqMaterialesBorrarLocal(CQ_ORDEN_OBRAS_PENDIENTE);
     cqGuardarEstadoLocalSeguro();
   }catch(e){console.warn('No se pudo guardar el orden local de obras',e);}
 }
@@ -10524,7 +10592,11 @@ async function cqOrdenConfirmarFirebase(){
     try{renderActive();}catch(e){}
   }catch(e){
     console.warn('Orden de obras pendiente de sincronización',e);
-    try{showToast('Orden guardado en este dispositivo · pendiente de sincronizar');}catch(_e){}
+    try{
+      var disco=JSON.parse(cqMaterialesLeerLocal(CQ_ORDEN_OBRAS_PENDIENTE)||'null');
+      var localOk=disco&&cqOrdenPendiente&&disco.token===cqOrdenPendiente.token;
+      showToast(localOk?'Orden guardado en este dispositivo · pendiente de sincronizar':'Orden sin confirmar · no cierres la app');
+    }catch(_e){try{showToast('Orden sin confirmar · no cierres la app');}catch(e){}}
   }finally{
     cqOrdenGuardando=false;
     if(ok&&cqOrdenPendiente)cqOrdenProgramarGuardado(0);
@@ -11210,8 +11282,7 @@ async function cqPersistirComentariosReporte(clave,valor){
   // El comentario forma parte del mismo estado de Materiales, pero no dejamos que
   // un error de localStorage bloquee el guardado en Firebase ni la interfaz.
   normalizeState();
-  try{ cqGuardarEstadoLocalSeguro(); }
-  catch(e){ console.warn('No se pudo guardar comentario en localStorage',e); }
+  var localOk=cqGuardarEstadoLocalSeguro();
 
   if(window._dbReady&&modoFirebase){
     try{
@@ -11235,6 +11306,7 @@ async function cqPersistirComentariosReporte(clave,valor){
       throw e;
     }
   }
+  if(modoFirebase||!localOk)throw new Error('Comentario sin confirmación de guardado');
   return true;
 }
 async function cqGuardarComentarioReporte(){
@@ -13458,9 +13530,9 @@ async function borrarCarga(id){
   });
   editingCargaId=null;
   pendingDeleteId=null;
-  await persist();
+  var confirmado=await persist();
   if(esAutomatica)await cqGuardarTombstonesFirebase();
-  showToast('Carga eliminada definitivamente');
+  showToast(confirmado===true?'Carga eliminada definitivamente':'Eliminación pendiente de confirmación');
   renderCargaTab();
 }
 
@@ -15166,20 +15238,20 @@ window.abrirGraficoDirecto = function(){
   "use strict";
   var KEY="cq_materiales_undo_v1";
   var restoring=false;
-  var lastSerialized=null;
+  var lastSerialized=null,undoLocalVigente=true;
 
   function clone(v){try{return JSON.parse(JSON.stringify(v));}catch(e){return null}}
   function btn(){
     var b=document.getElementById("cqMatUndoBtn");
     if(!b)return;
-    var has=false; try{has=!!localStorage.getItem(KEY)}catch(e){}
+    var has=false; try{has=undoLocalVigente&&!!cqMaterialesLeerLocal(KEY)}catch(e){}
     b.disabled=restoring||!has;
     b.classList.toggle("cq-busy",restoring);
   }
   function store(before){
     if(!before)return;
     try{
-      localStorage.setItem(KEY,JSON.stringify({state:before,at:new Date().toISOString()}));
+      undoLocalVigente=cqMaterialesEscribirLocal(KEY,JSON.stringify({state:before,at:new Date().toISOString()}));
       btn();
     }catch(e){console.warn("Materiales: no se pudo preparar Deshacer",e)}
   }
@@ -15218,16 +15290,16 @@ window.abrirGraficoDirecto = function(){
   }
 
   window.cqMaterialesUndo=async function(){
-    if(restoring)return;
+    if(restoring||!undoLocalVigente)return;
     var pack=null;
-    try{pack=JSON.parse(localStorage.getItem(KEY)||"null")}catch(e){}
+    try{pack=JSON.parse(cqMaterialesLeerLocal(KEY)||"null")}catch(e){}
     if(!pack||!pack.state){btn();return}
     restoring=true; btn();
     try{
       state=clone(pack.state);
       if(!state)throw new Error("Snapshot inválido");
       if(typeof normalizeState==="function")normalizeState();
-      if(typeof window.persist==="function")await window.persist();
+      if(typeof window.persist==="function"&&(await window.persist())!==true)throw new Error("Deshacer sin confirmar");
 
       // Refrescar la vista usando las funciones normales, sin tocar Firebase config.
       try{if(typeof renderCarga==="function")renderCarga()}catch(e){}
@@ -15236,7 +15308,7 @@ window.abrirGraficoDirecto = function(){
       try{if(typeof render==="function")render()}catch(e){}
       try{if(typeof showToast==="function")showToast("↶ Último cambio deshecho")}catch(e){}
 
-      localStorage.removeItem(KEY);
+      if(!cqMaterialesBorrarLocal(KEY))undoLocalVigente=false;
       try{lastSerialized=JSON.stringify(state)}catch(e){}
     }catch(e){
       console.warn("Materiales: error al deshacer",e);
@@ -18715,7 +18787,7 @@ body:has(#modal-reporte.open) #modal-reporte{
     try{
       setSyncStatus('Firebase: guardando...');
       suppressRemoteUntil=Date.now()+2200;
-      await persist();
+      if(await persist()!==true)throw new Error('Guardado sin confirmar');
       setSyncStatus('Firebase: guardado','ok');
       try{closeEditarNombreMat();}catch(_e){}
       try{renderActive();}catch(_e){}
@@ -19034,7 +19106,7 @@ body:has(#modal-reporte.open) #modal-reporte{
 
   function clone(v){try{return JSON.parse(JSON.stringify(v));}catch(_e){return v;}}
   function readShadow(){
-    try{return JSON.parse(localStorage.getItem(SHADOW_KEY)||'{}')||{};}catch(_e){return {};}
+    try{return JSON.parse(cqMaterialesLeerLocal(SHADOW_KEY)||'{}')||{};}catch(_e){return {};}
   }
   function saveShadow(){
     try{
@@ -19047,7 +19119,7 @@ body:has(#modal-reporte.open) #modal-reporte{
         reporteObrasArchivoMeta:clone(state.reporteObrasArchivoMeta||{}),
         savedAt:new Date().toISOString()
       };
-      localStorage.setItem(SHADOW_KEY,JSON.stringify(s));
+      cqMaterialesEscribirLocal(SHADOW_KEY,JSON.stringify(s));
     }catch(e){console.warn('No se pudo guardar protección local de Materiales',e);}
   }
   function applyShadow(){
@@ -19099,11 +19171,11 @@ body:has(#modal-reporte.open) #modal-reporte{
         /* Durante toda la escritura los snapshots remotos sólo pueden fusionar
            integraciones automáticas; no pueden reemplazar edición/archivo local. */
         try{suppressRemoteUntil=Math.max(Number(suppressRemoteUntil)||0,Date.now()+3200);}catch(_e){}
-        await persistPrev();
+        var confirmado=await persistPrev();
         applyShadow();
         try{cqGuardarEstadoLocalSeguro();}catch(_e){}
-        batch.forEach(function(w){try{w.resolve(true);}catch(_e){}});
-        return true;
+        batch.forEach(function(w){try{w.resolve(confirmado===true);}catch(_e){}});
+        return confirmado===true;
       }catch(e){
         batch.forEach(function(w){try{w.reject(e);}catch(_e){}});
         throw e;
@@ -19854,10 +19926,10 @@ body:has(#modal-reporte.open) #modal-reporte{
   }
   function codeKey(v){return String(v||'').trim().toLowerCase().replace(/\s+/g,'');}
   function readShadow(){
-    try{return JSON.parse(localStorage.getItem(SHADOW_KEY)||'{}')||{};}catch(e){return {};}
+    try{return JSON.parse(cqMaterialesLeerLocal(SHADOW_KEY)||'{}')||{};}catch(e){return {};}
   }
   function writeShadow(s){
-    try{localStorage.setItem(SHADOW_KEY,JSON.stringify(s||{}));return true;}catch(e){console.warn('CQ shadow manual v8',e);return false;}
+    try{return cqMaterialesEscribirLocal(SHADOW_KEY,JSON.stringify(s||{}));}catch(e){console.warn('CQ shadow manual v8',e);return false;}
   }
   function matById(id){
     try{return (window.ALL_MATS||[]).find(function(m){return Number(m&&m.id)===Number(id);})||null;}catch(e){return null;}

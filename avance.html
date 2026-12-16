@@ -3008,16 +3008,110 @@ window.cqRevealInitialScreen=function(){
 
 </div>
 
+<script id="cq-avance-memoria-segura">
+/* CQ — aislamiento de errores de almacenamiento local.
+   No cambia las rutas de Firestore, los modelos, ni las transacciones.
+   No se borra almacenamiento automáticamente para ganar espacio. */
+const cqAvanceFallosLocales=new Set();
+const cqAvanceLecturasFallidas=new Set();
+const cqAvanceCopiasProtegidas=new Set();
+const cqAvanceAvisosNoGuardado=new Set();
+function cqAvanceMostrarMemoria(){
+  try{
+    const dot=document.getElementById('firebase-status');
+    if(!dot)return;
+    let badge=document.getElementById('cq-avance-alerta-memoria');
+    if(!badge&&cqAvanceFallosLocales.size){
+      badge=document.createElement('button');
+      badge.type='button';badge.id='cq-avance-alerta-memoria';badge.textContent='⚠';
+      badge.setAttribute('aria-label','Almacenamiento local limitado');
+      badge.title='Memoria local limitada · tocar para ver detalle';
+      badge.style.cssText='flex:0 0 auto;background:#fff1ce;color:#855809;border:1px solid #e2ad4e;border-radius:6px;padding:1px 5px;min-height:20px;font-size:12px;font-weight:900;cursor:pointer';
+      badge.addEventListener('click',()=>alert('Avances no pudo leer o guardar una copia local. La confirmación de Firebase se controla por separado. Si hay un cambio no confirmado, no cierres ni recargues hasta verificarlo. Para diagnosticar la memoria usá Recuperar acceso en el index.'));
+      dot.insertAdjacentElement('afterend',badge);
+    }
+    if(badge)badge.hidden=!cqAvanceFallosLocales.size;
+  }catch(_){}
+}
+function cqAvanceFalloLocal(k,e){
+  if(!cqAvanceFallosLocales.has(k))console.warn('Avances · almacenamiento local no disponible',k,e);
+  cqAvanceFallosLocales.add(k);cqAvanceMostrarMemoria();
+}
+function cqAvanceLocalGet(k){
+  try{const v=window.localStorage.getItem(k);cqAvanceLecturasFallidas.delete(k);return v;}
+  catch(e){cqAvanceLecturasFallidas.add(k);cqAvanceFalloLocal(k,e);return null;}
+}
+function cqAvanceLocalSet(k,v){
+  if(cqAvanceCopiasProtegidas.has(k)){
+    cqAvanceFalloLocal(k,new Error('Copia local no verificada: se conserva hasta la lectura de Firebase'));
+    return false;
+  }
+  try{
+    window.localStorage.setItem(k,v);
+    if(cqAvanceFallosLocales.delete(k))cqAvanceMostrarMemoria();
+    return true;
+  }catch(e){cqAvanceFalloLocal(k,e);return false;}
+}
+function cqAvanceLocalRemove(k){
+  if(cqAvanceCopiasProtegidas.has(k))return false;
+  try{window.localStorage.removeItem(k);return true;}
+  catch(e){cqAvanceFalloLocal(k,e);return false;}
+}
+function cqAvanceProtegerCopia(k,e){
+  cqAvanceCopiasProtegidas.add(k);
+  cqAvanceFalloLocal(k,e||new Error('Copia local incompatible'));
+}
+function cqAvanceConfirmarCopia(k){cqAvanceCopiasProtegidas.delete(k);}
+function cqAvanceLeerJSON(k,valida){
+  const raw=cqAvanceLocalGet(k);
+  if(raw===null){
+    if(cqAvanceLecturasFallidas.has(k))cqAvanceProtegerCopia(k);
+    return null;
+  }
+  try{
+    const v=JSON.parse(raw);
+    if(v===null)return null;
+    if(valida&&!valida(v))throw new Error('Estructura local incompatible');
+    return v;
+  }catch(e){cqAvanceProtegerCopia(k,e);return null;}
+}
+function cqAvanceObjeto(x){return !!x&&typeof x==='object'&&!Array.isArray(x);}
+function cqAvanceListaObras(x){
+  return Array.isArray(x)&&x.length>0&&x.every(o=>cqAvanceObjeto(o)&&typeof o.id==='string'&&o.id.trim()&&(!o.constructor||typeof o.constructor==='string'));
+}
+function cqAvanceListaConstructores(x){
+  return Array.isArray(x)&&x.every(o=>cqAvanceObjeto(o)&&typeof o.id==='string'&&o.id.trim());
+}
+function cqAvanceEstadoValido(x){
+  if(!cqAvanceObjeto(x))return false;
+  for(const k of ['pagosFuera','customWeeks','hiddenWeeks','weekOrder']){
+    if(x[k]!=null&&!Array.isArray(x[k]))return false;
+  }
+  for(const k of ['items','montos','customTasks','taskOverrides','weekOverrides','certLocks']){
+    if(x[k]!=null&&!cqAvanceObjeto(x[k]))return false;
+  }
+  return true;
+}
+function cqAvanceAvisarNoGuardado(k){
+  setFirebaseStatus('Sin copia local · no confirmado','err');
+  cqAvanceFalloLocal(k,new Error('Operación sin copia local confirmada'));
+  if(!cqAvanceAvisosNoGuardado.has(k)){
+    cqAvanceAvisosNoGuardado.add(k);
+    alert('El cambio está en pantalla, pero no se pudo guardar localmente. No hay confirmación de Firebase. No cierres ni recargues hasta recuperar espacio o verificar el cambio.');
+  }
+}
+</script>
 <script>
 
 // ── BACKUPS FIREBASE ──────────────────────────────────────────────────────
 const BACKUP_KEEP_DAYS = 30;
 let firebaseInitialLoadDone = false;
+let cqAvanceBackupConfirmadoHoy='';
 
 function backupDateKey(d=new Date()){return d.toISOString().slice(0,10)}
 function backupTimestampKey(d=new Date()){return d.toISOString().replace(/[:.]/g,'-')}
 function currentFirebaseModeOn(){
-  return (typeof firebaseEnabled === 'undefined') ? true : !!firebaseEnabled;
+  try{return isFirebaseEnabled();}catch(_){return false;}
 }
 function backupHasData(payload){
   const obras = payload?.obrasConfig || [];
@@ -3060,7 +3154,8 @@ async function backupNow(kind='manual'){
     const d = new Date();
     const id = kind === 'auto' ? backupDateKey(d) : backupTimestampKey(d);
     await window._setDoc(window._doc(window._db,'avance_backups',id),payload);
-    localStorage.setItem('avance_last_auto_backup',backupDateKey(d));
+    cqAvanceBackupConfirmadoHoy=backupDateKey(d);
+    cqAvanceLocalSet('avance_last_auto_backup',cqAvanceBackupConfirmadoHoy);
     setFirebaseStatus('ok','Backup guardado');
     if(kind !== 'auto') alert('Backup guardado correctamente.');
     cleanupOldBackups();
@@ -3073,7 +3168,7 @@ async function backupNow(kind='manual'){
 async function ensureDailyBackup(){
   if(!window._dbReady || !currentFirebaseModeOn() || !firebaseInitialLoadDone) return;
   const todayKey = backupDateKey();
-  if(localStorage.getItem('avance_last_auto_backup') === todayKey) return;
+  if(cqAvanceBackupConfirmadoHoy===todayKey||cqAvanceLocalGet('avance_last_auto_backup')===todayKey) return;
   try{
     const snapshot = await loadAllForBackup();
     const payload = buildBackupPayload('auto',snapshot);
@@ -3081,7 +3176,8 @@ async function ensureDailyBackup(){
     const ref = window._doc(window._db,'avance_backups',todayKey);
     const snap = await window._getDoc(ref);
     if(!snap.exists()) await window._setDoc(ref,payload);
-    localStorage.setItem('avance_last_auto_backup',todayKey);
+    cqAvanceBackupConfirmadoHoy=todayKey;
+    cqAvanceLocalSet('avance_last_auto_backup',todayKey);
     cleanupOldBackups();
   }catch(e){console.warn('Daily backup error',e);}
 }
@@ -3138,9 +3234,9 @@ async function restoreBackup(id){
     currentConstructorId = b.currentConstructorId || currentConstructorId;
     state = estadosObras[curObraId] || normalizeState(null,currentObra());
 
-    localStorage.setItem('mano_obra_config',JSON.stringify({constructores:constructoresConfig,obras:obrasConfig}));
-    localStorage.setItem('mano_obra_actual',curObraId);
-    Object.keys(estadosObras).forEach(idObra => localStorage.setItem('mano_obra_'+idObra,JSON.stringify(estadosObras[idObra])));
+    cqAvanceLocalSet('mano_obra_config',JSON.stringify({constructores:constructoresConfig,obras:obrasConfig}));
+    cqAvanceLocalSet('mano_obra_actual',curObraId);
+    Object.keys(estadosObras).forEach(idObra => cqAvanceLocalSet('mano_obra_'+idObra,JSON.stringify(estadosObras[idObra])));
 
     await persistConfig();
     for(const o of obrasConfig){
@@ -4079,8 +4175,8 @@ async function ensureProjectTypeTemplates(writeRemote=false){
       }
     }
   }
-  if(configChanged){ normalizeObrasConfig(); localStorage.setItem('mano_obra_config',JSON.stringify(obrasConfig)); }
-  changedStates.forEach(id=>localStorage.setItem('mano_obra_'+id,JSON.stringify(estadosObras[id])));
+  if(configChanged){ normalizeObrasConfig(); cqAvanceLocalSet('mano_obra_config',JSON.stringify(obrasConfig)); }
+  changedStates.forEach(id=>cqAvanceLocalSet('mano_obra_'+id,JSON.stringify(estadosObras[id])));
   if(writeRemote && isFirebaseEnabled() && window._dbReady){
     if(configChanged) await window._setDoc(window._doc(window._db,'config','mano_obra_multiobra'),JSON.parse(JSON.stringify({obras:obrasConfig,constructores:constructoresConfig})));
     for(const id of [...new Set(changedStates)]) await window._setDoc(window._doc(window._db,'obras',id),JSON.parse(JSON.stringify(estadosObras[id])));
@@ -4159,11 +4255,13 @@ async function saveEditObra() {
         obrasConfig=cqClone(remoteConfig.obras);
         constructoresConfig=cqClone(remoteConfig.constructores);
         estadosObras[newMeta.id]=cqClone(estadoReal);
+        // El alta o la recuperación atómica fue confirmada: habilitar cache de esa obra.
+        cqAvanceConfirmarCopia('mano_obra_'+newMeta.id);
         normalizeObrasConfig();
         try{
-          localStorage.setItem('mano_obra_config',JSON.stringify(obrasConfig));
-          localStorage.setItem('mano_obra_constructores',JSON.stringify(constructoresConfig));
-          localStorage.setItem('mano_obra_'+newMeta.id,JSON.stringify(estadoReal));
+          cqAvanceLocalSet('mano_obra_config',JSON.stringify(obrasConfig));
+          cqAvanceLocalSet('mano_obra_constructores',JSON.stringify(constructoresConfig));
+          cqAvanceLocalSet('mano_obra_'+newMeta.id,JSON.stringify(estadoReal));
         }catch(e){console.warn('Obra creada: no se pudo actualizar el caché local',e);}
         _cqConfigRevision++;
         curObraId=newMeta.id;
@@ -4190,8 +4288,12 @@ async function saveEditObra() {
     estadosObras[newMeta.id]=newState;
     curObraId=newMeta.id;
     state=newState;
-    persistConfig();
-    persist();
+    const configLocalOk=await persistConfig();
+    const obraLocalOk=persist();
+    if(configLocalOk===false||obraLocalOk===false){
+      cqAvanceAvisarNoGuardado('mano_obra_'+newMeta.id);
+      closeEditObra();switchObra(newMeta.id);return false;
+    }
     closeEditObra();
     switchObra(newMeta.id);
     return true;
@@ -4223,11 +4325,11 @@ function deleteCurrentObra() {
   const oldId = curObraId;
   obrasConfig = obrasConfig.filter(o => o.id !== oldId);
   delete estadosObras[oldId];
-  localStorage.removeItem('mano_obra_' + oldId);
+  cqAvanceLocalRemove('mano_obra_' + oldId);
   curObraId = obrasConfig[0].id;
   state = estadosObras[curObraId] || normalizeState(null, currentObra());
   persistConfig();
-  localStorage.setItem('mano_obra_actual', curObraId);
+  cqAvanceLocalSet('mano_obra_actual', curObraId);
   renderObraSwitch();
   updateHeaderTitle();
   renderKPIs();
@@ -4815,7 +4917,7 @@ async function cqRepararImportesPlateaPostFirebase(writeRemote=false){
       if(cqAplicarPerfilFinancieroPlatea(st,meta,perfil)){
         st._plateaFinanceRepairedV2=true;
         estadosObras[meta.id]=st;
-        localStorage.setItem('mano_obra_'+meta.id,JSON.stringify(st));
+        cqAvanceLocalSet('mano_obra_'+meta.id,JSON.stringify(st));
         reparadas.push(meta.id);
       }
     }
@@ -4957,17 +5059,34 @@ function normalizeState(s, meta={}) {
   }
   return s;
 }
-let obrasConfig = JSON.parse(localStorage.getItem('mano_obra_config') || 'null') || DEFAULT_OBRAS.map(x=>({...x}));
-let constructoresConfig = JSON.parse(localStorage.getItem('mano_obra_constructores') || 'null') || [];
+const cqAvanceConfigCache=cqAvanceLeerJSON('mano_obra_config',x=>cqAvanceListaObras(x)||(cqAvanceObjeto(x)&&cqAvanceListaObras(x.obras)));
+let obrasConfig = (Array.isArray(cqAvanceConfigCache)?cqAvanceConfigCache:cqAvanceConfigCache?.obras)||DEFAULT_OBRAS.map(x=>({...x}));
+const cqAvanceConstructoresCache=cqAvanceLeerJSON('mano_obra_constructores',cqAvanceListaConstructores);
+let constructoresConfig = cqAvanceConstructoresCache||(cqAvanceListaConstructores(cqAvanceConfigCache?.constructores)?cqAvanceConfigCache.constructores:[]);
+if(cqAvanceCopiasProtegidas.has('mano_obra_config')){
+  // El modelo de arranque es sólo provisional si el listado previo es ilegible.
+  cqAvanceProtegerCopia('mano_obra_constructores');
+  cqAvanceProtegerCopia('mano_obra_actual');
+  cqAvanceProtegerCopia('simon_state');
+  obrasConfig.forEach(o=>cqAvanceProtegerCopia('mano_obra_'+o.id));
+}
 normalizeConstructoresConfig();
 normalizeObrasConfig();
-let curObraId = localStorage.getItem('mano_obra_actual') || obrasConfig[0].id;
+let curObraId = cqAvanceLocalGet('mano_obra_actual') || obrasConfig[0].id;
 if(!obrasConfig.find(o=>o.id===curObraId)) curObraId = obrasConfig[0].id;
 let estadosObras = {};
 obrasConfig.forEach((o,idx)=>{
-  const migratedLegacy = idx===0 ? JSON.parse(localStorage.getItem('simon_state') || 'null') : null;
-  const saved = JSON.parse(localStorage.getItem('mano_obra_'+o.id) || 'null') || migratedLegacy;
-  estadosObras[o.id] = normalizeState(saved, o);
+  const legacyKey='simon_state',key='mano_obra_'+o.id;
+  const migratedLegacy=idx===0?cqAvanceLeerJSON(legacyKey,cqAvanceEstadoValido):null;
+  const cached=cqAvanceLeerJSON(key,cqAvanceEstadoValido);
+  const saved=cached||migratedLegacy;
+  try{estadosObras[o.id]=normalizeState(saved,o);}
+  catch(e){
+    // No sobrescribir los bytes de origen con una plantilla de emergencia.
+    cqAvanceProtegerCopia(key,e);
+    if(idx===0&&!cached&&migratedLegacy)cqAvanceProtegerCopia(legacyKey,e);
+    estadosObras[o.id]=normalizeState(null,o);
+  }
 });
 // Blindaje de esquema: si metadata o estado identifican 2P + Platea,
  // ambos quedan normalizados a la plantilla de 24 semanas antes de cualquier migración legacy.
@@ -4987,13 +5106,13 @@ obrasConfig.forEach(o=>{
       });
       st._plateaRecovery24V8=true;
       delete st._migracionDosPlantas;
-      try{ localStorage.setItem('mano_obra_'+o.id,JSON.stringify(st)); }catch(e){}
+      try{ cqAvanceLocalSet('mano_obra_'+o.id,JSON.stringify(st)); }catch(e){}
     }
     o.tipoPlantas=2; o.tipoCimentacion='platea'; o.plantillaVersion=PLANTILLA_2P_PLATEA_EXCEL;
     if(st){ st.tipoPlantas=2; st.tipoCimentacion='platea'; st.plantillaVersion=PLANTILLA_2P_PLATEA_EXCEL; }
   }
 });
-try{ localStorage.setItem('mano_obra_config',JSON.stringify(obrasConfig)); }catch(e){}
+try{ cqAvanceLocalSet('mano_obra_config',JSON.stringify(obrasConfig)); }catch(e){}
 let state = estadosObras[curObraId];
 // Etiqueta referencias legacy sin tocar obras nuevas que ya tengan proyecto definido.
 ensureProjectTypeTemplates(false);
@@ -5014,7 +5133,7 @@ async function asegurarBanquinasInterioresNelson(){
       st.items['18-3']=1;
       st._banquinasInteriores100=true;
       estadosObras[obra.id]=st;
-      localStorage.setItem('mano_obra_'+obra.id,JSON.stringify(st));
+      cqAvanceLocalSet('mano_obra_'+obra.id,JSON.stringify(st));
       huboCambio=true;
       if(window._dbReady){
         try{
@@ -5051,19 +5170,71 @@ const CQ_DIRTY_CONFIG_KEY='mano_obra_dirty_config_v2';
 const CQ_DIRTY_OBRAS_KEY='mano_obra_dirty_obras_v2';
 let _cqConfigRevision = 0; // revision local de configuración para invalidar lecturas remotas viejas
 function cqDirtyToken(){ return Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,9); }
-function cqConfigDirtyToken(){ try{return localStorage.getItem(CQ_DIRTY_CONFIG_KEY)||'';}catch(e){return '';} }
-function cqIsConfigDirty(){ return !!cqConfigDirtyToken(); }
-function cqMarkConfigDirty(){ const t=cqDirtyToken(); try{localStorage.setItem(CQ_DIRTY_CONFIG_KEY,t);}catch(e){} return t; }
-function cqClearConfigDirtyIf(token){ try{ if(token && localStorage.getItem(CQ_DIRTY_CONFIG_KEY)===token) localStorage.removeItem(CQ_DIRTY_CONFIG_KEY); }catch(e){} }
-function cqReadDirtyObras(){
-  try{ const x=JSON.parse(localStorage.getItem(CQ_DIRTY_OBRAS_KEY)||'{}'); return x&&typeof x==='object'&&!Array.isArray(x)?x:{}; }
-  catch(e){ return {}; }
+let cqAvanceConfigTokenVolatil=null;
+let cqAvanceConfigTokenConfirmado=null;
+const cqAvanceObraTokensVolatiles=new Map();
+const cqAvanceObraTokensConfirmados=new Map();
+function cqConfigDirtyToken(){
+  if(cqAvanceConfigTokenVolatil!==null)return cqAvanceConfigTokenVolatil;
+  const disk=cqAvanceLocalGet(CQ_DIRTY_CONFIG_KEY)||'';
+  return disk===cqAvanceConfigTokenConfirmado?'':disk;
 }
-function cqWriteDirtyObras(x){ try{ const keys=Object.keys(x||{}); if(keys.length) localStorage.setItem(CQ_DIRTY_OBRAS_KEY,JSON.stringify(x)); else localStorage.removeItem(CQ_DIRTY_OBRAS_KEY); }catch(e){} }
+function cqIsConfigDirty(){ return !!cqConfigDirtyToken(); }
+function cqMarkConfigDirty(){
+  const t=cqDirtyToken();
+  cqAvanceConfigTokenConfirmado=null;
+  cqAvanceConfigTokenVolatil=cqAvanceLocalSet(CQ_DIRTY_CONFIG_KEY,t)?null:t;
+  return t;
+}
+function cqClearConfigDirtyIf(token){
+  if(!token||cqConfigDirtyToken()!==token)return;
+  const disk=cqAvanceLocalGet(CQ_DIRTY_CONFIG_KEY);
+  // Una marca distinta en disco puede corresponder a otra sesión.
+  cqAvanceConfigTokenVolatil=null;
+  if(disk===token){
+    cqAvanceConfigTokenConfirmado=cqAvanceLocalRemove(CQ_DIRTY_CONFIG_KEY)?null:token;
+  }
+}
+function cqReadDirtyObrasRaw(){
+  try{
+    const raw=JSON.parse(cqAvanceLocalGet(CQ_DIRTY_OBRAS_KEY)||'{}');
+    return raw&&typeof raw==='object'&&!Array.isArray(raw)?raw:{};
+  }catch(_){return {};}
+}
+function cqReadDirtyObras(){
+  const x=cqReadDirtyObrasRaw();
+  for(const [id,t] of cqAvanceObraTokensConfirmados){
+    if(String(x[id]||'')===String(t))delete x[id];
+  }
+  for(const [id,t] of cqAvanceObraTokensVolatiles)x[id]=t;
+  return x;
+}
+function cqWriteDirtyObras(x){
+  return Object.keys(x||{}).length?cqAvanceLocalSet(CQ_DIRTY_OBRAS_KEY,JSON.stringify(x)):cqAvanceLocalRemove(CQ_DIRTY_OBRAS_KEY);
+}
 function cqObraDirtyToken(id){ const x=cqReadDirtyObras(); return String(x[id]||''); }
 function cqIsObraDirty(id){ return !!cqObraDirtyToken(id); }
-function cqMarkObraDirty(id){ if(!id) return ''; const x=cqReadDirtyObras(); const t=cqDirtyToken(); x[id]=t; cqWriteDirtyObras(x); return t; }
-function cqClearObraDirtyIf(id,token){ if(!id||!token) return; const x=cqReadDirtyObras(); if(String(x[id]||'')===String(token)){ delete x[id]; cqWriteDirtyObras(x); } }
+function cqMarkObraDirty(id){
+  if(!id)return '';
+  const x=cqReadDirtyObras(),t=cqDirtyToken();
+  cqAvanceObraTokensConfirmados.delete(id);
+  x[id]=t;
+  if(cqWriteDirtyObras(x)){cqAvanceObraTokensVolatiles.clear();cqAvanceObraTokensConfirmados.clear();}
+  else cqAvanceObraTokensVolatiles.set(id,t);
+  return t;
+}
+function cqClearObraDirtyIf(id,token){
+  if(!id||!token)return;
+  const x=cqReadDirtyObras();
+  if(String(x[id]||'')!==String(token))return;
+  const diskToken=String(cqReadDirtyObrasRaw()[id]||'');
+  cqAvanceObraTokensVolatiles.delete(id);
+  // No borrar una marca distinta sólo porque una edición volátil la ocultaba.
+  if(diskToken&&diskToken!==String(token))return;
+  delete x[id];
+  if(cqWriteDirtyObras(x)){cqAvanceObraTokensVolatiles.clear();cqAvanceObraTokensConfirmados.clear();}
+  else cqAvanceObraTokensConfirmados.set(id,token);
+}
 // PROTECCIÓN 04/11/2026: al iniciar, Firebase es la única fuente autorizada.
 // Los pendientes anteriores permanecen como copia local, nunca se envían al iniciar.
 const cqRemoteObraBaselines = new Map();
@@ -5144,24 +5315,27 @@ function cqSaveFailed(error){
   markError();
   if(!cqSaveErrorShown){
     cqSaveErrorShown=true;
-    alert('El cambio no se guardó en Firebase. '+String(error?.message||error)+
-      '\n\nNo se reemplazaron los datos de otro dispositivo. Recargá Avances antes de volver a editar.');
+    const copiaLimitada=[...cqAvanceFallosLocales].some(k=>k==='mano_obra_config'||k==='mano_obra_constructores'||k===CQ_DIRTY_CONFIG_KEY||k===CQ_DIRTY_OBRAS_KEY||obrasConfig.some(o=>k==='mano_obra_'+o.id));
+    alert('El cambio no se confirmó en Firebase. '+String(error?.message||error)+
+      (copiaLimitada?'\n\nLa copia local también puede estar incompleta. No cierres ni recargues hasta verificar el cambio o tomar nota de él.':'\n\nNo se reemplazaron los datos de otro dispositivo. Recargá Avances antes de volver a editar.'));
   }
   cqSyncErrorText=String(error?.message||error);
   cqShowFirebaseGate();
 }
 function cqDiscardOldPending(){
   try{
-    const cfg=localStorage.getItem(CQ_DIRTY_CONFIG_KEY);
-    const obs=localStorage.getItem(CQ_DIRTY_OBRAS_KEY);
-    if(cfg || obs){
-      localStorage.setItem('mano_obra_pendientes_anteriores_aislados',JSON.stringify({fecha:new Date().toISOString(),configToken:cfg,obrasTokens:obs}));
-      localStorage.removeItem(CQ_DIRTY_CONFIG_KEY);
-      localStorage.removeItem(CQ_DIRTY_OBRAS_KEY);
+    const cfg=cqAvanceLocalGet(CQ_DIRTY_CONFIG_KEY),obs=cqAvanceLocalGet(CQ_DIRTY_OBRAS_KEY);
+    if(cqAvanceLecturasFallidas.has(CQ_DIRTY_CONFIG_KEY)||cqAvanceLecturasFallidas.has(CQ_DIRTY_OBRAS_KEY))return false;
+    if(cfg||obs){
+      const aislado=cqAvanceLocalSet('mano_obra_pendientes_anteriores_aislados',JSON.stringify({fecha:new Date().toISOString(),configToken:cfg,obrasTokens:obs}));
+      if(!aislado)return false;
+      const cfgOk=cqAvanceLocalRemove(CQ_DIRTY_CONFIG_KEY),obsOk=cqAvanceLocalRemove(CQ_DIRTY_OBRAS_KEY);
+      return cfgOk&&obsOk;
     }
-  }catch(e){console.warn('No se pudieron aislar pendientes antiguos',e);}
+    return true;
+  }catch(e){console.warn('No se pudieron aislar pendientes antiguos',e);return false;}
 }
-cqDiscardOldPending();
+let cqAvancePendientesAntiguosAislados=cqDiscardOldPending();
 async function cqWriteConfigRemote(snapshot,token){
   const desired=cqClone(snapshot);
   const task=cqConfigWriteQueue.then(async()=>{
@@ -5178,13 +5352,14 @@ async function cqWriteConfigRemote(snapshot,token){
       tr.update(ref,{obras:saved.obras,constructores:saved.constructores});
     });
     cqRemoteConfigBaseline=cqClone(saved);
+    cqAvanceConfirmarCopia('mano_obra_config');cqAvanceConfirmarCopia('mano_obra_constructores');
     cqScheduleAtrasosPublish();
     cqClearConfigDirtyIf(token);
     // Actualizar los campos combinados sin pisar otra edición hecha en esta misma pantalla.
     if(cqSame({obras:obrasConfig,constructores:constructoresConfig},desired)){
       obrasConfig=cqClone(saved.obras);constructoresConfig=cqClone(saved.constructores);
-      try{localStorage.setItem('mano_obra_config',JSON.stringify(obrasConfig));
-          localStorage.setItem('mano_obra_constructores',JSON.stringify(constructoresConfig));}catch(_){}
+      try{cqAvanceLocalSet('mano_obra_config',JSON.stringify(obrasConfig));
+          cqAvanceLocalSet('mano_obra_constructores',JSON.stringify(constructoresConfig));}catch(_){}
     }
   });
   cqConfigWriteQueue=task.catch(()=>{});
@@ -5197,6 +5372,8 @@ async function cqWriteObraRemote(id,snapshot,token){
     if(!cqFirebaseWriteAllowed()) throw new Error('Firebase todavía no terminó de cargar.');
     if(!cqRemoteObraBaselines.has(id)) throw new Error('No se verificó la obra '+id+' en Firebase.');
     const base=cqClone(cqRemoteObraBaselines.get(id));
+    if(base===null&&cqAvanceCopiasProtegidas.has('mano_obra_'+id))
+      throw new Error('La copia local de esta obra es incompatible y no hay un documento confirmado en Firebase. No se enviará una plantilla provisional.');
     const ref=window._doc(window._db,'obras',id);
     let saved;
     await window._runTransaction(window._db,async tr=>{
@@ -5208,6 +5385,8 @@ async function cqWriteObraRemote(id,snapshot,token){
       tr.set(ref,saved);
     });
     cqRemoteObraBaselines.set(id,cqClone(saved));
+    cqAvanceConfirmarCopia('mano_obra_'+id);
+    if(obrasConfig[0]?.id===id)cqAvanceConfirmarCopia('simon_state');
     cqScheduleAtrasosPublish(id);
     cqClearObraDirtyIf(id,token);
     // Incluye cambios de otras sesiones sin descartar ediciones locales posteriores.
@@ -5217,7 +5396,7 @@ async function cqWriteObraRemote(id,snapshot,token){
         const combined=cqThreeWay(desired,latest,saved,'obra '+id);
         estadosObras[id]=combined;
         if(curObraId===id) state=combined;
-        localStorage.setItem('mano_obra_'+id,JSON.stringify(combined));
+        cqAvanceLocalSet('mano_obra_'+id,JSON.stringify(combined));
       }catch(e){console.info('Los cambios posteriores siguen pendientes',id,e.message);}
     }
   });
@@ -5290,7 +5469,8 @@ async function cqCrearObraEnFirebase(newMeta,newState,recuperarHuerfana=false){
 async function cqFlushPendingLocalToFirebase(){return {disabled:true};}
 
 // ─── MODO FIREBASE / PRUEBA LOCAL ───────────────────────────────────────
-let firebaseModeEnabled = localStorage.getItem('mano_obra_firebase_mode') !== 'off';
+const cqAvanceModoGuardado=cqAvanceLocalGet('mano_obra_firebase_mode');
+let firebaseModeEnabled = !cqAvanceLecturasFallidas.has('mano_obra_firebase_mode')&&cqAvanceModoGuardado!=='off';
 function isFirebaseEnabled(){ return firebaseModeEnabled; }
 function updateFirebaseModeUI(){
   const btn = document.getElementById('firebase-toggle-btn');
@@ -5310,14 +5490,17 @@ function toggleFirebaseMode(){
     const ok = confirm('¿Activar MODO PRUEBA?\n\nDesde ahora este archivo NO leerá ni guardará en Firebase. Los cambios quedarán solo en este dispositivo.');
     if(!ok) return;
     firebaseModeEnabled = false;
-    localStorage.setItem('mano_obra_firebase_mode','off');
+    const modoGuardado=cqAvanceLocalSet('mano_obra_firebase_mode','off');
     updateFirebaseModeUI();
-    alert('Modo prueba activado. Podés modificar sin afectar Firebase ni el archivo real.');
+    alert(modoGuardado?'Modo prueba activado. Podés modificar sin afectar Firebase ni el archivo real.':'Modo prueba activado sólo en esta sesión: no se pudo recordar OFF. No recargues si querés mantener el modo prueba.');
   } else {
     const ok = confirm('¿Volver a FIREBASE ON?\n\nLa app volverá a leer y guardar los datos reales de Firebase.');
     if(!ok) return;
+    if(!cqAvanceLocalSet('mano_obra_firebase_mode','on')){
+      alert('No se pudo recordar el modo ON. Se mantiene MODO PRUEBA por seguridad; recuperá espacio y volvé a intentar.');
+      return;
+    }
     firebaseModeEnabled = true;
-    localStorage.setItem('mano_obra_firebase_mode','on');
     updateFirebaseModeUI();
     location.reload();
   }
@@ -5330,11 +5513,11 @@ let lastCommittedSnapshot = null;
 let suppressHistory = false;
 let manualRestorePoint = null;
 let sessionStartSnapshot = null;
-let historyFirebaseBlockUntil = parseInt(localStorage.getItem('mano_obra_history_block_until') || '0', 10) || 0;
+let historyFirebaseBlockUntil = parseInt(cqAvanceLocalGet('mano_obra_history_block_until') || '0', 10) || 0;
 const HISTORY_LIMIT = 100;
 function blockFirebaseHistoryRead(ms=15000){
   historyFirebaseBlockUntil = Date.now() + ms;
-  localStorage.setItem('mano_obra_history_block_until', String(historyFirebaseBlockUntil));
+  cqAvanceLocalSet('mano_obra_history_block_until', String(historyFirebaseBlockUntil));
 }
 function isFirebaseHistoryBlocked(){ return Date.now() < historyFirebaseBlockUntil; }
 function deepClone(obj){ return JSON.parse(JSON.stringify(obj)); }
@@ -5423,10 +5606,10 @@ function applySnapshot(snap, writeFirebase=true){
   estadosObras = deepClone(snap.estadosObras || {});
   if(!estadosObras[curObraId]) estadosObras[curObraId] = normalizeState(null, currentObra());
   state = estadosObras[curObraId];
-  localStorage.setItem('mano_obra_config', JSON.stringify(obrasConfig));
-  localStorage.setItem('mano_obra_constructores', JSON.stringify(constructoresConfig));
-  localStorage.setItem('mano_obra_actual', curObraId);
-  Object.keys(estadosObras).forEach(id=>localStorage.setItem('mano_obra_'+id, JSON.stringify(estadosObras[id])));
+  let localOk=cqAvanceLocalSet('mano_obra_config', JSON.stringify(obrasConfig));
+  if(!cqAvanceLocalSet('mano_obra_constructores', JSON.stringify(constructoresConfig)))localOk=false;
+  cqAvanceLocalSet('mano_obra_actual',curObraId);
+  Object.keys(estadosObras).forEach(id=>{if(!cqAvanceLocalSet('mano_obra_'+id,JSON.stringify(estadosObras[id])))localOk=false;});
   renderObraSwitch(); renderKPIs(); renderSemanas();
   currentConstructorId = snap.currentConstructorId || currentObra()?.constructorId || null;
   if(snap.currentScreen === 'home') showHome();
@@ -5445,6 +5628,7 @@ function applySnapshot(snap, writeFirebase=true){
       ...Object.keys(estadosObras).map(id=>cqWriteObraRemote(id,estadosObras[id],obraTokens[id]))
     ]).then(()=>{ markSaved(); blockFirebaseHistoryRead(3000); }).catch(e=>{ console.warn('Firebase history restore error', e); markError(); });
   }
+  if(!localOk&&!(writeFirebase&&isFirebaseEnabled()&&window._dbReady))cqAvanceAvisarNoGuardado('mano_obra_config');
   suppressHistory = false;
   return true;
 }
@@ -5491,7 +5675,8 @@ function restoreManualPoint(){
 function persistConfig(){
   if(isFirebaseEnabled() && !cqFirebaseWriteAllowed()){cqProtectWrite('config');return;}
   normalizeObrasConfig();
-  localStorage.setItem('mano_obra_config', JSON.stringify(obrasConfig));
+  const localOk=cqAvanceLocalSet('mano_obra_config', JSON.stringify(obrasConfig));
+  const consOk=!cqAvanceFallosLocales.has('mano_obra_constructores');
   const token=cqMarkConfigDirty();
   _cqConfigRevision++;
   recordMutationForHistory();
@@ -5501,9 +5686,12 @@ function persistConfig(){
     cqWriteConfigRemote(snapshot,token)
       .then(markSaved)
       .catch(cqSaveFailed);
-  } else {
+  } else if(localOk&&consOk) {
     markLocal();
+  }else{
+    cqAvanceAvisarNoGuardado('mano_obra_config');
   }
+  return localOk&&consOk;
 }
 var cqAtrasoCalcMeta=null,cqAtrasoCachedBase=null;
 function currentObra(){ return cqAtrasoCalcMeta || obrasConfig.find(o=>o.id===curObraId) || obrasConfig[0]; }
@@ -5530,10 +5718,10 @@ function persist() {
   }
   state._cqUpdatedAt=Date.now();
   estadosObras[id] = state;
-  localStorage.setItem('mano_obra_actual', id);
-  localStorage.setItem('mano_obra_'+id, JSON.stringify(state));
+  cqAvanceLocalSet('mano_obra_actual', id);
+  const localOk=cqAvanceLocalSet('mano_obra_'+id, JSON.stringify(state));
   // Mantiene compatibilidad con tu versión anterior para la primera obra.
-  if(id === obrasConfig[0].id) localStorage.setItem('simon_state', JSON.stringify(state));
+  if(id === obrasConfig[0].id) cqAvanceLocalSet('simon_state', JSON.stringify(state));
   const token=cqMarkObraDirty(id);
   recordCurrentObraMutationForHistory();
   if(isFirebaseEnabled() && window._dbReady) {
@@ -5542,9 +5730,12 @@ function persist() {
     cqWriteObraRemote(id,snapshot,token)
       .then(markSaved)
       .catch(cqSaveFailed);
-  } else {
+  } else if(localOk) {
     markLocal();
+  }else{
+    cqAvanceAvisarNoGuardado('mano_obra_'+id);
   }
+  return localOk;
 }
 
 
@@ -5579,7 +5770,7 @@ function normalizeConstructoresConfig(){
       if(c) o.constructorId=c.id;
     }
   });
-  localStorage.setItem('mano_obra_constructores', JSON.stringify(constructoresConfig));
+  cqAvanceLocalSet('mano_obra_constructores', JSON.stringify(constructoresConfig));
 }
 function currentConstructor(){ return constructoresConfig.find(c=>c.id===currentObra()?.constructorId) || constructoresConfig[0]; }
 function getConstructorObras(cid){ return obrasConfig.filter(o=>o.constructorId===cid); }
@@ -5716,7 +5907,7 @@ function moveObra(idx,dir){
 function switchObra(id){
   if(currentScreen==='obra') cqFlushAvancePersist();
   curObraId = id;
-  localStorage.setItem('mano_obra_actual', curObraId);
+  cqAvanceLocalSet('mano_obra_actual', curObraId);
   state = estadosObras[curObraId] || normalizeState(null, currentObra());
   estadosObras[curObraId] = state;
   renderObraSwitch();
@@ -5780,12 +5971,18 @@ function cqCheckpointAvanceLocal(){
   state._cqUpdatedAt=Date.now();
   estadosObras[id]=state;
   _cqLocallyTouchedObras.add(id);
+  let localOk=false;
   try{
-    localStorage.setItem('mano_obra_actual',id);
-    localStorage.setItem('mano_obra_'+id,JSON.stringify(state));
-    if(obrasConfig[0] && id===obrasConfig[0].id) localStorage.setItem('simon_state',JSON.stringify(state));
-  }catch(e){ console.warn('Checkpoint local de avance',e); }
+    cqAvanceLocalSet('mano_obra_actual',id);
+    localOk=cqAvanceLocalSet('mano_obra_'+id,JSON.stringify(state));
+    if(obrasConfig[0] && id===obrasConfig[0].id) cqAvanceLocalSet('simon_state',JSON.stringify(state));
+  }catch(e){console.warn('Checkpoint local de avance',e);}
   cqMarkObraDirty(id);
+  if(!localOk&&isFirebaseEnabled()&&cqFirebaseWriteAllowed()&&_cqAvancePersistDirty){
+    cqFlushAvancePersist();
+  }else if(!localOk&&!isFirebaseEnabled()){
+    cqAvanceAvisarNoGuardado('mano_obra_'+id);
+  }
 }
 
 function cqScheduleAvancePersist(delay=750){
@@ -7822,7 +8019,7 @@ async function refreshReporteAvanceFirebase(){
     setFirebaseStatus('sync','Reporte: actualizando...');
     for(const o of obrasConfig){
       const snap=await window._getDoc(window._doc(window._db,'obras',o.id));
-      if(snap.exists()){estadosObras[o.id]=normalizeState(snap.data(),o);localStorage.setItem('mano_obra_'+o.id,JSON.stringify(estadosObras[o.id]));}
+      if(snap.exists()){estadosObras[o.id]=normalizeState(snap.data(),o);cqAvanceLocalSet('mano_obra_'+o.id,JSON.stringify(estadosObras[o.id]));}
     }
     state=estadosObras[curObraId]||state;
     setFirebaseStatus('ok','Reporte actualizado');
@@ -8299,15 +8496,15 @@ function grpClass(num) {
 
 
 // ── MULTIUSUARIO / ÚLTIMA SINCRONIZACIÓN ─────────────────────────────────
-const AVANCE_CLIENT_ID = localStorage.getItem('avance_client_id') || ('avance_' + Math.random().toString(36).slice(2) + Date.now().toString(36));
-localStorage.setItem('avance_client_id', AVANCE_CLIENT_ID);
+const AVANCE_CLIENT_ID = cqAvanceLocalGet('avance_client_id') || ('avance_' + Math.random().toString(36).slice(2) + Date.now().toString(36));
+cqAvanceLocalSet('avance_client_id', AVANCE_CLIENT_ID);
 function getAvanceUserName(){
-  return localStorage.getItem('avance_user_name') || 'CQ';
+  return cqAvanceLocalGet('avance_user_name') || 'CQ';
 }
-let avanceUserName = localStorage.getItem('avance_user_name') || '';
+let avanceUserName = cqAvanceLocalGet('avance_user_name') || '';
 function ensureAvanceUserName(){
-  const name = localStorage.getItem('avance_user_name') || 'CQ';
-  localStorage.setItem('avance_user_name', name);
+  const name = cqAvanceLocalGet('avance_user_name') || 'CQ';
+  cqAvanceLocalSet('avance_user_name', name);
   return name;
 }
 async function updateLastSyncAvance(action='guardó cambios'){
@@ -8364,8 +8561,9 @@ function cqScheduleMetaSync(action='guardó cambios'){
 }
 persist = function(){
   _cqLocallyTouchedObras.add(curObraId);
-  _persistAvanceOriginalForMeta();
+  const localOk=_persistAvanceOriginalForMeta();
   cqScheduleMetaSync('guardó cambios');
+  return localOk;
 };
 const _persistConfigAvanceOriginalForMeta = persistConfig;
 persistConfig = async function(){
@@ -8476,7 +8674,9 @@ async function cqReadRemoteObra(meta, idx=0){
       cqRemoteObraBaselines.set(id,cqClone(rawRemote));
       const remote=normalizeState(rawRemote,meta);
       estadosObras[id]=remote;
-      try{ localStorage.setItem('mano_obra_'+id,JSON.stringify(remote)); }catch(e){}
+      cqAvanceConfirmarCopia('mano_obra_'+id);
+      if(obrasConfig[0]?.id===id)cqAvanceConfirmarCopia('simon_state');
+      try{ cqAvanceLocalSet('mano_obra_'+id,JSON.stringify(remote)); }catch(e){}
     }else{
       // Obra nueva aún sin documento: no se inventan avances en Firebase.
       cqRemoteObraBaselines.set(id,null);
@@ -8607,6 +8807,13 @@ async function initApp() {
     return;
   }
   if(_cqInitialSyncRunning || _cqForegroundSyncDone) return;
+  if(!cqAvancePendientesAntiguosAislados){
+    cqAvancePendientesAntiguosAislados=cqDiscardOldPending();
+    if(!cqAvancePendientesAntiguosAislados){
+      cqSyncErrorText='No hay espacio para aislar las marcas locales de cambios anteriores. Se conservaron para no perderlas. Recuperá espacio antes de reintentar.';
+      cqShowFirebaseGate();markError();return;
+    }
+  }
   _cqInitialSyncRunning=true;
   setFirebaseStatus('Firebase: leyendo…','sync');
 
@@ -8624,16 +8831,19 @@ async function initApp() {
       throw new Error('Firebase contiene el listado de demostración. Se canceló la carga para proteger tus avances.');
     obrasConfig=cqClone(data.obras);
       if(Array.isArray(data.constructores)) constructoresConfig=data.constructores;
+      cqAvanceConfirmarCopia('mano_obra_config');
+      cqAvanceConfirmarCopia('mano_obra_constructores');
+      cqAvanceConfirmarCopia('mano_obra_actual');
       normalizeConstructoresConfig();
       normalizeObrasConfig();
       cqRemoteConfigBaseline=cqClone({obras:obrasConfig,constructores:constructoresConfig});
       try{
-        localStorage.setItem('mano_obra_config',JSON.stringify(obrasConfig));
-        localStorage.setItem('mano_obra_constructores',JSON.stringify(constructoresConfig));
+        cqAvanceLocalSet('mano_obra_config',JSON.stringify(obrasConfig));
+        cqAvanceLocalSet('mano_obra_constructores',JSON.stringify(constructoresConfig));
       }catch(e){}
       if(!obrasConfig.find(o=>o.id===curObraId)){
         curObraId=obrasConfig[0].id;
-        localStorage.setItem('mano_obra_actual',curObraId);
+        cqAvanceLocalSet('mano_obra_actual',curObraId);
       }
 
     // Prioriza la obra que esté seleccionada AHORA, no la que estaba al iniciar.
@@ -8695,7 +8905,7 @@ function cqShowFirebaseGate(){
 document.addEventListener('DOMContentLoaded', () => {
   initApp();
   // Firebase arranca después de pintar la pantalla local.
-  if(localStorage.getItem('mano_obra_firebase_mode') !== 'off') {
+  if(isFirebaseEnabled()) {
     setTimeout(() => { if(window.loadFirebaseModule) window.loadFirebaseModule(); }, 250);
   }
 });

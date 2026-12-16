@@ -2127,6 +2127,52 @@ html body #cq-startup-splash .cq-splash-dots{display:none!important;}
 </div>
 
 <div class="view" id="view-config"><div class="config-grid"><div><div class="sec-ttl"><span>Obras</span><button class="btn-sm" onclick="openObraModal()">＋ Agregar obra</button></div><div class="card"><div id="obras-config"></div></div></div><div><div class="sec-ttl"><span>Subrubros por categoría</span></div><div id="subrubros-config"></div></div></div></div>
+<script id="cq-gastos-memoria-segura">
+/* CQ: la persistencia local y Firebase son operaciones independientes.
+   Sin cambiar claves, estados, esquema, cálculo, rutas o reglas de sync.
+   No se borra memoria automáticamente. */
+const cqGastosFallosLocales=new Set();
+let cqGastosUsuarioVolatil='';
+let cqGastosReintentoId='';
+let cqGastosGuardandoSinCopia=false,cqGastosMasivoGuardando=false;
+function cqGastosMostrarMemoria(){
+  try{
+    const dot=document.getElementById('sync-status');
+    if(!dot)return;
+    let badge=document.getElementById('cq-gastos-alerta-memoria');
+    if(!badge&&cqGastosFallosLocales.size){
+      badge=document.createElement('button');
+      badge.type='button';badge.id='cq-gastos-alerta-memoria';
+      badge.textContent='⚠';badge.setAttribute('aria-label','Almacenamiento local limitado');
+      badge.title='Memoria local limitada · tocar para ver el aviso';
+      badge.style.cssText='flex:0 0 auto;background:#fff1ce;color:#855809;border:1px solid #e2ad4e;border-radius:6px;padding:1px 5px;min-height:20px;font-size:12px;font-weight:900;cursor:pointer';
+      badge.addEventListener('click',()=>alert('El navegador no pudo leer o guardar alguna copia local de Gastos. La confirmación de Firebase se controla por separado. Si hay una operación no confirmada, no cierres ni recargues la app hasta verificarla. Para diagnóstico usá Recuperar acceso en el index.'));
+      dot.insertAdjacentElement('afterend',badge);
+    }
+    if(badge)badge.hidden=!cqGastosFallosLocales.size;
+  }catch(_){}
+}
+function cqGastosFalloLocal(k,e){
+  if(!cqGastosFallosLocales.has(k))console.warn('Gastos · almacenamiento local no disponible',k,e);
+  cqGastosFallosLocales.add(k);cqGastosMostrarMemoria();
+}
+function cqGastosLocalGet(k){
+  try{return window.localStorage.getItem(k);}
+  catch(e){cqGastosFalloLocal(k,e);return null;}
+}
+function cqGastosLocalSet(k,v){
+  try{
+    window.localStorage.setItem(k,v);
+    if(cqGastosFallosLocales.delete(k))cqGastosMostrarMemoria();
+    return true;
+  }catch(e){cqGastosFalloLocal(k,e);return false;}
+}
+function cqGastosRemotoDisponible(){return !!(window._dbReady&&modoFirebase);}
+function cqGastosAvisarNoGuardado(txt){
+  setSyncStatus('Sin copia local · operación no confirmada','err');
+  alert(txt||'No se pudo guardar localmente y Firebase no está disponible. No se confirmó la operación. Conservá la pantalla y recuperá espacio o conexión antes de continuar.');
+}
+</script>
 <script>
 const DEFAULT_OBRAS=[{id:'oficina',label:'Oficina',short:'Oficina'},{id:'l12_mz93',label:'L12 Mz93 (Nelson)',short:'L12/N'},{id:'l13_mz93',label:'L13 Mz93 (Nelson)',short:'L13/N'},{id:'l7_mz100',label:'L7 Mz100 (José)',short:'L7/J'},{id:'l6_mz92',label:'L6 Mz92 (Gabi)',short:'L6/G'},{id:'l18_mz78',label:'L18 Mz78 (Ramón)',short:'L18/R'},{id:'l5_mz98',label:'L5 Mz98 (Ramón)',short:'L5/R'},{id:'l27_mz99',label:'L27 Mz99',short:'L27'},{id:'l14_mz103',label:'L14 Mz103',short:'L14'},{id:'l2_mz99',label:'L2 Mz99',short:'L2'},{id:'l27_mz77',label:'L27 Mz77',short:'L27/77'}];
 const DEFAULT_CAT_LABELS={lote:'Lote + Servicios + Impuestos',arq:'Arquitectura',mat:'Materiales',mo:'Mano de obra',ext:'Mano de obra extras',ofi:'Oficina / gastos generales'};
@@ -2185,7 +2231,7 @@ async function cqGuardarReglasGlobalesEnFirebase(data){
   }catch(e){console.warn('No se pudieron sincronizar las reglas financieras',e)}
   finally{cqGuardandoReglasGlobales=false}
 }
-let config=loadConfig();let state={};let curObra=localStorage.getItem('gastos_cur_obra')||config.obras[0]?.id||'obra_1';if(!config.obras.find(o=>o.id===curObra))curObra=config.obras[0]?.id||'obra_1';let unsubConfig=null;let unsubObra=null;let applyingRemote=false;let suppressRemoteUntil=0;let modoFirebase=true;
+let config=loadConfig();let state={};let curObra=cqGastosLocalGet('gastos_cur_obra')||config.obras[0]?.id||'obra_1';if(!config.obras.find(o=>o.id===curObra))curObra=config.obras[0]?.id||'obra_1';let unsubConfig=null;let unsubObra=null;let applyingRemote=false;let suppressRemoteUntil=0;let modoFirebase=true;
 function updateModoFirebaseBtn(){const b=document.getElementById('btn-modo-firebase');if(b)b.textContent=modoFirebase?'🟢 Firebase ON':'🟠 Modo prueba';}
 function toggleModoFirebase(){modoFirebase=!modoFirebase;updateModoFirebaseBtn();if(!modoFirebase){if(unsubConfig){unsubConfig();unsubConfig=null;}if(unsubObra){unsubObra();unsubObra=null;}setSyncStatus('Modo prueba');}else{setSyncStatus('Firebase: conectando...');startFirebaseSync();}}
 
@@ -2224,12 +2270,12 @@ Object.keys(DEFAULT_SUBRUBROS).forEach(cat=>{
   if(!Array.isArray(c.subrubros[cat]))c.subrubros[cat]=[...DEFAULT_SUBRUBROS[cat]];
 });
 Object.keys(c.subrubros).forEach(cat=>{if(Array.isArray(c.subrubros[cat]))c.subrubros[cat].sort((a,b)=>String(a).localeCompare(String(b),'es',{sensitivity:'base'}));});if(!c.obras.some(o=>o.id==='oficina'))c.obras.unshift({id:'oficina',label:'Oficina',short:'Oficina'});return cqAplicarReglasGlobalesIniciales(c)}
-function loadConfig(){try{return normalizeConfig(JSON.parse(localStorage.getItem('gastos_config')||'null')||{obras:DEFAULT_OBRAS,subrubros:DEFAULT_SUBRUBROS})}catch(e){return normalizeConfig({obras:DEFAULT_OBRAS,subrubros:DEFAULT_SUBRUBROS})}}
+function loadConfig(){try{return normalizeConfig(JSON.parse(cqGastosLocalGet('gastos_config')||'null')||{obras:DEFAULT_OBRAS,subrubros:DEFAULT_SUBRUBROS})}catch(e){return normalizeConfig({obras:DEFAULT_OBRAS,subrubros:DEFAULT_SUBRUBROS})}}
 function getDefaultTC(){return parseFloat(config.defaultTC)||1400}
-function setDefaultTC(tc){tc=parseFloat(tc);if(!isNaN(tc)&&tc>0){config.defaultTC=tc;localStorage.setItem('gastos_config',JSON.stringify(config));if(window._dbReady)persistConfig();}}
+function setDefaultTC(tc){tc=parseFloat(tc);if(!isNaN(tc)&&tc>0){config.defaultTC=tc;cqGastosLocalSet('gastos_config',JSON.stringify(config));if(window._dbReady)persistConfig();}}
 function emptyState(){return{gastos:[],financiero:{venta:0,ventaMes:'',cuotas:0,cuotasDetalle:[],comision:0,comisionModo:'auto',comisionPct:2.5,comisionManual:0,unidades:{A:{etapa:'',fechaVenta:''},B:{etapa:'',fechaVenta:''}},acuerdosMO:{mo:{monto:0,moneda:'usd',tc:1400},ext:{}}}}}
 function dbKey(id){return'gastos_'+id}function getS(){if(!state[curObra])state[curObra]=emptyState();if(curObra==='oficina'&&Array.isArray(state[curObra].gastos)){state[curObra].gastos.forEach(g=>{if(g.cat!=='ofi')g.cat='ofi';});}return state[curObra]}
-function initLocal(){config.obras.forEach(o=>{try{const loaded=JSON.parse(localStorage.getItem(dbKey(o.id))||'null');state[o.id]=migrateState(loaded||emptyState())}catch(e){state[o.id]=emptyState()}})}
+function initLocal(){config.obras.forEach(o=>{try{const loaded=JSON.parse(cqGastosLocalGet(dbKey(o.id))||'null');state[o.id]=migrateState(loaded||emptyState())}catch(e){state[o.id]=emptyState()}})}
 function inferCatBySubrubro(subrubro,currentCat){
   const sub=String(subrubro||'').trim();
   if(!sub||currentCat==='ofi'||String(currentCat||'').startsWith('cqcat_'))return currentCat;
@@ -2274,17 +2320,23 @@ function migrateState(s){
 
 function setSyncStatus(txt,cls=''){const el=document.getElementById('sync-status');if(el){el.title=txt;el.className='sync-dot '+(cls==='ok'?'ok':cls==='err'?'err':'')}}
 function persistConfig(){
-  localStorage.setItem('gastos_config',JSON.stringify(config));
+  const localOk=cqGastosLocalSet('gastos_config',JSON.stringify(config));
   if(window._dbReady&&modoFirebase){
     suppressRemoteUntil=Date.now()+1500;
     const payload=JSON.parse(JSON.stringify({...config,updatedAt:new Date().toISOString()}));
-    window._setDoc(window._doc(window._db,'config','app'),payload).then(()=>setSyncStatus('Firebase: guardado','ok')).catch(e=>{console.warn(e);setSyncStatus('Firebase: error','err')});
+    window._setDoc(window._doc(window._db,'config','app'),payload).then(()=>setSyncStatus('Firebase: guardado','ok')).catch(e=>{
+      console.warn(e);setSyncStatus('Firebase: error','err');
+      if(!localOk)cqGastosAvisarNoGuardado('No se pudo confirmar la configuración en Firebase ni guardar una copia local. No recargues hasta verificar el cambio.');
+    });
+  }else if(!localOk){
+    cqGastosAvisarNoGuardado('La configuración cambió en pantalla, pero no pudo guardarse localmente ni confirmarse en Firebase. No recargues hasta recuperar el acceso.');
   }
+  return localOk;
 }
 function persist(){
   const s=getS();
-  localStorage.setItem('gastos_cur_obra',curObra);
-  localStorage.setItem(dbKey(curObra),JSON.stringify(s));
+  cqGastosLocalSet('gastos_cur_obra',curObra);
+  const localOk=cqGastosLocalSet(dbKey(curObra),JSON.stringify(s));
   if(window._dbReady&&modoFirebase){
     setSyncStatus('Firebase: guardando...');
     // IMPORTANTE: los gastos pueden ser modificados desde Caja Chica, Caja Gerencia,
@@ -2294,10 +2346,16 @@ function persist(){
     const payload=JSON.parse(JSON.stringify({...resto,updatedAt:new Date().toISOString()}));
     window._setDoc(window._doc(window._db,'gastos',curObra),payload,{merge:true})
       .then(()=>setSyncStatus('Firebase: guardado','ok'))
-      .catch(e=>{console.warn(e);setSyncStatus('Firebase: error','err')});
-  } else {
+      .catch(e=>{
+        console.warn(e);setSyncStatus('Firebase: error','err');
+        if(!localOk)cqGastosAvisarNoGuardado('No se pudieron confirmar los cambios en Firebase ni guardar una copia local. No recargues hasta verificar el cambio.');
+      });
+  } else if(localOk) {
     setSyncStatus('Firebase: local');
+  }else{
+    cqGastosAvisarNoGuardado('Los cambios se conservan en pantalla, pero no hay copia local ni confirmación de Firebase. No recargues hasta recuperar el acceso.');
   }
+  return localOk;
 }
 
 // CQ 22/10/2026 — escritura concurrente por ID, sin transacciones.
@@ -2308,7 +2366,7 @@ async function cqPersistGastoUpsert(obraId,gasto){
   if(!obraId||!gasto)return;
   if(!(window._dbReady&&modoFirebase)){
     setSyncStatus('Firebase: local');
-    return;
+    return false;
   }
   const id=String(gasto.id||'').trim();
   if(!id)throw new Error('Movimiento sin ID');
@@ -2320,15 +2378,17 @@ async function cqPersistGastoUpsert(obraId,gasto){
   state[obraId].gastosItems=(state[obraId].gastosItems&&typeof state[obraId].gastosItems==='object')?state[obraId].gastosItems:{};
   state[obraId].gastosItems[id]=limpio;
   state[obraId]=migrateState(state[obraId]);
-  localStorage.setItem(dbKey(obraId),JSON.stringify(state[obraId]));
+  cqGastosLocalSet(dbKey(obraId),JSON.stringify(state[obraId]));
+  // El await anterior confirmó Firebase; una copia local fallida no cambia ese resultado.
   setSyncStatus('Firebase: guardado','ok');
+  return true;
 }
 
 async function cqPersistGastoDelete(obraId,id){
   if(!obraId||!id)return;
   if(!(window._dbReady&&modoFirebase)){
     setSyncStatus('Firebase: local');
-    return;
+    return false;
   }
   id=String(id);
   const ref=window._doc(window._db,'gastos',obraId);
@@ -2340,8 +2400,10 @@ async function cqPersistGastoDelete(obraId,id){
   state[obraId].gastosItems=(state[obraId].gastosItems&&typeof state[obraId].gastosItems==='object')?state[obraId].gastosItems:{};
   state[obraId].gastosItems[id]=tomb;
   state[obraId]=migrateState(state[obraId]);
-  localStorage.setItem(dbKey(obraId),JSON.stringify(state[obraId]));
+  cqGastosLocalSet(dbKey(obraId),JSON.stringify(state[obraId]));
+  // El await anterior confirmó Firebase; una copia local fallida no cambia ese resultado.
   setSyncStatus('Firebase: guardado','ok');
+  return true;
 }
 async function loadFromFirebase(){
   if(!window._dbReady||!modoFirebase)return;
@@ -2350,13 +2412,13 @@ async function loadFromFirebase(){
     const conf=await window._getDoc(window._doc(window._db,'config','app'));
     if(conf.exists()){
       const data=conf.data();
-      if(data.obras&&data.subrubros){config=normalizeConfig({...config,...data,obras:data.obras,subrubros:data.subrubros,categoryLabels:data.categoryLabels,defaultTC:data.defaultTC,finRules:(data.finRules&&typeof data.finRules==='object')?data.finRules:(config.finRules||{}),finRulesPresetVersion:data.finRulesPresetVersion||''});localStorage.setItem('gastos_config',JSON.stringify(config));await cqGuardarReglasGlobalesEnFirebase(data);await cqMigrarArchivoCompartido(data);}
+      if(data.obras&&data.subrubros){config=normalizeConfig({...config,...data,obras:data.obras,subrubros:data.subrubros,categoryLabels:data.categoryLabels,defaultTC:data.defaultTC,finRules:(data.finRules&&typeof data.finRules==='object')?data.finRules:(config.finRules||{}),finRulesPresetVersion:data.finRulesPresetVersion||''});cqGastosLocalSet('gastos_config',JSON.stringify(config));await cqGuardarReglasGlobalesEnFirebase(data);await cqMigrarArchivoCompartido(data);}
     }
     // CQ 23/08/2026 — ahorro de lecturas: al iniciar sólo leer la obra activa.
     // Las demás conservan su cache local y se actualizan al seleccionarlas mediante subscribeObra().
     if(curObra){
       const snap=await window._getDoc(window._doc(window._db,'gastos',curObra));
-      if(snap.exists()){state[curObra]=migrateState(snap.data());localStorage.setItem(dbKey(curObra),JSON.stringify(state[curObra]));}
+      if(snap.exists()){state[curObra]=migrateState(snap.data());cqGastosLocalSet(dbKey(curObra),JSON.stringify(state[curObra]));}
       else if(!state[curObra])state[curObra]=emptyState();
     }
     config.obras.forEach(o=>{if(!state[o.id])state[o.id]=emptyState()});
@@ -2379,7 +2441,7 @@ function subscribeConfig(){
     if(!(data.obras&&data.subrubros))return;
     void cqMigrarArchivoCompartido(data);
     config=normalizeConfig({...config,...data,obras:data.obras,subrubros:data.subrubros,categoryLabels:data.categoryLabels,defaultTC:data.defaultTC,finRules:(data.finRules&&typeof data.finRules==='object')?data.finRules:(config.finRules||{}),finRulesPresetVersion:data.finRulesPresetVersion||''});
-    localStorage.setItem('gastos_config',JSON.stringify(config));
+    cqGastosLocalSet('gastos_config',JSON.stringify(config));
     if(data.finRulesPresetVersion!==CQ_REGLAS_GLOBALES_VERSION)void cqGuardarReglasGlobalesEnFirebase(data);
     if(!config.obras.find(o=>o.id===curObra))curObra=config.obras[0]?.id;
     config.obras.forEach(o=>{if(!state[o.id])state[o.id]=emptyState()});
@@ -2394,7 +2456,7 @@ function subscribeObra(){
     if(!snap.exists())return;
     applyingRemote=true;
     state[curObra]=migrateState(snap.data());
-    localStorage.setItem(dbKey(curObra),JSON.stringify(state[curObra]));
+    cqGastosLocalSet(dbKey(curObra),JSON.stringify(state[curObra]));
     setSyncStatus('Firebase: actualizado','ok');
     renderAll();
     applyingRemote=false;
@@ -2474,7 +2536,7 @@ async function backupNow(kind='manual'){
     const id=(kind==='auto')?backupDateKey(d):backupTimestampKey(d);
     const payload=await buildRemoteBackupPayload(kind);
     await window._setDoc(window._doc(window._db,'gastos_backups',id),payload);
-    localStorage.setItem('gastos_last_auto_backup',backupDateKey(d));
+    cqGastosLocalSet('gastos_last_auto_backup',backupDateKey(d));
     setSyncStatus('Backup guardado','ok');
     if(kind!=='auto')alert('Backup guardado correctamente.');
     cleanupOldBackups();
@@ -2499,7 +2561,7 @@ async function ensureDailyBackup(){
       // o retorno a la aplicación, aunque el backup de hoy ya existiera.
       cleanupOldBackups();
     }
-    localStorage.setItem('gastos_last_auto_backup',todayKey);
+    cqGastosLocalSet('gastos_last_auto_backup',todayKey);
   }catch(e){console.warn('Daily backup error',e);}
 }
 async function getBackupList(){
@@ -2616,11 +2678,11 @@ async function restoreBackup(id){
     state=b.state||{};
     curObra=b.curObra||config.obras[0]?.id||curObra;
 
-    localStorage.setItem('gastos_config',JSON.stringify(config));
-    localStorage.setItem('gastos_cur_obra',curObra);
+    cqGastosLocalSet('gastos_config',JSON.stringify(config));
+    cqGastosLocalSet('gastos_cur_obra',curObra);
     config.obras.forEach(o=>{
       if(!state[o.id])state[o.id]=emptyState();
-      localStorage.setItem(dbKey(o.id),JSON.stringify(state[o.id]));
+      cqGastosLocalSet(dbKey(o.id),JSON.stringify(state[o.id]));
     });
 
     await window._setDoc(
@@ -2664,7 +2726,8 @@ async function borrarTodosLosGastosDeOficinaFirebase(){
     setSyncStatus('Borrando Oficina...');
     if(!state[officeId]) state[officeId]=emptyState();
     state[officeId].gastos=[];
-    localStorage.setItem(dbKey(officeId),JSON.stringify(state[officeId]));
+    const localOk=cqGastosLocalSet(dbKey(officeId),JSON.stringify(state[officeId]));
+    if(!localOk&&!window._dbReady){cqGastosAvisarNoGuardado();return;}
 
     if(window._dbReady){
       await window._setDoc(window._doc(window._db,'gastos',officeId),JSON.parse(JSON.stringify({
@@ -2699,7 +2762,8 @@ async function cargarOficinaAbrMayJun2026(){
     if(!state[officeId]) state[officeId]=emptyState();
     state[officeId].gastos=JSON.parse(JSON.stringify(OFICINA_ABR_MAY_JUN_2026));
     state[officeId].financiero=state[officeId].financiero||emptyState().financiero;
-    localStorage.setItem(dbKey(officeId),JSON.stringify(state[officeId]));
+    const localOk=cqGastosLocalSet(dbKey(officeId),JSON.stringify(state[officeId]));
+    if(!localOk&&!cqGastosRemotoDisponible()){cqGastosAvisarNoGuardado();return;}
 
     if(window._dbReady&&modoFirebase){
       await window._setDoc(window._doc(window._db,'gastos',officeId),JSON.parse(JSON.stringify({
@@ -2709,7 +2773,7 @@ async function cargarOficinaAbrMayJun2026(){
     }
 
     curObra=officeId;
-    localStorage.setItem('gastos_cur_obra',curObra);
+    cqGastosLocalSet('gastos_cur_obra',curObra);
     renderAll();
     if(typeof subscribeObra==='function')subscribeObra();
     setSyncStatus('Oficina cargada','ok');
@@ -2750,7 +2814,7 @@ function filteredGastos(useResumen=false){
 }
 function calcTotales(gastos=null){gastos=gastos||filteredGastos(false);let totUSD=0;const byCat=Object.keys(CAT_LABELS).reduce((a,k)=>(a[k]=0,a),{});gastos.forEach(g=>{const usd=toUSD(g.monto,g.moneda,g.tc);totUSD+=usd;byCat[g.cat]=(byCat[g.cat]||0)+usd});return{totUSD,byCat,count:gastos.length}}
 function renderObraBar(){const bar=document.getElementById('obra-bar');bar.innerHTML=config.obras.map(o=>`<button class="obra-chip ${o.id===curObra?'active':''} ${obraChipClass(o)}" onclick="switchObra('${o.id}')" title="${o.label}">${o.short}</button>`).join('')+`<button class="obra-chip obra-add" onclick="openObraModal()">＋ Obra</button>`; if(window.ajustarObrasFijas) setTimeout(window.ajustarObrasFijas,0);}
-function switchObra(id){curObra=id;localStorage.setItem('gastos_cur_obra',curObra);renderAll();subscribeObra()}
+function switchObra(id){curObra=id;cqGastosLocalSet('gastos_cur_obra',curObra);renderAll();subscribeObra()}
 function renderFilters(){
   const cats=Object.fromEntries(categoriasPermitidasObra(curObra).map(k=>[k,CAT_LABELS[k]||k]));
   const catsCarga=Object.fromEntries(categoriasCargaObra(curObra).map(k=>[k,CAT_LABELS[k]||k]));
@@ -3315,10 +3379,19 @@ function updateMasivoSummary(){
 ['gm-monto','gm-moneda'].forEach(id=>document.addEventListener('input',e=>{if(e.target&&e.target.id===id)updateMasivoSummary()}));
 async function persistObraMasiva(obraId,gasto){
   const s=state[obraId]||emptyState(); state[obraId]=s;
-  localStorage.setItem(dbKey(obraId),JSON.stringify(s));
-  if(gasto)await cqPersistGastoUpsert(obraId,gasto);
+  const localOk=cqGastosLocalSet(dbKey(obraId),JSON.stringify(s));
+  const remotoIntentado=!!gasto&&cqGastosRemotoDisponible();
+  // Si no hay copia durable, retirar sólo el alta optimista de esta obra.
+  // Una confirmación remota posterior reconstruye el movimiento por su mismo ID.
+  if(!localOk&&gasto)s.gastos=s.gastos.filter(g=>String(g.id)!==String(gasto.id));
+  if(!remotoIntentado)return {obraId,localOk,remotoOk:false,remotoIntentado:false};
+  try{
+    const remotoOk=await cqPersistGastoUpsert(obraId,gasto);
+    return {obraId,localOk,remotoOk:remotoOk===true,remotoIntentado};
+  }catch(e){console.warn('Carga masiva: confirmación no recibida',obraId,e);return {obraId,localOk,remotoOk:false,remotoIntentado};}
 }
 async function saveGastoMasivo(){
+  if(cqGastosMasivoGuardando)return;
   const fecha=document.getElementById('gm-fecha').value;
   const cat=document.getElementById('gm-cat').value;
   const subrubroEscrito=(document.getElementById('gm-subrubro-search').value||'').trim();
@@ -3347,17 +3420,117 @@ async function saveGastoMasivo(){
   setDefaultTC(tc); const nowISO=new Date().toISOString();
   const nuevos=[];
   obras.forEach((obraId,i)=>{if(!state[obraId])state[obraId]=emptyState();const g={id:Date.now().toString()+'_'+i+'_'+Math.random().toString(36).slice(2,6),createdAt:nowISO,createdBy:usuarioActual,fecha,cat,subrubro,moneda,monto,tc,nota,updatedAt:nowISO,updatedBy:usuarioActual,cargaMasiva:true};state[obraId].gastos.push(g);nuevos.push([obraId,g]);});
-  try{setSyncStatus('Firebase: guardando carga masiva...');await Promise.all(nuevos.map(([obraId,g])=>persistObraMasiva(obraId,g)));setSyncStatus('Firebase: guardado','ok');closeModal('modal-gasto-masivo');renderAll();alert(`Carga realizada en ${obras.length} obra${obras.length===1?'':'s'}.`);}catch(e){console.warn(e);setSyncStatus('Firebase: error','err');alert('Los datos quedaron guardados localmente, pero hubo un problema al sincronizar con Firebase.');renderAll();}
+  cqGastosMasivoGuardando=true;
+  try{
+    setSyncStatus('Firebase: guardando carga masiva...');
+    const resultados=await Promise.all(nuevos.map(([obraId,g])=>persistObraMasiva(obraId,g)));
+    const remotos=resultados.filter(r=>r.remotoOk);
+    const locales=resultados.filter(r=>!r.remotoOk&&r.localOk);
+    const noConfirmados=resultados.filter(r=>!r.remotoOk&&!r.localOk);
+    const todosRemotos=remotos.length===resultados.length;
+    const todosLocalModo=locales.length===resultados.length&&resultados.every(r=>!r.remotoIntentado);
+    if(todosRemotos){
+      setSyncStatus('Firebase: guardado','ok');
+      closeModal('modal-gasto-masivo');renderAll();
+      alert(`Carga realizada en ${obras.length} obra${obras.length===1?'':'s'}.`);
+    }else if(todosLocalModo){
+      setSyncStatus('Firebase: local');closeModal('modal-gasto-masivo');renderAll();
+      alert('Carga guardada únicamente en modo local. No confirmada en Firebase.');
+    }else{
+      setSyncStatus('Carga masiva: confirmación parcial o pendiente','err');
+      // No repetir los IDs ni la carga completa automáticamente.
+      const nombres=rs=>rs.map(r=>obraNombre(r.obraId)||r.obraId).join(', ');
+      if(remotos.length||locales.length||resultados.some(r=>r.remotoIntentado))closeModal('modal-gasto-masivo');
+      renderAll();
+      alert('Resultado de la carga masiva:\nFirebase confirmado: '+remotos.length+' de '+resultados.length+
+        (locales.length?'\nSólo copia local: '+nombres(locales):'')+
+        (noConfirmados.length?'\nSin confirmación local ni remota: '+nombres(noConfirmados):'')+
+        '\nVerificá las obras indicadas antes de volver a cargar; no repitas toda la operación.');
+    }
+  }catch(e){
+    console.warn(e);setSyncStatus('Carga masiva: confirmación pendiente','err');
+    alert('No se pudo confirmar toda la carga. Verificá los movimientos antes de repetirla.');renderAll();
+  }finally{cqGastosMasivoGuardando=false;}
 }
 
-async function saveGasto(){const fecha=document.getElementById('g-fecha').value,cat=document.getElementById('g-cat').value,subrubro=document.getElementById('g-subrubro-sel').value,moneda=document.getElementById('g-moneda').value,montoIngresado=parseFloat(document.getElementById('g-monto').value),tc=parseFloat(document.getElementById('g-tc').value)||getDefaultTC(),nota=document.getElementById('g-nota').value.trim(),editId=document.getElementById('gasto-edit-id')?.value||'',esIngreso=document.getElementById('gasto-tipo')?.value==='ingreso';const usuarioActual=ensureUserName();if(!usuarioActual){openUserSelector();alert('Primero elegí quién está usando la app.');return;}const permiteNegativo=permiteMontoNegativo(cat,subrubro);if(!fecha||!subrubro||isNaN(montoIngresado)||montoIngresado===0||(esIngreso&&montoIngresado<0)||(!esIngreso&&!permiteNegativo&&montoIngresado<0)){alert(esIngreso?'Completá fecha, subrubro y un monto positivo. El sistema lo guardará automáticamente en negativo.':(permiteNegativo?'Completá fecha, subrubro y un monto distinto de cero. En Materiales podés usar negativo para que sume como crédito/devolución.':'Completá fecha, subrubro y monto positivo'));return}const monto=esIngreso?-Math.abs(montoIngresado):montoIngresado;setDefaultTC(tc);const nowISO=new Date().toISOString();const finTipo=document.getElementById('g-fin-tipo')?.value||'',finUnidad=finTipo?(document.getElementById('g-fin-unidad')?.value||''):'';
+async function saveGasto(){if(cqGastosGuardandoSinCopia)return;const fecha=document.getElementById('g-fecha').value,cat=document.getElementById('g-cat').value,subrubro=document.getElementById('g-subrubro-sel').value,moneda=document.getElementById('g-moneda').value,montoIngresado=parseFloat(document.getElementById('g-monto').value),tc=parseFloat(document.getElementById('g-tc').value)||getDefaultTC(),nota=document.getElementById('g-nota').value.trim(),editId=document.getElementById('gasto-edit-id')?.value||'',esIngreso=document.getElementById('gasto-tipo')?.value==='ingreso';const usuarioActual=ensureUserName();if(!usuarioActual){openUserSelector();alert('Primero elegí quién está usando la app.');return;}const permiteNegativo=permiteMontoNegativo(cat,subrubro);if(!fecha||!subrubro||isNaN(montoIngresado)||montoIngresado===0||(esIngreso&&montoIngresado<0)||(!esIngreso&&!permiteNegativo&&montoIngresado<0)){alert(esIngreso?'Completá fecha, subrubro y un monto positivo. El sistema lo guardará automáticamente en negativo.':(permiteNegativo?'Completá fecha, subrubro y un monto distinto de cero. En Materiales podés usar negativo para que sume como crédito/devolución.':'Completá fecha, subrubro y monto positivo'));return}const monto=esIngreso?-Math.abs(montoIngresado):montoIngresado;setDefaultTC(tc);const nowISO=new Date().toISOString();const finTipo=document.getElementById('g-fin-tipo')?.value||'',finUnidad=finTipo?(document.getElementById('g-fin-unidad')?.value||''):'';
 if(finTipo&&isObraSimple(curObra)){alert('Los cobros y comisiones por venta deben asignarse a una obra, no a Oficina ni Acopio.');return;}
 if(finTipo&&!finUnidad){alert('Seleccioná la Unidad A o B correspondiente al cobro o comisión.');return;}
 if(finTipo==='comision'&&esIngreso){alert('La comisión debe cargarse como gasto (salida), no como ingreso.');return;}
 if((finTipo==='precio'||finTipo==='cuota')&&!esIngreso){alert('El anticipo o cuota debe cargarse como ingreso.');return;}
-const gastoData={fecha,cat,subrubro,moneda,monto,tc,nota,finTipo,finUnidad,tipoMovimiento:esIngreso?'ingreso':'gasto',updatedAt:nowISO,updatedBy:usuarioActual};let guardado=null;if(editId){const arr=getS().gastos;const idx=arr.findIndex(g=>g.id===editId);if(idx>=0){arr[idx]={...arr[idx],...gastoData};guardado=arr[idx];}else{guardado={id:Date.now().toString(),createdAt:nowISO,createdBy:usuarioActual,...gastoData};arr.push(guardado);}}else{guardado={id:Date.now().toString(),createdAt:nowISO,createdBy:usuarioActual,...gastoData};getS().gastos.push(guardado);}document.getElementById('gasto-edit-id').value='';localStorage.setItem(dbKey(curObra),JSON.stringify(getS()));closeModal('modal-gasto');renderAll();try{await cqPersistGastoUpsert(curObra,guardado);}catch(e){console.warn('Guardar gasto por ID',e);setSyncStatus('Firebase: error','err');}}
+const gastoData={fecha,cat,subrubro,moneda,monto,tc,nota,finTipo,finUnidad,tipoMovimiento:esIngreso?'ingreso':'gasto',updatedAt:nowISO,updatedBy:usuarioActual};
+const obraOperacion=curObra,st=getS(),gastosPrevios=st.gastos.slice();
+let guardado=null;
+if(editId){
+  const arr=st.gastos,idx=arr.findIndex(g=>g.id===editId);
+  if(idx>=0){arr[idx]={...arr[idx],...gastoData};guardado=arr[idx];}
+  else{
+    guardado={id:(cqGastosReintentoId===editId?editId:Date.now().toString()),createdAt:nowISO,createdBy:usuarioActual,...gastoData};
+    arr.push(guardado);
+  }
+}else{
+  guardado={id:Date.now().toString(),createdAt:nowISO,createdBy:usuarioActual,...gastoData};
+  st.gastos.push(guardado);
+}
+const localOk=cqGastosLocalSet(dbKey(obraOperacion),JSON.stringify(st));
+if(!localOk){
+  st.gastos=gastosPrevios;
+  if(!cqGastosRemotoDisponible()){
+    cqGastosAvisarNoGuardado();return;
+  }
+  // Sin copia local, esperar a Firebase antes de cerrar la edición.
+  cqGastosGuardandoSinCopia=true;
+  const boton=document.querySelector('#modal-gasto .mfooter .btn-p');
+  if(boton)boton.disabled=true;
+  try{
+    if(!await cqPersistGastoUpsert(obraOperacion,guardado))throw new Error('Firebase no confirmado');
+    cqGastosReintentoId='';
+    document.getElementById('gasto-edit-id').value='';
+    closeModal('modal-gasto');renderAll();
+  }catch(e){
+    console.warn('Guardar gasto sin copia local',e);
+    // El reintento usa el mismo ID, no crea otro gasto. No se afirma que
+    // Firebase no lo recibió: una confirmación puede haberse perdido.
+    cqGastosReintentoId=guardado.id;
+    document.getElementById('gasto-edit-id').value=guardado.id;
+    cqGastosAvisarNoGuardado('No se pudo confirmar el movimiento en Firebase ni guardar una copia local. La edición sigue abierta. Si reintentás desde esta pantalla, se usará el mismo ID; no repitas la carga desde otro formulario.');
+  }finally{cqGastosGuardandoSinCopia=false;if(boton)boton.disabled=false;}
+  return;
+}
+// Camino habitual: persistencia local realizada, mismo guardado por ID.
+cqGastosReintentoId='';
+document.getElementById('gasto-edit-id').value='';
+closeModal('modal-gasto');renderAll();
+try{await cqPersistGastoUpsert(obraOperacion,guardado);}
+catch(e){console.warn('Guardar gasto por ID',e);setSyncStatus('Firebase: error','err');}
+}
 function editGasto(id){const g=getS().gastos.find(x=>x.id===id);if(!g)return;const esIngreso=g.tipoMovimiento==='ingreso';document.getElementById('gasto-edit-id').value=g.id;document.getElementById('gasto-tipo').value=esIngreso?'ingreso':'gasto';document.getElementById('g-fecha').value=g.fecha||today();{const e=document.getElementById('g-cat');if(g.cat&&![...e.options].some(o=>o.value===g.cat)){const opt=document.createElement('option');opt.value=g.cat;opt.textContent=(CAT_LABELS[g.cat]||g.cat)+' (histórica)';e.appendChild(opt);}e.value=g.cat||(curObra==='oficina'?'ofi':'mat');}updateSubrubroOptions();const sub=g.subrubro||g.concepto||'';const sel=document.getElementById('g-subrubro-sel');const opts=[...sel.options].map(o=>o.value);if(sub&&!opts.includes(sub)){const opt=document.createElement('option');opt.value=sub;opt.textContent=sub+' (actual)';sel.appendChild(opt);}sel.value=sub;const ss=document.getElementById('g-subrubro-search');if(ss)ss.value=sub||'';document.getElementById('g-moneda').value=g.moneda||'ars';document.getElementById('g-monto').value=esIngreso?Math.abs(parseFloat(g.monto)||0):(g.monto||'');document.getElementById('g-tc').value=g.tc||getDefaultTC();document.getElementById('g-nota').value=g.nota||'';setGastoModalTipo(esIngreso?'ingreso':'gasto');document.getElementById('g-fin-tipo').value=g.finTipo||'';document.getElementById('g-fin-unidad').value=g.finUnidad||'';cqFinGastoUI();document.getElementById('modal-gasto').classList.add('open');}
-async function deleteGasto(id){const g=getS().gastos.find(x=>x.id===id);const nombre=g?.tipoMovimiento==='ingreso'?'ingreso':'gasto';if(!confirm('¿Eliminar este '+nombre+'?'))return;getS().gastos=getS().gastos.filter(g=>g.id!==id);localStorage.setItem(dbKey(curObra),JSON.stringify(getS()));renderAll();try{await cqPersistGastoDelete(curObra,id);}catch(e){console.warn('Eliminar gasto por ID',e);setSyncStatus('Firebase: error','err');}}
+async function deleteGasto(id){
+  if(cqGastosGuardandoSinCopia)return;
+  const obraOperacion=curObra,st=getS();
+  const g=st.gastos.find(x=>x.id===id);
+  const nombre=g?.tipoMovimiento==='ingreso'?'ingreso':'gasto';
+  if(!confirm('¿Eliminar este '+nombre+'?'))return;
+  const prev=st.gastos;
+  st.gastos=st.gastos.filter(x=>x.id!==id);
+  const localOk=cqGastosLocalSet(dbKey(obraOperacion),JSON.stringify(st));
+  if(!localOk){
+    st.gastos=prev;
+    if(!cqGastosRemotoDisponible()){cqGastosAvisarNoGuardado();return;}
+    cqGastosGuardandoSinCopia=true;
+    try{
+      if(!await cqPersistGastoDelete(obraOperacion,id))throw new Error('Firebase no confirmado');
+      renderAll();
+    }catch(e){
+      console.warn('Eliminar gasto sin copia local',e);
+      cqGastosAvisarNoGuardado('No se pudo confirmar el borrado en Firebase ni guardar una copia local. Verificá el movimiento antes de volver a intentar.');
+    }finally{cqGastosGuardandoSinCopia=false;}
+    return;
+  }
+  renderAll();
+  try{await cqPersistGastoDelete(obraOperacion,id);}
+  catch(e){console.warn('Eliminar gasto por ID',e);setSyncStatus('Firebase: error','err');}
+}
 function toggleAmoTc(kind){return;}
 function openModalAcuerdos(){const acuerdos=ensureAcuerdosMO();const mo=normalizeAcuerdo(acuerdos.mo);document.getElementById('amo-general').value=mo.monto||'';document.getElementById('amo-general-comentario').value=mo.comentario||'';document.getElementById('amo-general-moneda').value='ars';document.getElementById('amo-general-tc').value='';toggleAmoTc('general');const extras=Object.entries(acuerdos.ext);document.getElementById('amo-extras').innerHTML=extras.map(([nombre,acuerdo])=>acuerdoExtraRowHTML(nombre,acuerdo)).join('')||'<div class="muted" id="amo-empty">Sin extras cargados. Usá “Agregar extra”.</div>';openModal('modal-acuerdos')}
 function acuerdoExtraRowHTML(nombre='',acuerdo={monto:0,moneda:'usd',tc:1400,comentario:''}){acuerdo=normalizeAcuerdo(acuerdo);const id='x'+Date.now()+Math.floor(Math.random()*1000);const opts=[...(config.subrubros.ext||[])].sort((a,b)=>String(a).localeCompare(String(b),'es',{sensitivity:'base'})).map(s=>`<option value="${s}" ${s===nombre?'selected':''}>${s}</option>`).join('');return`<div data-extra-row="1" data-extra-row-id="${id}" style="border:1px solid #DDE8DE;border-radius:9px;padding:10px;margin-bottom:8px;background:#F8FBF8"><div class="fld-row"><div class="fld"><label>Extra</label><select class="amo-extra-nombre"><option value="">-- Seleccionar --</option>${opts}</select></div><div class="fld"><label>Acordado</label><input class="amo-extra-monto" type="number" min="0" step="0.01" value="${acuerdo.monto||''}"></div></div><div class="fld"><label>Comentario del extra</label><textarea class="amo-extra-comentario" rows="2" placeholder="Agregar comentario u observación">${escComentario(acuerdo.comentario||'')}</textarea></div><div class="fld-row"><div class="fld"><label>Moneda</label><select class="amo-extra-moneda" onchange="toggleAmoTc('${id}')"><option value="ars" selected>$ ARS</option></select></div></div><div style="display:flex;justify-content:flex-end"><button class="btn-del" type="button" onclick="this.closest('[data-extra-row]').remove()">Eliminar</button></div></div>`}
@@ -3382,8 +3555,8 @@ function slug(value){
   return base||('obra_'+Date.now());
 }
 
-function saveObra(){const id=document.getElementById('obra-id-edit').value,label=document.getElementById('obra-label').value.trim(),short=document.getElementById('obra-short').value.trim(),integrarEl=document.getElementById('obra-integrar-modulos'),integrarModulos=integrarEl?integrarEl.checked:true;if(!label||!short){alert('Completá nombre y nombre corto');return}if(id){const o=config.obras.find(x=>x.id===id);o.label=label;o.short=short;o.integrarModulos=(String(o.id)==='oficina'?true:integrarModulos)}else{const newId=slug(label);config.obras.push({id:newId,label,short,integrarModulos});state[newId]=emptyState();curObra=newId;localStorage.setItem('gastos_cur_obra',curObra);persist()}persistConfig();closeModal('modal-obra');renderAll();subscribeObra()}
-function deleteObra(id){if(id==='oficina'){alert('La oficina queda fija para gastos generales.');return}if(config.obras.length===1){alert('Tiene que quedar al menos una obra');return}if(!confirm('¿Eliminar la obra del listado? No borra los datos de Firebase, pero deja de mostrarse.'))return;config.obras=config.obras.filter(o=>o.id!==id);if(curObra===id){curObra=config.obras[0].id;localStorage.setItem('gastos_cur_obra',curObra);subscribeObra()}persistConfig();renderAll()}
+function saveObra(){const id=document.getElementById('obra-id-edit').value,label=document.getElementById('obra-label').value.trim(),short=document.getElementById('obra-short').value.trim(),integrarEl=document.getElementById('obra-integrar-modulos'),integrarModulos=integrarEl?integrarEl.checked:true;if(!label||!short){alert('Completá nombre y nombre corto');return}if(id){const o=config.obras.find(x=>x.id===id);o.label=label;o.short=short;o.integrarModulos=(String(o.id)==='oficina'?true:integrarModulos)}else{const newId=slug(label);config.obras.push({id:newId,label,short,integrarModulos});state[newId]=emptyState();curObra=newId;cqGastosLocalSet('gastos_cur_obra',curObra);persist()}persistConfig();closeModal('modal-obra');renderAll();subscribeObra()}
+function deleteObra(id){if(id==='oficina'){alert('La oficina queda fija para gastos generales.');return}if(config.obras.length===1){alert('Tiene que quedar al menos una obra');return}if(!confirm('¿Eliminar la obra del listado? No borra los datos de Firebase, pero deja de mostrarse.'))return;config.obras=config.obras.filter(o=>o.id!==id);if(curObra===id){curObra=config.obras[0].id;cqGastosLocalSet('gastos_cur_obra',curObra);subscribeObra()}persistConfig();renderAll()}
 function editCategory(cat){const actual=CAT_LABELS[cat]||cat;const nuevoRaw=prompt('Modificar nombre de categoría. Los gastos ya cargados conservarán su categoría y solo cambiará el nombre visible.',actual);if(nuevoRaw===null)return;const nuevo=nuevoRaw.trim();if(!nuevo){alert('El nombre de la categoría no puede quedar vacío.');return}if(nuevo===actual)return;if(!config.categoryLabels)config.categoryLabels={};config.categoryLabels[cat]=nuevo;CAT_LABELS[cat]=nuevo;if(cat.startsWith('cqcat_')){const extra=(config.categoriasExtra||[]).find(c=>c.id===cat);if(extra)extra.label=nuevo;CAT_SHORT[cat]=nuevo;}persistConfig();renderAll();}
 function addSubrubro(cat){const v=prompt('Nuevo subrubro para '+CAT_LABELS[cat]);if(!v)return;const val=v.trim();if(!val)return;const existe=(config.subrubros[cat]||[]).some(x=>String(x).trim().toLocaleLowerCase('es')===val.toLocaleLowerCase('es'));if(!existe){config.subrubros[cat].push(val);config.subrubros[cat].sort((a,b)=>String(a).localeCompare(String(b),'es',{sensitivity:'base'}));}persistConfig();renderConfig();updateSubrubroOptions()}
 async function editSubrubro(cat,name){
@@ -3413,6 +3586,7 @@ async function editSubrubro(cat,name){
 
   let modificados=0;
   const tareas=[];
+  let copiasLocalesOk=true;
   for(const obra of config.obras){
     const obraId=obra.id;
     const st=state[obraId]||emptyState();
@@ -3437,17 +3611,21 @@ async function editSubrubro(cat,name){
     }
     if(cambio){
       state[obraId]=st;
-      localStorage.setItem(dbKey(obraId),JSON.stringify(st));
+      if(!cqGastosLocalSet(dbKey(obraId),JSON.stringify(st)))copiasLocalesOk=false;
       if(window._dbReady&&modoFirebase){
         const payload=JSON.parse(JSON.stringify({...st,updatedAt:new Date().toISOString()}));
         tareas.push(window._setDoc(window._doc(window._db,'gastos',obraId),payload));
       }
     }
   }
-  persistConfig();
+  if(persistConfig()===false)copiasLocalesOk=false;
   renderConfig();updateSubrubroOptions();renderAll();
-  try{if(tareas.length)await Promise.all(tareas);setSyncStatus('Firebase: subrubro actualizado','ok');alert('Subrubro actualizado. Se modificaron '+modificados+' gasto'+(modificados===1?'':'s')+'.');}
-  catch(e){console.warn(e);setSyncStatus('Firebase: error','err');alert('El cambio quedó guardado localmente, pero hubo un problema al sincronizar algunos datos con Firebase.');}
+  try{
+    if(tareas.length)await Promise.all(tareas);
+    if(!cqGastosRemotoDisponible()&&!copiasLocalesOk){cqGastosAvisarNoGuardado('El cambio de subrubro no tiene confirmación completa de guardado. Revisá la memoria local.');return;}
+    setSyncStatus(cqGastosRemotoDisponible()?'Firebase: subrubro actualizado':'Firebase: local',cqGastosRemotoDisponible()?'ok':'');
+    alert('Subrubro actualizado. Se modificaron '+modificados+' gasto'+(modificados===1?'':'s')+'.');
+  }catch(e){console.warn(e);setSyncStatus('Firebase: error','err');alert(copiasLocalesOk?'El cambio quedó guardado localmente, pero hubo un problema al sincronizar algunos datos con Firebase.':'No se pudo confirmar la sincronización ni todas las copias locales. Revisá antes de repetir.');}
 }
 function delSubrubro(cat,name){if(!confirm('¿Eliminar subrubro? Los gastos ya cargados no se modifican.'))return;config.subrubros[cat]=config.subrubros[cat].filter(x=>x!==name);persistConfig();renderConfig();updateSubrubroOptions()}
 
@@ -3460,7 +3638,7 @@ function catNombreConsolidado(cat){if(cat==='ofi')return 'Oficina';return CAT_LA
 function obraNombre(id){const o=config.obras.find(x=>x.id===id);return o?(o.label||o.short||id):id}
 function currentMonthYM(){return new Date().toISOString().slice(0,7)}
 function setConsolidadoMesActual(){document.getElementById('consolidado-mes').value=currentMonthYM();renderConsolidado()}
-async function refreshConsolidadoFirebase(){if(window._dbReady){setSyncStatus('Firebase: actualizando consolidado...');for(const o of config.obras){try{const snap=await window._getDoc(window._doc(window._db,'gastos',o.id));if(snap.exists()){state[o.id]=migrateState(snap.data());localStorage.setItem(dbKey(o.id),JSON.stringify(state[o.id]))}else if(!state[o.id])state[o.id]=emptyState();}catch(e){console.warn(e)}}setSyncStatus('Firebase: consolidado actualizado','ok')}renderConsolidado()}
+async function refreshConsolidadoFirebase(){if(window._dbReady){setSyncStatus('Firebase: actualizando consolidado...');for(const o of config.obras){try{const snap=await window._getDoc(window._doc(window._db,'gastos',o.id));if(snap.exists()){state[o.id]=migrateState(snap.data());cqGastosLocalSet(dbKey(o.id),JSON.stringify(state[o.id]))}else if(!state[o.id])state[o.id]=emptyState();}catch(e){console.warn(e)}}setSyncStatus('Firebase: consolidado actualizado','ok')}renderConsolidado()}
 function gastosConsolidadosDelMes(ym){const rows=[];config.obras.forEach(o=>{const s=state[o.id]||emptyState();(s.gastos||[]).forEach(g=>{if(!sameMonth(g.fecha,ym))return;const cat=o.id==='oficina'?'ofi':getCatConsolidado(g);const usd=toUSD(g.monto,g.moneda,g.tc);const ars=toARS(g.monto,g.moneda,g.tc);rows.push({...g,obraId:o.id,obraLabel:o.label||o.short||o.id,cat,usd,ars});});});return rows}
 function renderConsolidado(){let ym=document.getElementById('consolidado-mes')?.value||'';if(!ym){ym=currentMonthYM();const el=document.getElementById('consolidado-mes');if(el)el.value=ym}const rows=gastosConsolidadosDelMes(ym);const byCat={};const byObra={};const byObraCat={};let totalUSD=0,totalARS=0;rows.forEach(r=>{totalUSD+=r.usd;totalARS+=r.ars;if(!byCat[r.cat])byCat[r.cat]={usd:0,ars:0,count:0};byCat[r.cat].usd+=r.usd;byCat[r.cat].ars+=r.ars;byCat[r.cat].count++;if(!byObra[r.obraId])byObra[r.obraId]={label:r.obraLabel,usd:0,ars:0,count:0};byObra[r.obraId].usd+=r.usd;byObra[r.obraId].ars+=r.ars;byObra[r.obraId].count++;const key=r.obraId+'|'+r.cat;if(!byObraCat[key])byObraCat[key]={obra:r.obraLabel,cat:r.cat,usd:0,ars:0,count:0};byObraCat[key].usd+=r.usd;byObraCat[key].ars+=r.ars;byObraCat[key].count++;});const obrasConGasto=Object.keys(byObra).length;document.getElementById('consol-periodo').textContent=ym;document.getElementById('consol-obras-count').textContent=obrasConGasto+' con gasto';document.getElementById('consol-kpis').innerHTML=`<div class="consol-kpi"><div class="consol-kpi-lbl">Total ARS</div><div class="consol-kpi-val">${fmt(totalARS,'ars')}</div></div><div class="consol-kpi"><div class="consol-kpi-lbl">Total U$S</div><div class="consol-kpi-val">${fmt(totalUSD,'usd')}</div></div><div class="consol-kpi"><div class="consol-kpi-lbl">Registros</div><div class="consol-kpi-val">${rows.length}</div></div><div class="consol-kpi"><div class="consol-kpi-lbl">Obras + oficina</div><div class="consol-kpi-val">${obrasConGasto}</div></div>`;const catOrder=['ofi','lote','arq','mat','mo','ext'];const cats=Object.entries(byCat).sort((a,b)=>(catOrder.indexOf(a[0])<0?99:catOrder.indexOf(a[0]))-(catOrder.indexOf(b[0])<0?99:catOrder.indexOf(b[0]))||Math.abs(b[1].usd)-Math.abs(a[1].usd));if(!rows.length){document.getElementById('consol-categorias').innerHTML='<div class="consol-empty">Sin gastos cargados para este mes.</div>';document.getElementById('consol-obras').innerHTML='<div class="consol-empty">Sin movimientos.</div>';document.getElementById('consol-detalle').innerHTML='<div class="consol-empty">Sin detalle para mostrar.</div>';return;}document.getElementById('consol-categorias').innerHTML=`<table class="consol-table"><thead><tr><th>Categoría</th><th class="r">ARS</th><th class="r">U$S</th><th class="r">%</th></tr></thead><tbody>${cats.map(([cat,v])=>{const pct=Math.abs(totalUSD)>0?(Math.abs(v.usd)/Math.abs(totalUSD)*100):0;return `<tr><td><span class="consol-cat-pill">${catNombreConsolidado(cat)}</span><div class="consol-small">${v.count} movimientos</div></td><td class="r ${v.ars<0?'consol-negative':'consol-positive'}">${fmt(v.ars,'ars')}</td><td class="r ${v.usd<0?'consol-negative':'consol-positive'}">${fmt(v.usd,'usd')}</td><td class="r"><div class="bar-wrap"><div class="bar-fill" style="width:${Math.min(100,pct).toFixed(0)}%"></div></div><span class="consol-small">${pct.toFixed(1)}%</span></td></tr>`}).join('')}<tr class="consol-total-row"><td>Total</td><td class="r">${fmt(totalARS,'ars')}</td><td class="r">${fmt(totalUSD,'usd')}</td><td class="r">100%</td></tr></tbody></table><div class="consol-note">Los valores en U$S se calculan con el tipo de cambio cargado en cada gasto.</div>`;const obras=Object.entries(byObra).sort((a,b)=>Math.abs(b[1].usd)-Math.abs(a[1].usd));document.getElementById('consol-obras').innerHTML=`<table class="consol-table"><thead><tr><th>Obra</th><th class="r">ARS</th><th class="r">U$S</th></tr></thead><tbody>${obras.map(([id,v])=>`<tr><td><strong>${v.label}</strong><div class="consol-small">${v.count} movimientos</div></td><td class="r ${v.ars<0?'consol-negative':'consol-positive'}">${fmt(v.ars,'ars')}</td><td class="r ${v.usd<0?'consol-negative':'consol-positive'}">${fmt(v.usd,'usd')}</td></tr>`).join('')}<tr class="consol-total-row"><td>Total</td><td class="r">${fmt(totalARS,'ars')}</td><td class="r">${fmt(totalUSD,'usd')}</td></tr></tbody></table>`;const det=Object.values(byObraCat).sort((a,b)=>a.obra.localeCompare(b.obra)||catNombreConsolidado(a.cat).localeCompare(catNombreConsolidado(b.cat)));document.getElementById('consol-detalle').innerHTML=`<table class="consol-table"><thead><tr><th>Obra / Oficina</th><th>Categoría</th><th class="r">Mov.</th><th class="r">ARS</th><th class="r">U$S</th></tr></thead><tbody>${det.map(v=>`<tr><td>${v.obra}</td><td><span class="consol-cat-pill">${catNombreConsolidado(v.cat)}</span></td><td class="r">${v.count}</td><td class="r ${v.ars<0?'consol-negative':'consol-positive'}">${fmt(v.ars,'ars')}</td><td class="r ${v.usd<0?'consol-negative':'consol-positive'}">${fmt(v.usd,'usd')}</td></tr>`).join('')}<tr class="consol-total-row"><td colspan="3">Total</td><td class="r">${fmt(totalARS,'ars')}</td><td class="r">${fmt(totalUSD,'usd')}</td></tr></tbody></table>`;}
 
@@ -3514,14 +3692,14 @@ let reporteObrasSel=[];
 function getReporteObrasSel(){
   const ids=config.obras.map(o=>o.id);
   if(!Array.isArray(reporteObrasSel)){
-    try{reporteObrasSel=JSON.parse(localStorage.getItem('gastos_reporte_obras_sel')||'null')}catch(e){reporteObrasSel=null}
+    try{reporteObrasSel=JSON.parse(cqGastosLocalGet('gastos_reporte_obras_sel')||'null')}catch(e){reporteObrasSel=null}
   }
   if(!Array.isArray(reporteObrasSel))reporteObrasSel=[...ids];
   reporteObrasSel=reporteObrasSel.filter(id=>ids.includes(id));
   return reporteObrasSel;
 }
 function saveReporteObrasSel(){
-  localStorage.setItem('gastos_reporte_obras_sel',JSON.stringify(reporteObrasSel));
+  cqGastosLocalSet('gastos_reporte_obras_sel',JSON.stringify(reporteObrasSel));
 }
 function selectAllReporteObras(){reporteObrasSel=config.obras.map(o=>o.id);saveReporteObrasSel();renderReporteObrasChips();renderReporte();}
 function clearReporteObras(){reporteObrasSel=[];saveReporteObrasSel();renderReporteObrasChips();renderReporte();}
@@ -3788,10 +3966,10 @@ function drawReporteLineChart(canvas,rows){
 function repUSD(g){return toUSD(parseFloat(g.monto)||0,g.moneda,g.tc)}
 function repARS(g){return g.moneda==='usd'?(parseFloat(g.monto)||0)*(parseFloat(g.tc)||getDefaultTC()):(parseFloat(g.monto)||0)}
 function repColor(cat,i){return {lote:'#2B7BE0',arq:'#9B4DC8',mat:'#E8880A',mo:'#2E9E50',ext:'#E04444',ofi:'#6D28D9'}[cat]||['#3E6B7A','#5A8A72','#B8690A','#1E8DB4'][i%4]}
-function repGetState(id){let s=state[id];if(!s){try{s=migrateState(JSON.parse(localStorage.getItem(dbKey(id))||'null')||emptyState());state[id]=s}catch(e){s=emptyState()}}return s}
+function repGetState(id){let s=state[id];if(!s){try{s=migrateState(JSON.parse(cqGastosLocalGet(dbKey(id))||'null')||emptyState());state[id]=s}catch(e){s=emptyState()}}return s}
 function repScopeObras(){return repSelectedObras()}
 function repGastos(filtrarMes=true){return repAdvancedGastos(filtrarMes)}
-async function refreshReporteFirebase(){if(!window._dbReady||!modoFirebase){renderReporte();return}setSyncStatus('Reporte: actualizando...');try{for(const o of config.obras){const snap=await window._getDoc(window._doc(window._db,'gastos',o.id));if(snap.exists()){state[o.id]=migrateState(snap.data());localStorage.setItem(dbKey(o.id),JSON.stringify(state[o.id]))}}setSyncStatus('Reporte actualizado','ok');renderReporte()}catch(e){console.warn(e);setSyncStatus('Reporte: error','err');renderReporte()}}
+async function refreshReporteFirebase(){if(!window._dbReady||!modoFirebase){renderReporte();return}setSyncStatus('Reporte: actualizando...');try{for(const o of config.obras){const snap=await window._getDoc(window._doc(window._db,'gastos',o.id));if(snap.exists()){state[o.id]=migrateState(snap.data());cqGastosLocalSet(dbKey(o.id),JSON.stringify(state[o.id]))}}setSyncStatus('Reporte actualizado','ok');renderReporte()}catch(e){console.warn(e);setSyncStatus('Reporte: error','err');renderReporte()}}
 function renderReporte(){
   initReporteFilters();
   const gastos=repGastos(true);
@@ -3870,9 +4048,10 @@ function pushHistory(label='Cambio'){
   updateHistoryButtons();
 }
 function saveSnapshotLocally(){
-  localStorage.setItem('gastos_config',JSON.stringify(config));
-  localStorage.setItem('gastos_cur_obra',curObra);
-  Object.keys(state||{}).forEach(id=>localStorage.setItem(dbKey(id),JSON.stringify(state[id])));
+  let localOk=cqGastosLocalSet('gastos_config',JSON.stringify(config));
+  cqGastosLocalSet('gastos_cur_obra',curObra);
+  Object.keys(state||{}).forEach(id=>{if(!cqGastosLocalSet(dbKey(id),JSON.stringify(state[id])))localOk=false;});
+  return localOk;
 }
 async function saveSnapshotFirebase(){
   if(!window._dbReady)return;
@@ -3897,9 +4076,10 @@ async function applyHistorySnapshot(snap){
   curObra=snap.curObra;
   if(!config.obras.find(o=>o.id===curObra))curObra=config.obras[0]?.id||'oficina';
   config.obras.forEach(o=>{if(!state[o.id])state[o.id]=emptyState()});
-  saveSnapshotLocally();
+  const localOk=saveSnapshotLocally();
   renderAll();
-  await saveSnapshotFirebase();
+  if(!localOk&&!window._dbReady)cqGastosAvisarNoGuardado('El cambio de historial quedó en pantalla, pero no se pudo guardar una copia local ni confirmar en Firebase.');
+  else await saveSnapshotFirebase();
   setTimeout(()=>{
     applyingRemote=false;
     historyLock=false;
@@ -3956,7 +4136,7 @@ startFirebaseSync=async function(){
         const data=conf.data();
         if(data.obras&&data.subrubros){
           config=normalizeConfig({obras:data.obras,subrubros:data.subrubros,categoryLabels:data.categoryLabels,defaultTC:data.defaultTC});
-          localStorage.setItem('gastos_config',JSON.stringify(config));
+          cqGastosLocalSet('gastos_config',JSON.stringify(config));
           if(!config.obras.find(o=>o.id===curObra))curObra=config.obras[0]?.id||curObra;
           config.obras.forEach(o=>{if(!state[o.id])state[o.id]=emptyState();});
           renderFilters();
@@ -3970,7 +4150,7 @@ startFirebaseSync=async function(){
       const snap=await window._getDoc(window._doc(window._db,'gastos',curObra));
       if(snap.exists()){
         state[curObra]=migrateState(snap.data());
-        localStorage.setItem(dbKey(curObra),JSON.stringify(state[curObra]));
+        cqGastosLocalSet(dbKey(curObra),JSON.stringify(state[curObra]));
         renderAll();
       }
       setSyncStatus('Firebase: conectado','ok');
@@ -3997,7 +4177,7 @@ startFirebaseSync=async function(){
           const snap=await window._getDoc(window._doc(window._db,'gastos',o.id));
           if(snap.exists()){
             state[o.id]=migrateState(snap.data());
-            localStorage.setItem(dbKey(o.id),JSON.stringify(state[o.id]));
+            cqGastosLocalSet(dbKey(o.id),JSON.stringify(state[o.id]));
           }else if(!state[o.id])state[o.id]=emptyState();
         }catch(e){console.warn('Firebase fondo',o.id,e);}
       }
@@ -4018,8 +4198,8 @@ function captureInitialFallback(){
 
 
 // ── MULTIUSUARIO / ÚLTIMA SINCRONIZACIÓN ─────────────────────────────────
-const CLIENT_ID = localStorage.getItem('gastos_client_id') || ('gastos_' + Math.random().toString(36).slice(2) + Date.now().toString(36));
-localStorage.setItem('gastos_client_id', CLIENT_ID);
+const CLIENT_ID = cqGastosLocalGet('gastos_client_id') || ('gastos_' + Math.random().toString(36).slice(2) + Date.now().toString(36));
+cqGastosLocalSet('gastos_client_id', CLIENT_ID);
 
 const USER_STORAGE_KEY = 'gastos_user_name';
 const USER_OPTIONS = ['Emilio','Juan'];
@@ -4037,7 +4217,7 @@ function closeUserSelector(){document.getElementById('modal-usuario-device')?.cl
 function seleccionarUsuarioDevice(nombre){
   const n=USER_OPTIONS.includes(nombre)?nombre:String(nombre||'').trim();
   if(!n)return;
-  localStorage.setItem(USER_STORAGE_KEY,n);
+  cqGastosUsuarioVolatil=cqGastosLocalSet(USER_STORAGE_KEY,n)?'':n;
   currentUserName=n;
   updateUserDeviceButton();
   closeUserSelector();
@@ -4045,17 +4225,17 @@ function seleccionarUsuarioDevice(nombre){
 }
 function updateUserDeviceButton(){
   const b=document.getElementById('btn-user-device');
-  const n=localStorage.getItem(USER_STORAGE_KEY)||'';
+  const n=(cqGastosUsuarioVolatil||cqGastosLocalGet(USER_STORAGE_KEY))||'';
   if(b)b.textContent=n?'👤 '+n:'👤 Usuario';
 }
 function getUserName(){
-  const n=localStorage.getItem(USER_STORAGE_KEY)||'';
+  const n=(cqGastosUsuarioVolatil||cqGastosLocalGet(USER_STORAGE_KEY))||'';
   if(!n){setTimeout(openUserSelector,0);return '';}
   return n;
 }
-let currentUserName = localStorage.getItem(USER_STORAGE_KEY) || '';
+let currentUserName = (cqGastosUsuarioVolatil||cqGastosLocalGet(USER_STORAGE_KEY)) || '';
 function ensureUserName(){
-  currentUserName=localStorage.getItem(USER_STORAGE_KEY)||currentUserName||'';
+  currentUserName=cqGastosUsuarioVolatil||cqGastosLocalGet(USER_STORAGE_KEY)||currentUserName||'';
   if(!currentUserName)setTimeout(openUserSelector,0);
   updateUserDeviceButton();
   return currentUserName;
@@ -4067,7 +4247,7 @@ function nuevoSeenKey(user){return NUEVO_SEEN_PREFIX+(user||'Usuario');}
 function getNuevoSessionCutoff(user){
   if(!user)return '9999-12-31T23:59:59.999Z';
   if(!Object.prototype.hasOwnProperty.call(nuevoSessionSeenCache,user)){
-    nuevoSessionSeenCache[user]=localStorage.getItem(nuevoSeenKey(user))||'1970-01-01T00:00:00.000Z';
+    nuevoSessionSeenCache[user]=cqGastosLocalGet(nuevoSeenKey(user))||'1970-01-01T00:00:00.000Z';
   }
   return nuevoSessionSeenCache[user];
 }
@@ -4082,12 +4262,12 @@ function isNuevoGasto(g){
   return !!at && at>getNuevoSessionCutoff(user);
 }
 function programarMarcarVisto(){
-  const user=localStorage.getItem(USER_STORAGE_KEY)||'';
+  const user=(cqGastosUsuarioVolatil||cqGastosLocalGet(USER_STORAGE_KEY))||'';
   if(!user)return;
   clearTimeout(window.__gastosNuevoSeenTimer);
   window.__gastosNuevoSeenTimer=setTimeout(()=>{
-    const u=localStorage.getItem(USER_STORAGE_KEY)||'';
-    if(u)localStorage.setItem(nuevoSeenKey(u),new Date().toISOString());
+    const u=(cqGastosUsuarioVolatil||cqGastosLocalGet(USER_STORAGE_KEY))||'';
+    if(u)cqGastosLocalSet(nuevoSeenKey(u),new Date().toISOString());
   },2500);
 }
 function setSyncMeta(txt, warn=false){
@@ -4138,15 +4318,17 @@ function startPresence(){
 }
 const _persistOriginalForMeta = persist;
 persist = function(){
-  _persistOriginalForMeta();
+  const localOk=_persistOriginalForMeta();
   updateLastSyncMeta('guardó cambios');
   heartbeatPresence();
+  return localOk;
 };
 const _persistConfigOriginalForMeta = persistConfig;
 persistConfig = function(){
-  _persistConfigOriginalForMeta();
+  const localOk=_persistConfigOriginalForMeta();
   updateLastSyncMeta('actualizó configuración');
   heartbeatPresence();
+  return localOk;
 };
 
 // ── REPORTE EXTRA ─────────────────────────────────────────────────────────
@@ -4157,7 +4339,7 @@ function repAllGastosTodasObras(filtrarMes=false){
   const arr=[];
   obras.forEach(o=>{
     let s=state[o.id];
-    if(!s){try{s=migrateState(JSON.parse(localStorage.getItem(dbKey(o.id))||'null')||emptyState());state[o.id]=s;}catch(e){s=emptyState();}}
+    if(!s){try{s=migrateState(JSON.parse(cqGastosLocalGet(dbKey(o.id))||'null')||emptyState());state[o.id]=s;}catch(e){s=emptyState();}}
     (s.gastos||[]).forEach(g=>{if(!ym||sameMonth(g.fecha,ym))arr.push({...g,obraId:o.id,obraLabel:o.label});});
   });
   return arr;
@@ -4464,7 +4646,7 @@ const box=document.getElementById("cq-gerencia-only"),msg=document.getElementByI
 
 function readCache(){
  try{
-   const c=JSON.parse(localStorage.getItem(CACHE_KEY)||"null");
+   const c=JSON.parse(cqGastosLocalGet(CACHE_KEY)||"null");
    if(!c) return null;
    const age=Date.now()-(Number(c.validadoEn)||0);
    if(age<0 || age>TTL) return null;
@@ -4489,7 +4671,7 @@ function expose(profile){
  if(splashMsg)splashMsg.innerHTML='Cargando datos<span class="cq-splash-dots"></span>';
  window._cqAuthProfile=profile;
  window._cqUsuarioActual=profile.nombre;
- try{localStorage.setItem("cq_usuario_actual",profile.nombre)}catch(e){}
+ try{cqGastosLocalSet("cq_usuario_actual",profile.nombre)}catch(e){}
  document.documentElement.classList.add("cq-fast-1h-gastos");
  if(box){box.classList.add("ok");box.classList.add("hidden");box.style.display="none"}
  document.dispatchEvent(new CustomEvent("cq-auth-ready",{detail:profile}));
@@ -4506,7 +4688,7 @@ function saveAndExpose(d,user,key){
  const mods=Array.isArray(d.modulos)?d.modulos:[];
  const ger=mods.includes("gerencia");
  const profile={id:key,nombre:d.nombre||key,email:user.email,modulos:mods,rol:ger?"gerencia":"operaciones"};
- try{localStorage.setItem(CACHE_KEY,JSON.stringify({id:key,nombre:profile.nombre,email:String(user.email||"").toLowerCase(),modulos:mods,rol:profile.rol,validadoEn:Date.now()}))}catch(e){}
+ try{cqGastosLocalSet(CACHE_KEY,JSON.stringify({id:key,nombre:profile.nombre,email:String(user.email||"").toLowerCase(),modulos:mods,rol:profile.rol,validadoEn:Date.now()}))}catch(e){}
  expose(profile);
 }
 
@@ -9712,7 +9894,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
   const MONTH_MAP=Object.fromEntries(MONTHS);
   function currentYear(){return String(new Date().getFullYear())}
   function loadState(){
-    try{const raw=JSON.parse(localStorage.getItem(STORAGE_KEY)||'{}');
+    try{const raw=JSON.parse(cqGastosLocalGet(STORAGE_KEY)||'{}');
       return {
         gastos:{years:Array.isArray(raw.gastos?.years)?raw.gastos.years:[],months:Array.isArray(raw.gastos?.months)?raw.gastos.months:[]},
         resumen:{years:Array.isArray(raw.resumen?.years)?raw.resumen.years:[],months:Array.isArray(raw.resumen?.months)?raw.resumen.months:[]},
@@ -9722,7 +9904,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     }catch(e){return {gastos:{years:[],months:[]},resumen:{years:[],months:[]},reporte:{years:[],months:[]},'reporte-financiero':{years:[currentYear()],months:[]}}}
   }
   const state=window.CQ_PERIOD_MULTI=loadState();
-  function saveState(){localStorage.setItem(STORAGE_KEY,JSON.stringify(state))}
+  function saveState(){cqGastosLocalSet(STORAGE_KEY,JSON.stringify(state))}
   function uniq(arr){return [...new Set((arr||[]).map(v=>String(v||'')).filter(Boolean))]}
   function sortYears(arr){return uniq(arr).sort((a,b)=>b.localeCompare(a))}
   function sortMonths(arr){return uniq(arr).sort()}
@@ -9913,12 +10095,12 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
   function uniq(a){return [...new Set((a||[]).filter(v=>/^\d{4}-\d{2}$/.test(String(v))))].sort()}
   function migrate(){
     let out={gastos:[],resumen:[],reporte:[],'reporte-financiero':allYear(curY())};
-    try{const saved=JSON.parse(localStorage.getItem(KEY)||'null');if(saved){tabs.forEach(t=>out[t]=uniq(saved[t]||[]));return out}}catch(e){}
-    try{const old=window.CQ_PERIOD_MULTI||JSON.parse(localStorage.getItem('cq_period_multi_v30')||'{}');tabs.forEach(t=>{const st=old?.[t];if(!st)return;const ys=Array.isArray(st.years)?st.years:[],ms=Array.isArray(st.months)?st.months:[];if(ys.length&&ms.length)out[t]=uniq(ys.flatMap(y=>ms.map(m=>`${y}-${m}`)));else if(t==='reporte-financiero'&&ys.length&&!ms.length)out[t]=uniq(ys.flatMap(allYear));});}catch(e){}
+    try{const saved=JSON.parse(cqGastosLocalGet(KEY)||'null');if(saved){tabs.forEach(t=>out[t]=uniq(saved[t]||[]));return out}}catch(e){}
+    try{const old=window.CQ_PERIOD_MULTI||JSON.parse(cqGastosLocalGet('cq_period_multi_v30')||'{}');tabs.forEach(t=>{const st=old?.[t];if(!st)return;const ys=Array.isArray(st.years)?st.years:[],ms=Array.isArray(st.months)?st.months:[];if(ys.length&&ms.length)out[t]=uniq(ys.flatMap(y=>ms.map(m=>`${y}-${m}`)));else if(t==='reporte-financiero'&&ys.length&&!ms.length)out[t]=uniq(ys.flatMap(allYear));});}catch(e){}
     return out;
   }
   const S=window.CQ_MULTI_MONTH_V31=migrate();
-  function save(){localStorage.setItem(KEY,JSON.stringify(S))}
+  function save(){cqGastosLocalSet(KEY,JSON.stringify(S))}
   function periods(tab){return S[tab]||[]}
   function matchDate(v,tab){const p=periods(tab);if(!p.length)return true;const ym=String(v||'').slice(0,7);return p.includes(ym)}
   function years(tab){const p=periods(tab);return [...new Set((p.length?p:allYear(curY())).map(x=>x.slice(0,4)))].sort()}
@@ -10331,7 +10513,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
       rules[k].yellow=parseRuleInput(`rule-${k}-yellow`,k);
     });
     config.finRules=JSON.parse(JSON.stringify(rules));
-    localStorage.setItem('gastos_config',JSON.stringify(config));
+    cqGastosLocalSet('gastos_config',JSON.stringify(config));
     suppressRemoteUntil=Date.now()+1800;
     persistConfig();
     closeModal('modal-fin-rules');
@@ -10472,7 +10654,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     const o=(config.obras||[]).find(x=>x.id===id);if(!o)return;
     if(!confirm(`¿Archivar ${o.short||o.label}?\n\nNo se borra ningún gasto ni dato. La obra se archiva únicamente en Gastos. Sigue visible en los módulos que tienen tilde. Podés restaurarla cuando quieras.`))return;
     o.archivedGastos=true;o.archived=false;
-    if(curObra===id){const next=activeObras().find(x=>x.id!=='oficina')||activeObras()[0]||config.obras.find(x=>x.id==='oficina');if(next){curObra=next.id;localStorage.setItem('gastos_cur_obra',curObra);subscribeObra()}}
+    if(curObra===id){const next=activeObras().find(x=>x.id!=='oficina')||activeObras()[0]||config.obras.find(x=>x.id==='oficina');if(next){curObra=next.id;cqGastosLocalSet('gastos_cur_obra',curObra);subscribeObra()}}
     reporteObrasSel=(reporteObrasSel||[]).filter(x=>x!==id);saveReporteObrasSel();
     persistConfig();renderAll();renderConfig();renderReporteObrasChips();
   };
@@ -10692,7 +10874,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
       config.obras.push({id:newId,label,short,visualTipo,integrarModulos});
       state[newId]=emptyState();
       curObra=newId;
-      localStorage.setItem('gastos_cur_obra',curObra);
+      cqGastosLocalSet('gastos_cur_obra',curObra);
       persist();
     }
     if(!window.CQ_DEFER_OBRA_CONFIG_SAVE)persistConfig();
@@ -11106,7 +11288,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
 <script id="cq-ver-todo-final-fix-v40">
 (function(){
   function saveMulti(){
-    try{localStorage.setItem('cq_multi_month_v31',JSON.stringify(window.CQ_MULTI_MONTH_V31||{}));}catch(e){}
+    try{cqGastosLocalSet('cq_multi_month_v31',JSON.stringify(window.CQ_MULTI_MONTH_V31||{}));}catch(e){}
   }
   const prevNone=window.cqMMNone;
   window.cqMMNone=function(){
@@ -11716,12 +11898,12 @@ function cqFinGastoUI(){
   }
   function load(){
     try{
-      const x=JSON.parse(localStorage.getItem(KEY)||'null');
+      const x=JSON.parse(cqGastosLocalGet(KEY)||'null');
       if(x&&Array.isArray(x.cats)&&Array.isArray(x.subs)){st.cats=x.cats.map(String);st.subs=x.subs.map(String);}
     }catch(e){}
   }
   function save(){
-    try{localStorage.setItem(KEY,JSON.stringify({cats:st.cats,subs:st.subs}));}catch(e){}
+    try{cqGastosLocalSet(KEY,JSON.stringify({cats:st.cats,subs:st.subs}));}catch(e){}
   }
   function catMap(){
     const out={};
@@ -11884,7 +12066,7 @@ function cqFinGastoUI(){
   window.setReporteMesActual=function(){
     const d=new Date(), y=String(d.getFullYear()), m=String(d.getMonth()+1).padStart(2,'0'), ym=y+'-'+m;
     try{
-      if(window.CQ_MULTI_MONTH_V31){window.CQ_MULTI_MONTH_V31.reporte=[ym];localStorage.setItem('cq_multi_month_v31',JSON.stringify(window.CQ_MULTI_MONTH_V31));}
+      if(window.CQ_MULTI_MONTH_V31){window.CQ_MULTI_MONTH_V31.reporte=[ym];cqGastosLocalSet('cq_multi_month_v31',JSON.stringify(window.CQ_MULTI_MONTH_V31));}
       if(window.CQ_PERIOD_MULTI?.reporte){window.CQ_PERIOD_MULTI.reporte.years=[y];window.CQ_PERIOD_MULTI.reporte.months=[m];}
     }catch(e){}
     const input=document.getElementById('reporte-mes');if(input)input.value=ym;
@@ -11892,7 +12074,7 @@ function cqFinGastoUI(){
   };
   window.clearReporteMes=function(){
     try{
-      if(window.CQ_MULTI_MONTH_V31){window.CQ_MULTI_MONTH_V31.reporte=[];localStorage.setItem('cq_multi_month_v31',JSON.stringify(window.CQ_MULTI_MONTH_V31));}
+      if(window.CQ_MULTI_MONTH_V31){window.CQ_MULTI_MONTH_V31.reporte=[];cqGastosLocalSet('cq_multi_month_v31',JSON.stringify(window.CQ_MULTI_MONTH_V31));}
       if(window.CQ_PERIOD_MULTI?.reporte){window.CQ_PERIOD_MULTI.reporte.years=[];window.CQ_PERIOD_MULTI.reporte.months=[];}
     }catch(e){}
     const input=document.getElementById('reporte-mes');if(input)input.value='';
@@ -12763,7 +12945,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     if(Array.isArray(finObrasSel))return finObrasSel;
     const ids=activeIds();
     try{
-      const saved=JSON.parse(localStorage.getItem(FIN_OBRAS_KEY)||'null');
+      const saved=JSON.parse(cqGastosLocalGet(FIN_OBRAS_KEY)||'null');
       if(Array.isArray(saved)) finObrasSel=saved.filter(id=>ids.includes(id));
     }catch(e){}
     if(!Array.isArray(finObrasSel)){
@@ -12777,7 +12959,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     return finObrasSel;
   }
   function saveFinSel(){
-    try{localStorage.setItem(FIN_OBRAS_KEY,JSON.stringify(finObrasSel||[]))}catch(e){}
+    try{cqGastosLocalSet(FIN_OBRAS_KEY,JSON.stringify(finObrasSel||[]))}catch(e){}
   }
   function finSelectedObras(){
     const sel=loadFinSel();

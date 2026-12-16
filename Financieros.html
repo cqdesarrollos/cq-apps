@@ -1876,12 +1876,44 @@ nav.tabs button[data-tab="presentacion"]::before{content:"🎬"!important}
   </main>
 </div>
 
+<div id="cq-fin-local-aviso" role="status" aria-live="polite" style="display:none;position:fixed;bottom:12px;left:50%;transform:translateX(-50%);width:min(94vw,650px);z-index:9000;background:#fff3cd;color:#704c08;border:1px solid #e5c477;border-radius:9px;padding:8px 12px;font-size:12px;font-weight:600;text-align:center"></div>
 <script>
 if(typeof ChartDataLabels!=='undefined'){ Chart.register(ChartDataLabels); }
 
 const MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
 const MESES_C = ['Ene','Feb','Mar','Abr','May','Jun','Jul','Ago','Sep','Oct','Nov','Dic'];
 const STORAGE_KEY = 'cq_indicadores_v2';
+const cqFinLocalFallos=new Set(),cqFinHistorialNoVigente=new Set();
+let cqFinCopiaInvalida=false,cqFinPrincipalConfirmado=false,cqFinUltimaCopiaGuardada=null,cqFinPendiente='';
+function cqFinAvisoLocal(){
+  try{
+    const el=document.getElementById('cq-fin-local-aviso');if(!el)return;
+    const msg=cqFinPendiente||(cqFinLocalFallos.size||cqFinCopiaInvalida?'Almacenamiento local limitado o inaccesible. Verificá la confirmación de Firebase antes de cerrar.':'');
+    el.textContent=msg;el.style.display=msg?'block':'none';
+  }catch(e){}
+}
+function cqFinLeerLocal(key){
+  try{return localStorage.getItem(key);}catch(e){cqFinLocalFallos.add(key);cqFinAvisoLocal();return null;}
+}
+function cqFinEscribirLocal(key,value){
+  try{localStorage.setItem(key,value);cqFinLocalFallos.delete(key);cqFinHistorialNoVigente.delete(key);cqFinAvisoLocal();return true;}
+  catch(e){cqFinLocalFallos.add(key);cqFinHistorialNoVigente.add(key);cqFinAvisoLocal();return false;}
+}
+function cqFinBorrarLocal(key){
+  try{localStorage.removeItem(key);cqFinLocalFallos.delete(key);cqFinHistorialNoVigente.delete(key);cqFinAvisoLocal();return true;}
+  catch(e){cqFinLocalFallos.add(key);cqFinHistorialNoVigente.add(key);cqFinAvisoLocal();return false;}
+}
+function cqFinEstadoValido(x){
+  const obj=v=>v&&typeof v==='object'&&!Array.isArray(v);
+  return !!(obj(x)&&(obj(x.data)||Array.isArray(x.obras))&&
+    ['data','casas','obraEstados','indicatorConfig'].every(k=>x[k]==null||obj(x[k]))&&
+    (x.obras==null||Array.isArray(x.obras)&&x.obras.every(o=>obj(o))));
+}
+function cqFinGuardarCopiaPrincipal(json){
+  if(cqFinCopiaInvalida&&!cqFinPrincipalConfirmado){cqFinUltimaCopiaGuardada=false;cqFinAvisoLocal();return false;}
+  cqFinUltimaCopiaGuardada=cqFinEscribirLocal(STORAGE_KEY,json);
+  return cqFinUltimaCopiaGuardada;
+}
 
 const DEFAULT_INPUT = ()=>({
   vpManual:'', vtManual:'', stockManual:'', stockViejoManual:'', stockPromManual:'',
@@ -2017,9 +2049,10 @@ function freshInstallSeed(){
 
 function loadState(){
   try{
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = cqFinLeerLocal(STORAGE_KEY);
     if(raw){
       const parsed = JSON.parse(raw);
+      if(!cqFinEstadoValido(parsed))throw new Error("Copia local incompatible");
       state.data = parsed.data || {};
       state.obras = parsed.obras || [];
       state.casas = parsed.casas || {};
@@ -2034,12 +2067,13 @@ function loadState(){
       applyCQHistoricalBackfill();
       repairSaleMonthsConsistency();
     } else {
+      if(cqFinLocalFallos.has(STORAGE_KEY)){cqFinCopiaInvalida=true;cqFinAvisoLocal();}
       freshInstallSeed();
       repairJulioErroresPuntuales();
       applyCQHistoricalBackfill();
       repairSaleMonthsConsistency();
     }
-  }catch(e){ freshInstallSeed(); repairJulioErroresPuntuales(); applyCQHistoricalBackfill();
+  }catch(e){ cqFinCopiaInvalida=true;cqFinAvisoLocal();freshInstallSeed(); repairJulioErroresPuntuales(); applyCQHistoricalBackfill();
       repairSaleMonthsConsistency(); }
 }
 let __cqFinApplyingRemote=false;
@@ -2056,31 +2090,41 @@ function cqFinSnapshot(){
 }
 function saveState(){
     const snap=cqFinSnapshot();
-
-    // Un solo paso de Deshacer: guardar el estado persistido ANTERIOR.
+    if(cqFinCopiaInvalida&&!cqFinPrincipalConfirmado){cqFinAvisoLocal();return false;}
+    const json=JSON.stringify(snap);
+    // Un solo paso de Deshacer: no reutilizar una foto anterior si la última
+    // copia principal no pudo guardarse.
     if(!window.__cqFinUndoRestoring && !__cqFinApplyingRemote){
-      try{
-        const prev=localStorage.getItem(STORAGE_KEY);
-        const next=JSON.stringify(snap);
-        if(prev && prev!==next){
-          localStorage.setItem("cq_financieros_undo_v1",prev);
-          localStorage.removeItem("cq_financieros_redo_v1");
-        }
-      }catch(e){console.warn("Financieros undo snapshot",e);}
+      const prev=cqFinLeerLocal(STORAGE_KEY);
+      if(prev && prev!==json && cqFinUltimaCopiaGuardada!==false){
+        cqFinEscribirLocal("cq_financieros_undo_v1",prev);
+        cqFinBorrarLocal("cq_financieros_redo_v1");
+      }else if(cqFinUltimaCopiaGuardada===false){
+        cqFinHistorialNoVigente.add("cq_financieros_undo_v1");
+        cqFinHistorialNoVigente.add("cq_financieros_redo_v1");
+      }
     }
-
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(snap));
+    const localOk=cqFinGuardarCopiaPrincipal(json);
     if(typeof window.cqFinUpdateUndoBtn==="function")window.cqFinUpdateUndoBtn();
 
     if(!__cqFinApplyingRemote && typeof window.__cqFinFirebaseSave==="function"){
-      window.__cqFinFirebaseSave(snap).catch(function(e){
+      window.__cqFinUltimoGuardado=window.__cqFinFirebaseSave(snap).then(ok=>{
+        if(ok===true){cqFinPendiente='';cqFinAvisoLocal();}
+        else{cqFinPendiente=localOk?'Cambios en copia local, sin confirmación de Firebase.':'Cambios sin confirmar. No cierres ni recargues hasta verificar Firebase.';cqFinAvisoLocal();}
+        return ok===true;
+      },e=>{
         console.warn("Financieros Firebase save",e);
+        cqFinPendiente=localOk?'Cambios en copia local, sin confirmación de Firebase.':'Cambios sin confirmar. No cierres ni recargues hasta verificar Firebase.';
+        cqFinAvisoLocal();return false;
       });
+    }else if(!localOk){
+      cqFinPendiente='No se pudo guardar la copia local. Verificá la confirmación de Firebase.';cqFinAvisoLocal();
     }
+    return localOk;
   }
 window.__cqFinGetSnapshot=cqFinSnapshot;
 window.__cqFinApplyRemote=function(data){
-  if(!data || typeof data!=="object")return false;
+  if(!cqFinEstadoValido(data))return false;
   window.__cqFinDataReady=true;
   __cqFinApplyingRemote=true;
   try{
@@ -2097,7 +2141,7 @@ window.__cqFinApplyRemote=function(data){
     repairJulioErroresPuntuales();
     const cqHistChanged=applyCQHistoricalBackfill();
     const cqMesesChanged=repairSaleMonthsConsistency();
-    localStorage.setItem(STORAGE_KEY,JSON.stringify(cqFinSnapshot()));
+    cqFinGuardarCopiaPrincipal(JSON.stringify(cqFinSnapshot()));
     if(typeof renderAll==="function")renderAll();
     if(cqHistChanged || cqMesesChanged){
       setTimeout(function(){ if(!__cqFinApplyingRemote) saveState(); },0);
@@ -5322,11 +5366,12 @@ function status(txt,cls=""){
 }
 
 window.__cqFinFirebaseSave=async function(snapshot){
-  if(!started)return;
+  if(!started||!cqFinPrincipalConfirmado)return false;
   writing=true;status("Firebase · guardando");
   try{
     await setDoc(ref,{...(snapshot||{}),updatedAt:serverTimestamp(),updatedBy:String(window._cqUsuarioActual||"Gerencia")},{merge:false});
     status("Firebase · sincronizado","ok");
+    return true;
   }catch(e){status("Firebase · error","err");throw e}
   finally{setTimeout(()=>writing=false,120)}
 };
@@ -5367,8 +5412,12 @@ async function start(){
   try{
     const snap=await getDocFromServer(ref);
     if(snap.exists()){
-      if(typeof window.__cqFinApplyRemote==="function")window.__cqFinApplyRemote(snap.data()||{});
+      if(!cqFinEstadoValido(snap.data()))throw new Error("Datos principales incompatibles");
+      cqFinPrincipalConfirmado=true;cqFinCopiaInvalida=false;cqFinPendiente='';cqFinAvisoLocal();
+      if(typeof window.__cqFinApplyRemote==="function"&&!window.__cqFinApplyRemote(snap.data()))throw new Error("No se pudo aplicar el estado");
     }else{
+      if(cqFinCopiaInvalida)throw new Error("No se puede inicializar Firebase desde una copia incompatible");
+      cqFinPrincipalConfirmado=true;
       window.__cqFinDataReady=true;
       const local=typeof window.__cqFinGetSnapshot==="function"?window.__cqFinGetSnapshot():{};
       await window.__cqFinFirebaseSave(local);
@@ -5376,8 +5425,8 @@ async function start(){
     }
     if(unsub)unsub();
     unsub=onSnapshot(ref,s=>{
-      if(!s.exists()||writing)return;
-      if(typeof window.__cqFinApplyRemote==="function")window.__cqFinApplyRemote(s.data()||{});
+      if(!s.exists()||writing||(s.metadata&&(s.metadata.fromCache||s.metadata.hasPendingWrites)))return;
+      if(typeof window.__cqFinApplyRemote==="function"&&!window.__cqFinApplyRemote(s.data()||{}))return;
       status("Firebase · sincronizado","ok");
     },e=>{console.warn(e);status("Firebase · error","err")});
     status("Firebase · sincronizado","ok");
@@ -6033,13 +6082,11 @@ header.topbar .sub{
   window.__cqFinUndoRestoring=false;
 
   function readJson(key){
-    try{ var raw=localStorage.getItem(key); return raw?JSON.parse(raw):null; }catch(e){ return null; }
+    try{ if(cqFinHistorialNoVigente.has(key))return null;var raw=cqFinLeerLocal(key);return raw?JSON.parse(raw):null; }catch(e){ return null; }
   }
   function writeSnapshot(key,data){
-    try{
-      if(data) localStorage.setItem(key,JSON.stringify(data));
-      else localStorage.removeItem(key);
-    }catch(e){}
+    try{return data?cqFinEscribirLocal(key,JSON.stringify(data)):cqFinBorrarLocal(key);}
+    catch(e){return false;}
   }
   function currentSnapshot(){
     try{
@@ -6053,8 +6100,8 @@ header.topbar .sub{
     var r=document.getElementById("cqFinRedoBtn");
     var hasUndo=false,hasRedo=false;
     try{
-      hasUndo=!!localStorage.getItem(UNDO_KEY);
-      hasRedo=!!localStorage.getItem(REDO_KEY);
+      hasUndo=!cqFinHistorialNoVigente.has(UNDO_KEY)&&!!cqFinLeerLocal(UNDO_KEY);
+      hasRedo=!cqFinHistorialNoVigente.has(REDO_KEY)&&!!cqFinLeerLocal(REDO_KEY);
     }catch(e){}
     if(u)u.disabled=window.__cqFinUndoRestoring||!hasUndo;
     if(r)r.disabled=window.__cqFinUndoRestoring||!hasRedo;
@@ -6068,11 +6115,14 @@ header.topbar .sub{
     window.cqFinUpdateUndoBtn();
     try{
       if(!current)throw new Error("Estado actual no disponible");
-      writeSnapshot(oppositeKey,current);
+      if(!writeSnapshot(oppositeKey,current))throw new Error("No hay espacio para conservar el estado anterior");
       if(typeof window.__cqFinApplyRemote!=="function")throw new Error("Aplicador no disponible");
-      window.__cqFinApplyRemote(target);
-      if(typeof saveState==="function")saveState();
-      localStorage.removeItem(sourceKey);
+      if(!window.__cqFinApplyRemote(target))throw new Error("Copia del historial incompatible");
+      const localOk=typeof saveState==="function"&&saveState();
+      const remoto=window.__cqFinUltimoGuardado?await window.__cqFinUltimoGuardado:false;
+      if(!localOk&&!remoto)throw new Error("Cambio sin confirmar");
+      if(window.__cqFinUltimoGuardado&&!remoto)throw new Error("Firebase no confirmó el cambio");
+      cqFinBorrarLocal(sourceKey);
       if(typeof renderAll==="function")renderAll();
       if(typeof toast==="function")toast(message);
     }catch(e){
