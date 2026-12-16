@@ -621,16 +621,28 @@ const DEFAULT_CONCEPTS=['Combustible','Librería','Limpieza','Mantenimiento','Ma
 const cqCCLecturasFallidas=new Set(),cqCCEscriturasFallidas=new Set();
 let cqCCLocalInvalido=false,cqCCPrincipalConfirmado=false,cqCCRecuperoAlternativo=false;
 let cqCCEnEsperaRemota=false,cqCCGuardadoPrincipal=null,cqCCGuardadoAlternativo=null,cqCCSecuenciaLocal=0;
+// Estado visual independiente: nunca modifica la persistencia ni la sincronización.
+let cqCCEstadoAvisoFirebase='checking';
 function cqCCAvisoLocal(){
   try{
     const el=document.getElementById('cq-caja-local-aviso');
     if(!el)return;
+    const confirmado=cqCCPrincipalConfirmado&&cqCCEstadoAvisoFirebase==='ok'&&!cqCCEnEsperaRemota;
+    const respaldoConfirmado=cqCCGuardadoPrincipal===true||cqCCGuardadoAlternativo===true;
+    const limitacionLocal=cqCCLocalInvalido||cqCCLecturasFallidas.size>0||
+      cqCCEscriturasFallidas.size>0||cqCCGuardadoPrincipal===false;
     let msg='';
-    if(cqCCEnEsperaRemota&&cqCCGuardadoPrincipal===false&&cqCCGuardadoAlternativo!==true){
-      msg='Cambios sin confirmación local. No cierres ni recargues hasta que Firebase confirme.';
-    }else if(cqCCLocalInvalido||cqCCLecturasFallidas.size||cqCCEscriturasFallidas.size||
-      (cqCCGuardadoPrincipal===false&&cqCCGuardadoAlternativo!==true)){
-      msg='Almacenamiento local limitado o inaccesible. Verificá la confirmación de Firebase antes de cerrar.';
+    // El respaldo principal puede estar lleno aunque IndexedDB o Firebase hayan
+    // guardado correctamente. No dejar una alerta de riesgo con Firebase confirmado.
+    if(!confirmado){
+      if(cqCCEnEsperaRemota&&limitacionLocal&&!respaldoConfirmado){
+        msg='Cambios sin confirmación local. No cierres ni recargues hasta que Firebase confirme.';
+      }else if(cqCCEnEsperaRemota&&cqCCEstadoAvisoFirebase==='err'){
+        msg='Cambios pendientes de confirmación de Firebase. No borres los datos del navegador.';
+      }else if(!respaldoConfirmado&&limitacionLocal&&
+        (cqCCEstadoAvisoFirebase==='err'||!cqCCPrincipalConfirmado)){
+        msg='Almacenamiento local limitado o inaccesible. Verificá la confirmación de Firebase antes de cerrar.';
+      }
     }
     el.textContent=msg;el.style.display=msg?'block':'none';
   }catch(e){}
@@ -3218,6 +3230,8 @@ function mergeMigrationCC(remote,local){
   };
 }
 function setStatusCC(state,text,title=''){
+  cqCCEstadoAvisoFirebase=state;
+  cqCCAvisoLocal();
   if(state!=='ok' && !window.__cqCajaInicialConfirmada){
     clearTimeout(cqCajaTimerLiberacionCC);
     cqCajaTimerLiberacionCC=null;
