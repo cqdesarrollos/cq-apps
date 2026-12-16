@@ -7738,6 +7738,7 @@ var cqPrincipalConfirmado=false,cqCacheMaterialesInvalida=false;
 // pasar una copia en memoria por un guardado confirmado.
 var cqMatLecturasFallidas=new Set(),cqMatEscriturasFallidas=new Set();
 var cqMatGuardadoSinConfirmar='',cqMatShadowEnMemoria=null;
+var cqMatGuardadoEnCurso=false;
 function cqMatAvisoLocal(){
   try{
     var el=document.getElementById('cq-mat-local-warning');
@@ -9158,7 +9159,7 @@ window.completarCodigosDesdeAcopio=completarCodigosDesdeAcopioYPanol;
 // Materiales antes hacía setDoc del estado completo. Si Pañol escribía una integración
 // entre la lectura local y ese setDoc, Materiales podía pisarla. Esta transacción toma
 // siempre las integraciones automáticas más nuevas que YA existen en Firebase antes de guardar.
-async function cqGuardarMaterialesSeguro(extra){
+async function cqGuardarMaterialesSeguro(extra,alConfirmar){
   if(!window._dbReady||!window._runTransaction||!cqPrincipalConfirmado)throw new Error('Firebase principal aún no confirmado');
   normalizeState();
   var ref=window._doc(window._db,'materiales','data_planilla_exacta_v4');
@@ -9230,17 +9231,26 @@ async function cqGuardarMaterialesSeguro(extra){
     });
     tx.set(ref,final);
   });
-  // Adoptar también localmente la fusión que quedó confirmada en Firebase.
-  var ver=await window._getDoc(ref);
-  if(ver.exists()){
-    var d=ver.data()||{};
-    if(!ver.metadata||( !ver.metadata.fromCache&&!ver.metadata.hasPendingWrites))cqArchivoReporteRecibirRemoto(d);
-    delete d.updatedAt; state=d; normalizeState();
-    var depPostGuardado=cqDepurarCargasAcopioPreviasAlLinkeo();
-    cqGuardarEstadoLocalSeguro();
-    if(depPostGuardado.integraciones.length){
-      cqDesactivarIntegracionesAcopio(depPostGuardado.integraciones,'retiro_anterior_05_08_2026').catch(function(e){console.warn(e);});
+  // La transacción ya fue confirmada. La consulta posterior es auxiliar:
+  // su error no significa que el documento de Materiales no se haya guardado.
+  if(typeof alConfirmar==='function'){
+    try{alConfirmar();}catch(e){console.warn('Materiales: actualización visual de confirmación',e);}
+  }
+  try{
+    // Adoptar también localmente la fusión que quedó confirmada en Firebase.
+    var ver=await window._getDoc(ref);
+    if(ver.exists()){
+      var d=ver.data()||{};
+      if(!ver.metadata||( !ver.metadata.fromCache&&!ver.metadata.hasPendingWrites))cqArchivoReporteRecibirRemoto(d);
+      delete d.updatedAt; state=d; normalizeState();
+      var depPostGuardado=cqDepurarCargasAcopioPreviasAlLinkeo();
+      cqGuardarEstadoLocalSeguro();
+      if(depPostGuardado.integraciones.length){
+        cqDesactivarIntegracionesAcopio(depPostGuardado.integraciones,'retiro_anterior_05_08_2026').catch(function(e){console.warn(e);});
+      }
     }
+  }catch(e){
+    console.warn('Materiales: guardado confirmado; no se pudo actualizar la lectura posterior',e);
   }
   return true;
 }
@@ -9248,14 +9258,29 @@ async function cqGuardarMaterialesSeguro(extra){
 async function persist(){
   normalizeState();
   var localOk=cqGuardarEstadoLocalSeguro();
+  // El coordinador de inicio bloquea las operaciones del usuario hasta que
+  // llega la planilla principal. Una normalización automática provisional
+  // no es un guardado remoto fallido y no debe producir el cartel amarillo.
+  if(modoFirebase&&!cqPrincipalConfirmado){
+    setSyncStatus('Firebase: leyendo...');
+    return false;
+  }
   if(window._dbReady&&modoFirebase){
+    var confirmado=false;
+    cqMatGuardadoEnCurso=true;
     try{
       setSyncStatus('Firebase: guardando...');
       suppressRemoteUntil=Date.now()+1200;
-      await cqGuardarMaterialesSeguro();
-      await updateLastSync('guardó cambios');
-      setSyncStatus('Firebase: guardado','ok');
-      cqMatResultadoGuardado(true,localOk);
+      await cqGuardarMaterialesSeguro(undefined,function(){
+        confirmado=true;
+        cqMatGuardadoEnCurso=false;
+        cqMatResultadoGuardado(true,localOk);
+        setSyncStatus('Firebase: guardado','ok');
+      });
+      // El registro de hora/usuario es informativo, no es el guardado de los materiales.
+      // No bloquear el siguiente lote ni volver a declarar pendiente una transacción confirmada.
+      try{updateLastSync('guardó cambios').catch(function(e){console.warn('Materiales: no se pudo actualizar la hora de sincronización',e);});}
+      catch(e){console.warn('Materiales: no se pudo actualizar la hora de sincronización',e);}
 
       // Revisar inmediatamente Acopio + Pañol después de cualquier alta/modificación.
       // Así un material recién creado sin código recibe el código sin tener que recargar.
@@ -9268,19 +9293,28 @@ async function persist(){
       return true;
     }catch(e){
       console.warn('Firebase error',e);
-      setSyncStatus('Firebase: sin confirmar','err');
+      cqMatGuardadoEnCurso=false;
+      // Una consulta o actualización visual posterior al commit no anula el guardado.
+      if(confirmado){
+        cqMatResultadoGuardado(true,localOk);
+        setSyncStatus('Firebase: guardado','ok');
+        return true;
+      }
       cqMatResultadoGuardado(false,localOk);
+      setSyncStatus('Firebase: sin confirmar','err');
       return false;
+    }finally{
+      cqMatGuardadoEnCurso=false;
     }
   }
   if(modoFirebase){
-    setSyncStatus('Firebase: pendiente','err');
     cqMatResultadoGuardado(false,localOk);
+    setSyncStatus('Firebase: pendiente','err');
     return false;
   }
   if(!localOk){
-    setSyncStatus('Modo prueba: sin guardar','err');
     cqMatResultadoGuardado(false,false);
+    setSyncStatus('Modo prueba: sin guardar','err');
   }else{
     cqMatGuardadoSinConfirmar='';cqMatAvisoLocal();
   }
@@ -13898,6 +13932,10 @@ showTab('carga');
     var tipo='on';
     if((cls||'').indexOf('err')>=0 || t.indexOf('error')>=0 || t.indexOf('modo prueba')>=0) tipo='off';
     else if(t.indexOf('guardando')>=0 || t.indexOf('leyendo')>=0 || t.indexOf('conectando')>=0) tipo='wait';
+    if(modoFirebase&&tipo==='on'){
+      if(cqMatGuardadoEnCurso)tipo='wait';
+      else if(cqMatGuardadoSinConfirmar)tipo='off';
+    }
     el.className='sync-status '+tipo;
     el.innerHTML=estadoHtml(tipo);
   };
