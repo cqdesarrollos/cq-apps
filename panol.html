@@ -2343,6 +2343,7 @@ body{background:radial-gradient(circle at 20% 0%,rgba(46,125,94,.07),transparent
     <div class="user-pill" id="user-pill" onclick="window.cambiarUsuario()">👤 <span id="user-nombre">...</span></div>
   </div>
 </div>
+<div id="cq-panol-local-aviso" role="status" aria-live="polite" style="display:none;background:#fff3cd;color:#704c08;border-bottom:1px solid #e5c477;padding:7px 12px;font-size:12px;font-weight:600;text-align:center"></div>
 
 <div class="tabs">
   <button class="tb active tb-stock" id="tb-stock" onclick="window.showTab('stock')"><span class="tb-ico">📦</span><span class="tb-copy"><b>Pañol</b><small>Stock general</small></span></button>
@@ -2878,108 +2879,185 @@ var DB_KEY='cq_panol_v1';
 // Se conservan los registros previos: SOLO se retira una copia antigua del
 // localStorage DESPUÉS de guardarla y verificarla en IndexedDB.
 var CQ_PANOL_ALMACEN_DB='cq_panol_copias_v1';
-var cqPanolIdbOpenPromise=null;
+var cqPanolIdbOpenPromise=null,cqPanolIdbConexion=null,cqPanolIdbReintentarAt=0;
+var cqPanolCopiasFallidas=new Set(),cqPanolCopiasEnLocal=new Set(),cqPanolCopiasEnIDB=new Set(),cqPanolCopiasConsumidas=new Set();
+var cqPanolGuardadoPendiente='';
+var CQ_PANOL_IDB_TIMEOUT=3500;
+function cqPanolAvisoLocal(){
+  try{
+    var el=document.getElementById('cq-panol-local-aviso');
+    if(!el)return;
+    var msg=cqPanolGuardadoPendiente||(cqPanolCopiasFallidas.size?'Almacenamiento local limitado o inaccesible. Verificá la confirmación de Firebase antes de cerrar.':'');
+    el.textContent=msg;el.style.display=msg?'block':'none';
+  }catch(e){}
+}
+function cqPanolLeerLocal(clave){
+  try{return localStorage.getItem(clave);}catch(e){return null;}
+}
+function cqPanolEscribirLocal(clave,valor){
+  try{localStorage.setItem(clave,valor);return true;}catch(e){return false;}
+}
+function cqPanolQuitarLocal(clave){
+  try{localStorage.removeItem(clave);return true;}catch(e){return false;}
+}
+function cqPanolPausarIDB(db){
+  if(Date.now()>=cqPanolIdbReintentarAt)cqPanolIdbReintentarAt=Date.now()+15000;
+  if(db&&cqPanolIdbConexion===db){
+    try{db.close();}catch(e){}
+    cqPanolIdbConexion=null;cqPanolIdbOpenPromise=null;
+  }
+}
 function cqPanolAbrirIDB(){
+  if(Date.now()<cqPanolIdbReintentarAt)return Promise.resolve(null);
   if(cqPanolIdbOpenPromise)return cqPanolIdbOpenPromise;
-  cqPanolIdbOpenPromise=new Promise(function(resolve){
-    if(!window.indexedDB){resolve(null);return;}
+  var apertura=new Promise(function(resolve){
     var terminado=false;
     function terminar(v){if(terminado)return;terminado=true;clearTimeout(timer);resolve(v);}
-    var timer=setTimeout(function(){terminar(null);},4500);
+    var timer=setTimeout(function(){terminar(null);},CQ_PANOL_IDB_TIMEOUT);
     try{
-      var request=indexedDB.open(CQ_PANOL_ALMACEN_DB,1);
+      if(!window.indexedDB){terminar(null);return;}
+      var request=window.indexedDB.open(CQ_PANOL_ALMACEN_DB,1);
       request.onupgradeneeded=function(){
         if(!request.result.objectStoreNames.contains('copias'))request.result.createObjectStore('copias');
       };
       request.onsuccess=function(){
         var db=request.result;
-        db.onversionchange=function(){db.close();cqPanolIdbOpenPromise=null;};
+        if(terminado){try{db.close();}catch(e){}return;}
+        cqPanolIdbConexion=db;
+        db.onversionchange=function(){
+          db.close();
+          if(cqPanolIdbConexion===db){cqPanolIdbConexion=null;cqPanolIdbOpenPromise=null;}
+        };
         terminar(db);
       };
       request.onerror=function(){terminar(null);};
       request.onblocked=function(){terminar(null);};
     }catch(e){console.warn('Pañol no pudo abrir IndexedDB',e);terminar(null);}
   });
-  return cqPanolIdbOpenPromise;
+  cqPanolIdbOpenPromise=apertura;
+  apertura.then(function(db){
+    if(!db&&cqPanolIdbOpenPromise===apertura){
+      cqPanolIdbOpenPromise=null;cqPanolPausarIDB(null);
+    }
+  });
+  return apertura;
 }
-async function cqPanolIDBLeer(clave){
+// La cola de stock no puede esperar indefinidamente una transacción local.
+// Se intenta abortar antes de usar la copia alternativa, sin tocar Firebase.
+async function cqPanolIDBOperacion(clave,modo,valor){
   var db=await cqPanolAbrirIDB();
   if(!db)throw new Error('IndexedDB no disponible');
   return new Promise(function(resolve,reject){
+    var terminado=false,tx=null,resultado=null;
+    function terminar(ok,v){
+      if(terminado)return;
+      terminado=true;clearTimeout(timer);
+      if(ok)resolve(v);else reject(v||new Error('Transacción local fallida'));
+    }
+    var timer=setTimeout(function(){
+      if(terminado)return;
+      terminar(false,new Error('Tiempo de espera de IndexedDB agotado'));
+      try{if(tx)tx.abort();}catch(e){}
+      cqPanolPausarIDB(db);
+    },CQ_PANOL_IDB_TIMEOUT);
     try{
-      var tx=db.transaction('copias','readonly');
-      var req=tx.objectStore('copias').get(clave);
-      req.onsuccess=function(){resolve(req.result===undefined?null:req.result);};
-      req.onerror=function(){reject(req.error||new Error('Lectura local fallida'));};
-      tx.onabort=function(){reject(tx.error||new Error('Lectura local cancelada'));};
-    }catch(e){reject(e);}
+      tx=db.transaction('copias',modo==='leer'?'readonly':'readwrite');
+      var store=tx.objectStore('copias');
+      var req=modo==='leer'?store.get(clave):modo==='borrar'?store.delete(clave):store.put(valor,clave);
+      req.onsuccess=function(){if(modo==='leer')resultado=req.result===undefined?null:req.result;};
+      tx.oncomplete=function(){terminar(true,modo==='leer'?resultado:true);};
+      tx.onerror=function(){terminar(false,tx.error||req.error);};
+      tx.onabort=function(){terminar(false,tx.error||new Error('Transacción local cancelada'));};
+    }catch(e){terminar(false,e);cqPanolPausarIDB(db);}
   });
 }
+async function cqPanolIDBLeer(clave){return cqPanolIDBOperacion(clave,'leer');}
 async function cqPanolIDBEscribir(clave,valor){
-  var db=await cqPanolAbrirIDB();
-  if(!db)return false;
-  return new Promise(function(resolve){
-    try{
-      var tx=db.transaction('copias','readwrite');
-      tx.objectStore('copias').put(valor,clave);
-      tx.oncomplete=function(){resolve(true);};
-      tx.onerror=function(){console.warn('Pañol: fallo escritura IndexedDB',tx.error);resolve(false);};
-      tx.onabort=function(){resolve(false);};
-    }catch(e){console.warn('Pañol: IndexedDB no pudo guardar',e);resolve(false);}
-  });
+  try{return await cqPanolIDBOperacion(clave,'escribir',valor);}
+  catch(e){console.warn('Pañol: escritura IndexedDB no disponible',e);cqPanolPausarIDB(null);return false;}
 }
 async function cqPanolIDBBorrar(clave){
-  var db=await cqPanolAbrirIDB();
-  if(!db)return false;
-  return new Promise(function(resolve){
-    try{
-      var tx=db.transaction('copias','readwrite');
-      tx.objectStore('copias').delete(clave);
-      tx.oncomplete=function(){resolve(true);};
-      tx.onerror=function(){resolve(false);};
-      tx.onabort=function(){resolve(false);};
-    }catch(e){resolve(false);}
-  });
+  try{return await cqPanolIDBOperacion(clave,'borrar');}
+  catch(e){return false;}
+}
+function cqPanolTiempoCopia(clave,raw){
+  if(clave!=='cq_panol_backup_local_v2'&&clave!=='cq_panol_undo_v1')return 0;
+  try{
+    var p=JSON.parse(raw||'null');
+    if(!p||(!p.state&&!p.__cqPanolCopiaConsumida))return 0;
+    return clave==='cq_panol_undo_v1'?Number(p.ts)||0:Date.parse(p.savedAt)||0;
+  }catch(e){return 0;}
+}
+function cqPanolCopiaConsumida(raw){
+  try{return !!JSON.parse(raw||'null')?.__cqPanolCopiaConsumida;}catch(e){return false;}
 }
 async function cqPanolLeerCopia(clave){
-  try{
-    var v=await cqPanolIDBLeer(clave);
-    if(v!==null)return v;
-  }catch(e){}
-  try{return localStorage.getItem(clave);}catch(e){return null;}
+  // Un Deshacer anterior no es válido si la preparación de la última acción falló.
+  if(cqPanolCopiasConsumidas.has(clave)||(clave==='cq_panol_undo_v1'&&cqPanolCopiasFallidas.has(clave)))return null;
+  var idb=null;
+  try{idb=await cqPanolIDBLeer(clave);}catch(e){}
+  var local=cqPanolLeerLocal(clave);
+  if(clave==='cq_panol_undo_v1'&&((cqPanolCopiasEnIDB.has(clave)&&idb===null)||(cqPanolCopiasEnLocal.has(clave)&&local===null)))return null;
+  var masReciente=cqPanolTiempoCopia(clave,local)>cqPanolTiempoCopia(clave,idb);
+  var elegido=(idb!==null&&cqPanolCopiasEnIDB.has(clave))?idb:(local!==null&&(cqPanolCopiasEnLocal.has(clave)||idb===null||masReciente||
+      (cqPanolCopiaConsumida(local)&&cqPanolTiempoCopia(clave,local)>=cqPanolTiempoCopia(clave,idb))))?local:idb;
+  return cqPanolCopiaConsumida(elegido)?null:elegido;
 }
 async function cqPanolGuardarLocalSeguro(clave, valor){
-  if(await cqPanolIDBEscribir(clave,valor))return true;
-  try{localStorage.setItem(clave,valor);return true;}
-  catch(e){console.warn('Pañol sin espacio para copia local; Firebase es independiente.',e);return false;}
+  var ok=false;
+  try{ok=await cqPanolIDBEscribir(clave,valor);}catch(e){}
+  if(ok){
+    cqPanolCopiasEnLocal.delete(clave);cqPanolCopiasEnIDB.add(clave);
+  }else{
+    ok=cqPanolEscribirLocal(clave,valor);
+    if(ok){cqPanolCopiasEnLocal.add(clave);cqPanolCopiasEnIDB.delete(clave);}
+  }
+  if(ok){cqPanolCopiasFallidas.delete(clave);cqPanolCopiasConsumidas.delete(clave);}
+  else{
+    cqPanolCopiasFallidas.add(clave);
+    console.warn('Pañol sin espacio para copia local; Firebase es independiente.');
+  }
+  cqPanolAvisoLocal();
+  return ok;
 }
 async function cqPanolBorrarCopia(clave){
+  cqPanolCopiasConsumidas.add(clave);
   var ok=await cqPanolIDBBorrar(clave);
-  try{localStorage.removeItem(clave);}catch(e){}
-  return ok;
+  // Si IndexedDB no responde, conservar una marca mínima para que Deshacer
+  // ya consumido no reaparezca desde una copia antigua cuando vuelva a responder.
+  var localOk=ok?cqPanolQuitarLocal(clave):false;
+  if(!localOk&&clave==='cq_panol_undo_v1'){
+    localOk=cqPanolEscribirLocal(clave,JSON.stringify({__cqPanolCopiaConsumida:true,ts:Date.now()}));
+  }
+  if(!localOk)cqPanolCopiasFallidas.add(clave);
+  else cqPanolCopiasFallidas.delete(clave);
+  cqPanolAvisoLocal();
+  return localOk;
 }
 async function cqPanolMigrarCopiasViejas(){
   if(!await cqPanolAbrirIDB())return;
   var keys=['cq_panol_v1','cq_panol_backup_local_v2','cq_panol_undo_v1'];
   for(var i=0;i<keys.length;i++){
-    var key=keys[i],anterior=null;
-    try{anterior=localStorage.getItem(key);}catch(e){}
+    var key=keys[i],anterior=cqPanolLeerLocal(key);
     if(!anterior)continue;
     try{
       var actual=await cqPanolIDBLeer(key);
+      // No desplazar una copia alternativa actual, un Deshacer consumido ni
+      // una copia fechada más nueva a una clave histórica inaccesible.
+      if(cqPanolCopiasEnLocal.has(key)||cqPanolCopiaConsumida(anterior)||
+         (actual!==null&&cqPanolTiempoCopia(key,anterior)>cqPanolTiempoCopia(key,actual)))continue;
       var destino=key;
-      // Si existía otra versión en IndexedDB, conservar ambas (no sobrescribir).
       if(actual!==null && actual!==anterior){
         destino='legado_'+key;
         var legado=await cqPanolIDBLeer(destino);
         if(legado!==null && legado!==anterior){
-          // Se conservan copias sucesivas con marcas únicas; no eliminamos ninguna.
           destino='legado_'+key+'_'+Date.now()+'_'+i;
         }
       }
       if(actual===anterior || (await cqPanolIDBEscribir(destino,anterior)
            && (await cqPanolIDBLeer(destino))===anterior)){
-        localStorage.removeItem(key);
+        // Otra operación puede haber escrito la clave mientras esperábamos.
+        if(cqPanolLeerLocal(key)===anterior)cqPanolQuitarLocal(key);
       }
     }catch(e){console.warn('Se conserva la copia antigua de Pañol en localStorage',e);}
   }
@@ -3897,7 +3975,7 @@ window.recuperarPanolBackup=async function(){
     state=panolClonarEstado(elegido);
     normalizeState();
     panolAllowEmptyWriteOnce=false;
-    await persist({restauracion:true});
+    if(await persist({restauracion:true})!==true)throw new Error('Restauración sin confirmar');
     renderActive();
     showToast('✓ Pañol recuperado desde '+origen);
   }catch(e){
@@ -4036,6 +4114,7 @@ async function persist(opts){
   // Sin Firebase y sin almacenamiento local NO confirmar un guardado inexistente.
   if(!window._dbReady && !copiaLocalGuardada){
     setSyncStatus('Sin espacio local · sin Firebase','err');
+    cqPanolGuardadoPendiente='Cambios sin confirmar: no cierres ni recargues la aplicación.';cqPanolAvisoLocal();
     return false;
   }
 
@@ -4139,6 +4218,7 @@ async function persist(opts){
 
       panolAllowEmptyWriteOnce=false;
       window.__cqPanolUltimoErrorGuardado=null;
+      cqPanolGuardadoPendiente='';cqPanolAvisoLocal();
       setSyncStatus(copiaLocalGuardada?'Sincronizado':'Sincronizado · sin copia local','ok');
       return true;
     }catch(e){
@@ -4153,6 +4233,8 @@ async function persist(opts){
       else if(/demoró más/.test(detalle))texto='🟠 Guardado demorado';
       window.__cqPanolUltimoErrorGuardado={codigo:codigo||'sin código',detalle:detalle,fecha:new Date().toISOString()};
       setSyncStatus(texto,'err');
+      cqPanolGuardadoPendiente=copiaLocalGuardada?'Cambios en copia local, sin confirmación de Firebase. Verificá el SYNC antes de repetir la operación.':'Cambios sin confirmar: no cierres ni recargues la aplicación.';
+      cqPanolAvisoLocal();
       var indicador=document.getElementById('sync-status');
       if(indicador){
         indicador.title='Tocar para ver el motivo del error';
@@ -4161,7 +4243,9 @@ async function persist(opts){
       return false;
     }
   }
-  return true;
+  setSyncStatus('Firebase pendiente de confirmar','err');
+  cqPanolGuardadoPendiente='Cambios en copia local, sin confirmación de Firebase.';cqPanolAvisoLocal();
+  return false;
   }finally{
     liberarTurno();
   }
@@ -4350,7 +4434,7 @@ function startFirebase(){
 var USER_KEY='cq_panol_usuario';
 function getUsuario(){
   if(window._cqAuthProfile && window._cqAuthProfile.nombre) return window._cqAuthProfile.nombre;
-  return localStorage.getItem(USER_KEY)||'';
+  return cqPanolLeerLocal(USER_KEY)||'';
 }
 function promptUsuario(){
   var nombre=getUsuario();
@@ -4376,8 +4460,15 @@ function fmtN(n){ if(n==null||isNaN(n)) return '-'; return parseFloat(n).toLocal
 function fmtMoney(n){ if(n==null||isNaN(n)) return '-'; return '$ '+new Intl.NumberFormat('es-AR',{minimumFractionDigits:0,maximumFractionDigits:0,useGrouping:true}).format(Number(n)); }
 function fmtUSD(n){ if(n==null||isNaN(n)) return 'US$ —'; return 'US$ '+new Intl.NumberFormat('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2,useGrouping:true}).format(Number(n)); }
 var TC_KEY='cq_panol_ultimo_tc';
-function getLastTC(){ var v=parseFloat(localStorage.getItem(TC_KEY)); if(isNaN(v)||v<=0){v=1500; try{localStorage.setItem(TC_KEY,String(v));}catch(e){}} return v; }
-function setLastTC(v){ if(v && !isNaN(v)) try{localStorage.setItem(TC_KEY, v);}catch(e){} }
+var cqPanolTCMemoria=null,cqPanolTCLocalPendiente=false;
+function getLastTC(){
+  var v=cqPanolTCLocalPendiente?cqPanolTCMemoria:parseFloat(cqPanolLeerLocal(TC_KEY));
+  if(isNaN(v)||v<=0){v=cqPanolTCMemoria||1500;setLastTC(v);}
+  cqPanolTCMemoria=v;return v;
+}
+function setLastTC(v){
+  if(v&&!isNaN(v)){cqPanolTCMemoria=Number(v);cqPanolTCLocalPendiente=!cqPanolEscribirLocal(TC_KEY,String(v));}
+}
 function onCfTcInput(fieldId){
   var el=document.getElementById(fieldId||'cf-tc');
   if(!el) return;
@@ -8150,7 +8241,7 @@ function renderReportePorObra(salidas){
 // ---------- FAVORITOS, RECIENTES Y ALERTAS ----------
 var FAV_KEY='cq_panol_favoritos_v2';
 var REC_KEY='cq_panol_recientes_v2';
-function getFavs(){try{return JSON.parse(localStorage.getItem(FAV_KEY)||'[]')}catch(e){return []}}
+function getFavs(){try{var a=JSON.parse(cqPanolLeerLocal(FAV_KEY)||'[]');return Array.isArray(a)?a:[];}catch(e){return []}}
 function saveFavs(v){try{localStorage.setItem(FAV_KEY,JSON.stringify(v.slice(0,30)));}catch(e){console.warn(e);}}
 function toggleFavorito(prodId){
   var f=getFavs(); var i=f.indexOf(prodId);
@@ -8158,11 +8249,11 @@ function toggleFavorito(prodId){
   saveFavs(f); renderStock(); showToast(i>=0?'Favorito quitado':'⭐ Agregado a favoritos');
 }
 function markRecent(prodId){
-  var r; try{r=JSON.parse(localStorage.getItem(REC_KEY)||'[]')}catch(e){r=[]}
+  var r=getRecents();
   r=r.filter(function(x){return x!==prodId}); r.unshift(prodId);
   try{localStorage.setItem(REC_KEY,JSON.stringify(r.slice(0,10)));}catch(e){console.warn(e);}
 }
-function getRecents(){try{return JSON.parse(localStorage.getItem(REC_KEY)||'[]')}catch(e){return []}}
+function getRecents(){try{var a=JSON.parse(cqPanolLeerLocal(REC_KEY)||'[]');return Array.isArray(a)?a:[];}catch(e){return []}}
 function quickChooseProduct(prodId){
   var p=state.productos.find(function(x){return x.id===prodId}); if(!p) return;
   var inp=document.getElementById('cf-producto'); var cod=document.getElementById('cf-codigo'); var rub=document.getElementById('cf-subrubro');
@@ -8411,7 +8502,7 @@ window.showConsumoCodigoDropdown=showConsumoCodigoDropdown;
       // Solo después restaurar Pañol.
       state=restored;
       if(typeof normalizeState==='function')normalizeState();
-      await persist({restauracion:true});
+      if(await persist({restauracion:true})!==true)throw new Error('Deshacer sin confirmar en Firebase');
 
       if(typeof renderActive==='function')renderActive();
       else if(typeof renderStock==='function')renderStock();
@@ -10108,7 +10199,7 @@ function aplicarTCPanol(value){
 
   // Mantener compatibilidad con la lógica existente de Pañol.
   try{
-    try{localStorage.setItem("cq_panol_ultimo_tc",String(value));}catch(e){}
+    try{setLastTC(value);}catch(e){}
   }catch(e){}
 
   const individual=document.getElementById("cf-tc");
@@ -10188,7 +10279,7 @@ window.cqRecargarTCPanolDesdeCajaGerencia=cargarTCGerencia;
     var el=document.getElementById("cf-tc");
     if(tc>0 && el){
       el.value=String(tc);
-      try{localStorage.setItem("cq_panol_ultimo_tc",String(tc));}catch(e){}
+      try{setLastTC(tc);}catch(e){}
     }
   }
 

@@ -212,8 +212,12 @@ const app = initializeApp({
   appId:"1:502127540211:web:8daefc75bdaafad412c486"
 });
 const db = getFirestore(app);
-window._db=db; window._doc=doc; window._setDoc=setDoc; window._getDoc=getDoc; window._getDocFromServer=getDocFromServer; window._onSnapshot=onSnapshot; window._collection=collection; window._getDocs=getDocs; window._query=query; window._orderBy=orderBy; window._limit=limit; window._deleteDoc=deleteDoc; window._runTransaction=runTransaction; window._dbReady=true;
-document.dispatchEvent(new Event('firebase-ready'));
+window._db=db; window._doc=doc; window._setDoc=setDoc; window._getDoc=getDoc; window._getDocFromServer=getDocFromServer; window._onSnapshot=onSnapshot; window._collection=collection; window._getDocs=getDocs; window._query=query; window._orderBy=orderBy; window._limit=limit; window._deleteDoc=deleteDoc; window._runTransaction=runTransaction; window._cqMaterialesSdkListo=true;
+// Firebase Auth se restaura de forma asíncrona. No empezar lecturas ni escrituras
+// con una sesión todavía sin validar, aunque el SDK ya esté disponible.
+if(window._cqMaterialesPermiso===true&&!window._dbReady){
+  window._dbReady=true;document.dispatchEvent(new Event('firebase-ready'));
+}
 </script>
 
 <style id="cq-ui-profesional-seguro">
@@ -1751,19 +1755,8 @@ tbody tr:hover td{background:#FBF8EF!important;}
 
 
 <script id="cq-fast-1h-bootstrap-materiales">
-(function(){
-  try{
-    var raw=localStorage.getItem("cq_auth_profile_1h");
-    if(!raw) return;
-    var c=JSON.parse(raw), age=Date.now()-(Number(c.validadoEn)||0);
-    if(age<0 || age>3600000) return;
-    var mods=Array.isArray(c.modulos)?c.modulos:[];
-    var ger=mods.indexOf("gerencia")>=0;
-    if(!((ger || mods.indexOf("materiales")>=0))) return;
-    document.documentElement.classList.add("cq-fast-1h-materiales");
-    window.__cqFast1h=c;
-  }catch(e){}
-})();
+// Se conserva la caché de permisos de una hora, pero se utiliza sólo tras
+// comparar el usuario autenticado con el e-mail de la caché.
 </script>
 <style id="cq-fast-1h-style-materiales">
 html.cq-fast-1h-materiales #cq-access-total{display:none!important}
@@ -4640,7 +4633,8 @@ html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
     <div class="cq-v9-spinner" aria-hidden="true"></div>
     <p class="cq-v9-title">Cargando Materiales…</p>
     <p class="cq-v9-status" id="cq-v9-catalogo-estado">Sincronizando Materiales y subrubros protegidos.</p>
-    <button class="cq-v9-retry" type="button" onclick="location.reload()">Reintentar carga</button>
+    <button class="cq-v9-retry" type="button" onclick="if(window.cqMaterialesReintentarInicio){window.cqMaterialesReintentarInicio()}else{var u=new URL(location.href);u.searchParams.set('cq_recarga',Date.now());location.replace(u.href)}">Reintentar carga</button>
+    <button class="cq-v9-retry" type="button" onclick="var u=new URL(location.href);u.searchParams.set('cq_recarga',Date.now());location.replace(u.href)">Recargar aplicación</button>
   </div>
 </div>
 
@@ -4649,6 +4643,7 @@ html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
     <div class="cq-lock">🔐</div>
     <div class="cq-title">Verificando acceso</div>
     <div class="cq-msg" id="cq-access-total-msg">Comprobando usuario y permisos…</div>
+    <button class="cq-back" id="cq-access-total-retry" type="button" onclick="if(window.cqMaterialesReintentarAcceso){window.cqMaterialesReintentarAcceso()}else{var u=new URL(location.href);u.searchParams.set('cq_recarga',Date.now());location.replace(u.href)}">Reintentar acceso</button>
     <button class="cq-back" id="cq-access-total-back" onclick="history.back()">← Volver</button>
   </div>
 </div>
@@ -5051,6 +5046,7 @@ html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
     <span class="sync-meta" id="sync-meta">Sin sync</span>
   </div>
 </div>
+<div id="cq-mat-local-warning" role="status" aria-live="polite" style="display:none;background:#fff3cd;color:#704c08;border-bottom:1px solid #e5c477;padding:7px 12px;font-size:12px;font-weight:600;text-align:center"></div>
 
 
 
@@ -5485,7 +5481,7 @@ var cqConfigGastosLecturaEnCurso=null;
 function cqLeerConfigGastosMateriales(){
   if(cqConfigGastosLecturaEnCurso)return cqConfigGastosLecturaEnCurso;
   cqConfigGastosLecturaEnCurso=Promise.resolve().then(function(){
-    return window._getDoc(window._doc(window._db,'config','app'));
+    return (window._getDocFromServer||window._getDoc)(window._doc(window._db,'config','app'));
   }).finally(function(){cqConfigGastosLecturaEnCurso=null;});
   return cqConfigGastosLecturaEnCurso;
 }
@@ -7737,10 +7733,214 @@ function hexToRgba(hex,a){
   return 'rgba('+r+','+g+','+b+','+a+')';
 }
 var DB_KEY = 'cq_materiales_planilla_exacta_v4';
+var cqPrincipalConfirmado=false,cqCacheMaterialesInvalida=false;
+// CQ: las limitaciones del navegador no deben interrumpir Firebase ni hacer
+// pasar una copia en memoria por un guardado confirmado.
+var cqMatLecturasFallidas=new Set(),cqMatEscriturasFallidas=new Set();
+var cqMatGuardadoSinConfirmar='',cqMatShadowEnMemoria=null;
+var cqMatGuardadoEnCurso=false;
+var cqMatUltimoErrorGuardado='',cqMatGuardadoEsperado=null;
+// Compresión reversible sólo para las copias locales de Materiales. No cambia
+// ni el formato de Firebase ni los datos; admite las copias JSON anteriores.
+// LZW con diccionario acotado, códigos de 16 bits y bloques UTF-8.
+var CQ_MAT_PACK='CQZ1:',cqMatCacheEmpaquetado=Object.create(null);
+function cqMatEmpaquetar(raw){
+  raw=String(raw);
+  if(raw.length<32768||typeof TextEncoder!=='function'||typeof TextDecoder!=='function')return raw;
+  var bytes=new TextEncoder().encode(raw);
+  if(!bytes.length)return raw;
+  var dic=new Map(),next=256,words=new Uint16Array(bytes.length),n=0,w=bytes[0];
+  for(var i=1;i<bytes.length;i++){
+    var c=bytes[i],k=w*256+c,found=dic.get(k);
+    if(found!==undefined){w=found;continue;}
+    words[n++]=w;
+    if(next<65536)dic.set(k,next++);
+    w=c;
+  }
+  words[n++]=w;
+  // Orden fijo de bytes, independiente de la plataforma.
+  var parts=[],chunk=[];
+  for(var j=0;j<n;j++){
+    chunk.push(words[j]>>>8,words[j]&255);
+    if(chunk.length>=8192){parts.push(String.fromCharCode.apply(null,chunk));chunk=[];}
+  }
+  if(chunk.length)parts.push(String.fromCharCode.apply(null,chunk));
+  var packed=CQ_MAT_PACK+btoa(parts.join(''));
+  return packed.length<raw.length?packed:raw;
+}
+function cqMatDesempaquetar(raw){
+  if(raw==null||raw.indexOf(CQ_MAT_PACK)!==0)return raw;
+  var bin=atob(raw.slice(CQ_MAT_PACK.length));
+  if(bin.length<2||bin.length%2)throw new Error('Copia comprimida incompleta');
+  var prefix=new Uint16Array(65536),suffix=new Uint8Array(65536),stack=new Uint8Array(65536);
+  var next=256,old=(bin.charCodeAt(0)<<8)|bin.charCodeAt(1);
+  if(old>255)throw new Error('Copia comprimida inválida');
+  var parts=[],out=new Uint8Array(32768),n=0,primero=old;
+  function emit(b){out[n++]=b;if(n===out.length){parts.push(out);out=new Uint8Array(32768);n=0;}}
+  emit(old);
+  for(var i=2;i<bin.length;i+=2){
+    var code=(bin.charCodeAt(i)<<8)|bin.charCodeAt(i+1),w=code,j=0;
+    if(code===next&&next<65536){stack[j++]=primero;w=old;}
+    else if(code>=next)throw new Error('Código de compresión inválido');
+    while(w>=256){if(w>=next||j>=stack.length)throw new Error('Diccionario inválido');stack[j++]=suffix[w];w=prefix[w];}
+    primero=w;stack[j++]=w;
+    while(j)emit(stack[--j]);
+    if(next<65536){prefix[next]=old;suffix[next]=primero;next++;}
+    old=code;
+  }
+  parts.push(out.subarray(0,n));
+  var dec=new TextDecoder('utf-8',{fatal:true}),text='';
+  for(var k=0;k<parts.length;k++)text+=dec.decode(parts[k],{stream:true});
+  return text+dec.decode();
+}
+function cqMatClaveComprimible(k){
+  return ['cq_materiales_planilla_exacta_v4','cq_materiales_undo_v1','cq_materiales_manual_shadow_v1',
+    'cq_materiales_catalogo_autoritativo_cache_v2','cq_materiales_diagnostico_catalogo_v2',
+    'cq_materiales_cargas_borradas_v2','cq_materiales_archivo_reporte_v2'].indexOf(k)>=0;
+}
+function cqMatComprimirCopiaExistente(k){
+  // Migración individual: no se elimina ninguna copia y no se tocan otras apps.
+  try{
+    var raw=localStorage.getItem(k);
+    if(!raw||raw.indexOf(CQ_MAT_PACK)===0)return;
+    var packed=cqMatEmpaquetar(raw);
+    if(packed!==raw&&cqMatDesempaquetar(packed)===raw&&localStorage.getItem(k)===raw)
+      localStorage.setItem(k,packed);
+  }catch(e){console.warn('Materiales: no se pudo compactar copia previa',k,e);}
+}
+function cqMatIgualdadEstable(v){
+  if(Array.isArray(v))return v.map(cqMatIgualdadEstable);
+  if(v&&typeof v==='object'){
+    var o=Object.create(null);Object.keys(v).sort().forEach(function(k){o[k]=cqMatIgualdadEstable(v[k]);});return o;
+  }
+  return v;
+}
+function cqMatFirmaEstable(v){return JSON.stringify(cqMatIgualdadEstable(v));}
+function cqMatResumenLocal(){
+  var total=0,propio=0,claves=[];
+  try{
+    for(var i=0;i<localStorage.length;i++){
+      var k=localStorage.key(i),v=localStorage.getItem(k),bytes=2*(k.length+(v||'').length);
+      total+=bytes;
+      if(/^cq_materiales_|^materiales_/.test(k)){
+        propio+=bytes;claves.push({clave:k,bytes:bytes,comprimida:!!v&&v.indexOf(CQ_MAT_PACK)===0});
+      }
+    }
+  }catch(e){return {error:String(e&&e.message||e)};}
+  return {bytesEstimadosSitio:total,bytesEstimadosMateriales:propio,claves:claves.sort(function(a,b){return b.bytes-a.bytes;})};
+}
+function cqMatVerificarGuardadoEsperado(datos){
+  if(!cqMatGuardadoEsperado||cqMatGuardadoEnCurso||!cqMatGuardadoSinConfirmar)return false;
+  // Nunca dar por confirmado un guardado sólo porque hay conexión. Únicamente
+  // el contenido exacto preparado por la transacción permite resolver la duda.
+  if(cqMatFirmaEstable(datos)!==cqMatGuardadoEsperado)return false;
+  cqMatResultadoGuardado(true,true);return true;
+}
+function cqMatAvisoLocal(){
+  try{
+    var el=document.getElementById('cq-mat-local-warning');
+    if(!el)return;
+    var falla=cqMatLecturasFallidas.size>0||cqMatEscriturasFallidas.size>0||cqCacheMaterialesInvalida;
+    var msg=cqMatGuardadoSinConfirmar||(falla?'Almacenamiento local limitado o inaccesible. Verificá la confirmación de Firebase antes de cerrar o recargar.':'');
+    el.textContent=msg;el.style.display=msg?'block':'none';
+  }catch(e){}
+}
+function cqMaterialesLeerLocal(k){
+  // Si no cupo una decisión manual nueva, no reinstalar el shadow viejo.
+  if(k==='cq_materiales_manual_shadow_v1'&&cqMatShadowEnMemoria!==null)return cqMatShadowEnMemoria;
+  try{
+    var valor=localStorage.getItem(k);
+    if(cqMatClaveComprimible(k))valor=cqMatDesempaquetar(valor);
+    if(cqMatLecturasFallidas.delete(k))cqMatAvisoLocal();
+    return valor;
+  }catch(e){cqMatLecturasFallidas.add(k);cqMatAvisoLocal();return null;}
+}
+function cqMaterialesEscribirLocal(k,v){
+  try{
+    v=String(v);
+    var packed=v;
+    if(cqMatClaveComprimible(k)){
+      var previo=cqMatCacheEmpaquetado[k];
+      if(previo&&previo.raw===v)packed=previo.packed;
+      else{
+        packed=cqMatEmpaquetar(v);
+        if(packed!==v&&cqMatDesempaquetar(packed)!==v)throw new Error('Error verificando compresión');
+        cqMatCacheEmpaquetado[k]={raw:v,packed:packed};
+      }
+    }
+    // Evitar escrituras idénticas por renders o listeners repetidos.
+    if(localStorage.getItem(k)!==packed)localStorage.setItem(k,packed);
+    if(k==='cq_materiales_manual_shadow_v1')cqMatShadowEnMemoria=null;
+    if(cqMatEscriturasFallidas.delete(k))cqMatAvisoLocal();
+    return true;
+  }catch(e){
+    if(k==='cq_materiales_manual_shadow_v1')cqMatShadowEnMemoria=String(v);
+    cqMatEscriturasFallidas.add(k);cqMatAvisoLocal();
+    console.warn('Materiales: almacenamiento local no disponible',k,e);return false;
+  }
+}
+function cqMaterialesBorrarLocal(k){
+  try{localStorage.removeItem(k);delete cqMatCacheEmpaquetado[k];if(cqMatEscriturasFallidas.delete(k))cqMatAvisoLocal();return true;}
+  catch(e){cqMatEscriturasFallidas.add(k);cqMatAvisoLocal();return false;}
+}
+function cqMatResultadoGuardado(remoto,local){
+  if(remoto){cqMatUltimoErrorGuardado='';cqMatGuardadoEsperado=null;}
+  cqMatGuardadoSinConfirmar=remoto?'':local
+    ?'Cambios en este dispositivo, pendientes de confirmación de Firebase. Verificá la conexión.'
+    :'Cambios sin confirmar: no cierres ni recargues la aplicación hasta verificar el guardado.';
+  cqMatAvisoLocal();
+}
+function cqMaterialesEstadoVacio(){return {overrides:{},historial:{},extraObras:[],cargas:[]};}
+function cqEstadoLocalSeguro(s){
+  if(!s||typeof s!=='object'||Array.isArray(s))return null;
+  // No admitir estructuras de caché incompatibles con esta versión.
+  // La copia completa queda en localStorage hasta recibir el principal remoto.
+  var listas=['extraObras','cargas','extraMats','materialesNuevos','extraCats','deletedMatIds',
+    'deletedMaterialKeys','ignoredIntegrationIds','ignoredIntegrationKeys','ignoredIntegrationFingerprints',
+    'restoredIntegrationIds','deletedCatNames','obraOrder','obraOrderKeys'];
+  var mapas=['overrides','historial','obrasTerminadas','obraNombres','matNombres','matCodigos',
+    'matComentarios','matCategorias','catRenames','categoriaMemoria','reporteComentarios',
+    'catalogoManual','categoriaManual','categoriaManualIdentidad','reporteObrasArchivadas','reporteObrasArchivoMeta','unificacionesMateriales'];
+  if(listas.some(function(k){return s[k]!=null&&!Array.isArray(s[k]);})||
+     mapas.some(function(k){return s[k]!=null&&(typeof s[k]!=='object'||Array.isArray(s[k]));}))return null;
+  if(['extraMats','materialesNuevos','extraCats','cargas'].some(function(k){
+    return (s[k]||[]).some(function(x){return !x||typeof x!=='object';});
+  }))return null;
+  return s;
+}
+// Compactar ANTES de crear más copias, conservando el contenido incluso si
+// el almacenamiento estaba al límite. Los JSON antiguos siguen siendo legibles.
+['cq_materiales_undo_v1','cq_materiales_planilla_exacta_v4','cq_materiales_manual_shadow_v1',
+ 'cq_materiales_catalogo_autoritativo_cache_v2','cq_materiales_diagnostico_catalogo_v2',
+ 'cq_materiales_cargas_borradas_v2','cq_materiales_archivo_reporte_v2'].forEach(cqMatComprimirCopiaExistente);
 var state = (function(){
-  try { var s=JSON.parse(localStorage.getItem(DB_KEY)||'null'); return s||{overrides:{},historial:{},extraObras:[],cargas:[]}; }
-  catch(e){return {overrides:{},historial:{},extraObras:[],cargas:[]};}
+  var raw=cqMaterialesLeerLocal(DB_KEY);
+  if(!raw){
+    if(cqMatLecturasFallidas.has(DB_KEY)){cqCacheMaterialesInvalida=true;cqMatAvisoLocal();}
+    return cqMaterialesEstadoVacio();
+  }
+  var anterior=null;
+  try{anterior=JSON.parse(raw);var valido=cqEstadoLocalSeguro(anterior);if(valido)return valido;}catch(e){}
+  cqCacheMaterialesInvalida=true;cqMatAvisoLocal();
+  console.warn('Materiales: copia local incompatible; se recuperará desde Firebase sin borrar la caché.');
+  var provisional=cqMaterialesEstadoVacio();
+  // Aunque un campo del inventario sea incompatible, no perder las decisiones
+  // válidas de archivo ni las protecciones de borrados conservadas en esa copia.
+  if(anterior&&typeof anterior==='object'&&!Array.isArray(anterior)){
+    ['reporteObrasArchivadas','reporteObrasArchivoMeta'].forEach(function(k){
+      if(anterior[k]&&typeof anterior[k]==='object'&&!Array.isArray(anterior[k]))provisional[k]=anterior[k];
+    });
+    ['ignoredIntegrationIds','ignoredIntegrationKeys','ignoredIntegrationFingerprints','restoredIntegrationIds'].forEach(function(k){
+      if(Array.isArray(anterior[k]))provisional[k]=anterior[k].slice();
+    });
+  }
+  return provisional;
 })();
+function cqGuardarEstadoLocalSeguro(){
+  if(cqCacheMaterialesInvalida&&!cqPrincipalConfirmado)return false;
+  try{return cqMaterialesEscribirLocal(DB_KEY,JSON.stringify(state));}
+  catch(e){cqMatEscriturasFallidas.add(DB_KEY);cqMatAvisoLocal();return false;}
+}
 if(!state.overrides) state.overrides={};
 if(!state.historial) state.historial={};
 if(!state.extraObras) state.extraObras=[];
@@ -7748,6 +7948,129 @@ if(!state.cargas) state.cargas=[];
 if(!state.extraMats) state.extraMats=[];
 if(!state.obrasTerminadas) state.obrasTerminadas={};
 if(!state.reporteObrasArchivadas) state.reporteObrasArchivadas={};
+// CQ — archivo de Reporte: decisiones por identidad, independientes de las cargas.
+var CQ_ARCHIVO_REPORTE_LOCAL='cq_materiales_archivo_reporte_v2';
+var cqArchivoReporteCache=null,cqArchivoReporteTimer=null;
+var cqArchivoReportePendiente=false,cqArchivoReporteGuardando=false;
+var cqArchivoReporteAvisar=false;
+function cqArchivoReporteLeerLocal(key){
+  try{return JSON.parse(cqMaterialesLeerLocal(key)||'null')||{};}catch(e){return {};}
+}
+// La ausencia de una clave en una copia vieja nunca significa restauración.
+// Sólo una decisión false explícita y más reciente puede restaurar una obra.
+function cqArchivoReporteFusionar(){
+  var decisiones=Object.create(null);
+  Array.prototype.forEach.call(arguments,function(fuente){
+    if(!fuente||typeof fuente!=='object')return;
+    var map=fuente.reporteObrasArchivadas||{},meta=fuente.reporteObrasArchivoMeta||{};
+    var keys=new Set(Object.keys(map).concat(Object.keys(meta)));
+    keys.forEach(function(k){
+      if(!/^(lm:|n:)/.test(k))return;
+      var m=meta[k],valida=m&&typeof m.archived==='boolean';
+      if(!valida&&typeof map[k]!=='boolean')return;
+      var siguiente={archived:valida?m.archived:map[k],ts:valida?Math.max(1,Number(m.ts)||1):1};
+      var anterior=decisiones[k];
+      if(!anterior||siguiente.ts>anterior.ts||
+        (siguiente.ts===anterior.ts&&siguiente.archived&&!anterior.archived)){
+        decisiones[k]=siguiente;
+      }
+    });
+  });
+  var mapa={},meta={};
+  Object.keys(decisiones).sort().forEach(function(k){
+    mapa[k]=decisiones[k].archived;meta[k]=decisiones[k];
+  });
+  return {reporteObrasArchivadas:mapa,reporteObrasArchivoMeta:meta};
+}
+function cqArchivoReporteIgual(a,b){
+  return JSON.stringify(cqArchivoReporteFusionar(a))===JSON.stringify(cqArchivoReporteFusionar(b));
+}
+function cqArchivoReporteProtegerEstado(){
+  // Migrar una sola vez el shadow anterior y las decisiones guardadas en la
+  // planilla local; después conservarlas en una memoria específica del Reporte.
+  var disco=cqArchivoReporteLeerLocal(CQ_ARCHIVO_REPORTE_LOCAL);
+  var previo=cqArchivoReporteCache||cqArchivoReporteLeerLocal('cq_materiales_manual_shadow_v1');
+  var fusion=cqArchivoReporteFusionar(previo,disco,state);
+  cqArchivoReporteCache=fusion;
+  state.reporteObrasArchivadas=fusion.reporteObrasArchivadas;
+  state.reporteObrasArchivoMeta=fusion.reporteObrasArchivoMeta;
+  try{
+    if(!cqArchivoReporteIgual(disco,fusion))cqMaterialesEscribirLocal(CQ_ARCHIVO_REPORTE_LOCAL,JSON.stringify(fusion));
+  }catch(e){console.warn('No se pudo guardar archivo de Reporte localmente',e);}
+  return fusion;
+}
+function cqArchivoReporteProgramar(ms){
+  if(!cqArchivoReportePendiente||!modoFirebase)return;
+  clearTimeout(cqArchivoReporteTimer);
+  cqArchivoReporteTimer=setTimeout(function(){
+    cqArchivoReporteTimer=null;cqArchivoReporteConfirmar();
+  },ms==null?180:ms);
+}
+// Sólo se invoca al recibir un documento confirmado (no ante caché de Firestore).
+function cqArchivoReporteRecibirRemoto(remoto){
+  var local=cqArchivoReporteProtegerEstado();
+  var fusion=cqArchivoReporteFusionar(local,remoto);
+  // Proteger también las decisiones de otros dispositivos durante suppressRemoteUntil.
+  cqArchivoReporteCache=fusion;
+  cqArchivoReporteProtegerEstado();
+  if(!cqArchivoReporteIgual(remoto,fusion)){
+    cqArchivoReportePendiente=true;cqArchivoReporteProgramar();
+  }
+}
+async function cqArchivoReporteConfirmar(){
+  if(cqArchivoReporteGuardando||!cqArchivoReportePendiente||!modoFirebase||
+     !window._dbReady||!window._runTransaction)return;
+  cqArchivoReporteGuardando=true;
+  cqArchivoReportePendiente=false;
+  var envio=cqArchivoReporteProtegerEstado(),ok=false;
+  try{
+    var ref=window._doc(window._db,'materiales','data_planilla_exacta_v4');
+    var confirmado=await window._runTransaction(window._db,async function(tx){
+      var snap=await tx.get(ref);
+      if(!snap.exists())throw new Error('Planilla de Materiales aún no disponible');
+      var remoto=snap.data()||{};
+      var fusion=cqArchivoReporteFusionar(remoto,envio);
+      // Escribir exclusivamente el archivo del Reporte, sin cargas, materiales,
+      // categorías, gastos ni orden de las obras.
+      if(!cqArchivoReporteIgual(remoto,fusion))tx.set(ref,fusion,{merge:true});
+      return fusion;
+    });
+    cqArchivoReporteCache=cqArchivoReporteFusionar(cqArchivoReporteCache,confirmado);
+    var actual=cqArchivoReporteProtegerEstado();
+    if(!cqArchivoReporteIgual(actual,confirmado))cqArchivoReportePendiente=true;
+    try{cqGuardarEstadoLocalSeguro();}catch(e){}
+    ok=true;
+    try{
+      renderActive();
+      cqRenderReporteArchiveModal();
+      var modal=document.getElementById('modal-reporte-archivadas-simple');
+      if(modal&&modal.classList.contains('open')&&window.cqRenderReporteArchivadasSimple)
+        window.cqRenderReporteArchivadasSimple();
+    }catch(e){}
+    if(!cqArchivoReportePendiente&&cqArchivoReporteAvisar){
+      cqArchivoReporteAvisar=false;
+      try{showToast('✓ Archivo del Reporte sincronizado');}catch(e){}
+    }
+  }catch(e){
+    cqArchivoReportePendiente=true;
+    console.warn('Archivo de Reporte pendiente de sincronizar',e);
+    if(cqArchivoReporteAvisar)try{
+      var disco=cqArchivoReporteLeerLocal(CQ_ARCHIVO_REPORTE_LOCAL);
+      var localOk=!cqMatLecturasFallidas.has(CQ_ARCHIVO_REPORTE_LOCAL)&&cqArchivoReporteIgual(disco,cqArchivoReporteProtegerEstado());
+      // Verificar contra la copia recién leída o contra el estado completo.
+      localOk=localOk||cqGuardarEstadoLocalSeguro();
+      showToast(localOk?'Archivo guardado localmente · pendiente de sincronizar':'Archivo sin confirmar · no cierres la app');
+    }catch(e){}
+  }finally{
+    cqArchivoReporteGuardando=false;
+    if(ok&&cqArchivoReportePendiente)cqArchivoReporteProgramar(0);
+  }
+}
+window.addEventListener('online',function(){cqArchivoReporteProgramar(100);});
+window.addEventListener('focus',function(){cqArchivoReporteProgramar(100);});
+document.addEventListener('visibilitychange',function(){
+  if(document.visibilityState==='visible')cqArchivoReporteProgramar(100);
+});
 if(!state.obraNombres) state.obraNombres={};
 if(!state.obraOrder) state.obraOrder=[];
 // CQ — el orden de presentación es una preferencia independiente de las columnas de datos.
@@ -7755,7 +8078,7 @@ if(!state.obraOrder) state.obraOrder=[];
 var CQ_ORDEN_OBRAS_PENDIENTE='cq_materiales_orden_obras_pendiente_v1';
 var cqOrdenPendiente=(function(){
   try{
-    var p=JSON.parse(localStorage.getItem(CQ_ORDEN_OBRAS_PENDIENTE)||'null');
+    var p=JSON.parse(cqMaterialesLeerLocal(CQ_ORDEN_OBRAS_PENDIENTE)||'null');
     return p&&Array.isArray(p.keys)&&Array.isArray(p.indices)&&p.token?p:null;
   }catch(e){return null;}
 })();
@@ -7967,15 +8290,15 @@ var unsubIntegraciones=null;
 var procesandoIntegraciones=false;
 var suppressRemoteUntil=0;
 var cqRemoteRefreshMaterialesTimer=null;
-var CLIENT_ID=localStorage.getItem('materiales_client_id')||('mat_'+Math.random().toString(36).slice(2)+Date.now().toString(36));
-localStorage.setItem('materiales_client_id',CLIENT_ID);
-var currentUserName=localStorage.getItem('materiales_user_name')||'';
+var CLIENT_ID=cqMaterialesLeerLocal('materiales_client_id')||('mat_'+Math.random().toString(36).slice(2)+Date.now().toString(36));
+cqMaterialesEscribirLocal('materiales_client_id',CLIENT_ID);
+var currentUserName=cqMaterialesLeerLocal('materiales_user_name')||'';
 
 function getUserName(){
   if(!currentUserName){
     var n=prompt('Nombre para identificar tus cambios:', 'Emilio')||'Usuario';
     currentUserName=(n.trim()||'Usuario');
-    localStorage.setItem('materiales_user_name',currentUserName);
+    cqMaterialesEscribirLocal('materiales_user_name',currentUserName);
   }
   return currentUserName;
 }
@@ -8178,7 +8501,7 @@ function cqIgnorarIntegracionRespaldo(x){
 
 function cqLeerTombstonesLocales(){
   try{
-    var raw=JSON.parse(localStorage.getItem(CQ_CARGAS_BORRADAS_LOCAL_KEY)||'null')||{};
+    var raw=JSON.parse(cqMaterialesLeerLocal(CQ_CARGAS_BORRADAS_LOCAL_KEY)||'null')||{};
     return {
       ids:Array.isArray(raw.ids)?raw.ids.map(String):[],
       keys:Array.isArray(raw.keys)?raw.keys.map(String):[],
@@ -8200,7 +8523,7 @@ function cqFusionarTombstonesLocalesEnState(){
 
 function cqGuardarTombstonesLocalesDesdeState(){
   try{
-    localStorage.setItem(CQ_CARGAS_BORRADAS_LOCAL_KEY,JSON.stringify({
+    cqMaterialesEscribirLocal(CQ_CARGAS_BORRADAS_LOCAL_KEY,JSON.stringify({
       ids:cqFusionarTombstones([],state.ignoredIntegrationIds),
       keys:cqFusionarTombstones([],state.ignoredIntegrationKeys),
       fps:cqFusionarTombstones([],state.ignoredIntegrationFingerprints),
@@ -8282,7 +8605,7 @@ function cqEscucharTombstonesFirebase(){
       if(!snap.exists())return;
       cqAplicarTombstonesRemotos(snap.data()||{});
       normalizeState();
-      try{localStorage.setItem(DB_KEY,JSON.stringify(state));}catch(e){}
+      try{cqGuardarEstadoLocalSeguro();}catch(e){}
       renderActive();
     },
     function(e){console.warn('Error leyendo bloqueos de cargas borradas',e);}
@@ -8407,7 +8730,40 @@ function cqCodigoSeguroMaterialesParaNombre(codigo,nombre){
   if(c===CQ_MAT_WEBER_MEMBRANA_CODIGO && !cqEsWeberMembranaMateriales(nombre))return '';
   return c;
 }
+function cqMaterialUnificadoPorNombre(nombre,codigo,id){
+  var mapa=(state&&state.unificacionesMateriales)||{};
+  var nk=claveMaterialUnificar(nombre||''),cd=String(codigo||'').trim().toLowerCase();
+  var coincidencias=Object.values(mapa).filter(function(r){
+    if(!r)return false;
+    if(cd&&r.codigo&&cd!==String(r.codigo).trim().toLowerCase())return false;
+    return (!!nk&&(nk===claveMaterialUnificar(r.nombreAnterior)||nk===claveMaterialUnificar(r.nombreOficial)))||
+      (!nk&&id!=null&&String(id)===String(r.idRetirado));
+  });
+  if(coincidencias.length!==1)return null;
+  var r=coincidencias[0];
+  return getAllMats().find(function(m){return Number(m.id)===Number(r.idConservado)&&!isMatDeleted(m.id);})||null;
+}
+function cqAplicarUnificacionesMateriales(){
+  var mapa=(state&&state.unificacionesMateriales)||{};
+  var bajas=new Set(Object.values(mapa).filter(Boolean).map(function(r){return String(r.idRetirado);}));
+  if(!bajas.size)return;
+  // Sólo retirar los IDs expresamente fusionados, antes de cualquier
+  // normalización automática de nombres. Nunca reubicar por similitud.
+  ALL_MATS=ALL_MATS.filter(function(m){return !bajas.has(String(m.id));});
+  CATS.forEach(function(c){c.items=(c.items||[]).filter(function(m){return !bajas.has(String(m.id));});});
+  ['extraMats','materialesNuevos'].forEach(function(k){
+    if(Array.isArray(state[k]))state[k]=state[k].filter(function(m){return !bajas.has(String(m.id));});
+  });
+  if(!Array.isArray(state.deletedMatIds))state.deletedMatIds=[];
+  bajas.forEach(function(id){if(!isMatDeleted(id))state.deletedMatIds.push(Number(id));});
+  (state.cargas||[]).forEach(function(c){
+    var r=c&&mapa[String(c.matId)];
+    if(r){c.matId=Number(r.idConservado);c.matName=(state.matNombres||{})[r.idConservado]||r.nombreOficial;}
+  });
+}
 function cqBuscarMaterialExactoPorNombreMateriales(nombre){
+  var unificado=cqMaterialUnificadoPorNombre(nombre);
+  if(unificado)return unificado;
   var nk=claveMaterialUnificar(nombre);
   if(!nk)return null;
   return getAllMats().find(function(m){
@@ -8484,6 +8840,13 @@ function cqRepararIdentidadCargasAutomaticasMateriales(){
     if(!nombreOrigen && codigoOrigen===CQ_MAT_CODO_DURATOP_45_63_CODIGO)nombreOrigen=CQ_MAT_CODO_DURATOP_45_63_NOMBRE;
     if(!nombreOrigen && codigoOrigen===CQ_MAT_WEBER_MEMBRANA_CODIGO)nombreOrigen=CQ_MAT_WEBER_MEMBRANA_NOMBRE;
     if(!nombreOrigen)return;
+    var unificado=cqMaterialUnificadoPorNombre(nombreOrigen,codigoOrigen,c.matId);
+    if(unificado){
+      if(Number(c.matId)!==Number(unificado.id)||c.matName!==unificado.mat){
+        c.matId=unificado.id;c.matName=unificado.mat;cambio=true;
+      }
+      return;
+    }
 
     var actual=getAllMats().find(function(m){return Number(m.id)===Number(c.matId)&&!isMatDeleted(m.id);})||null;
     var nkOrigen=claveMaterialUnificar(nombreOrigen);
@@ -8638,13 +9001,14 @@ function cqDepurarCargasErroneasAdicional100_0206(){
 
 
 function normalizeState(){
+  cqAplicarUnificacionesMateriales();
   if(!state.overrides)state.overrides={};
   if(!state.historial)state.historial={};
   if(!state.extraObras)state.extraObras=[];
   if(!state.cargas)state.cargas=[];
   if(!state.extraMats)state.extraMats=[];
   if(!state.obrasTerminadas)state.obrasTerminadas={};
-  if(!state.reporteObrasArchivadas)state.reporteObrasArchivadas={};
+  cqArchivoReporteProtegerEstado();
   if(!state.obraNombres)state.obraNombres={};
   if(!Array.isArray(state.obraOrder))state.obraOrder=[];
   cqOrdenProtegerEstado();
@@ -8897,7 +9261,7 @@ async function completarCodigosDesdeAcopioYPanol(forzar){
       aplicarCodigosMateriales();
       consolidarMaterialesDuplicados();
       normalizeState();
-      localStorage.setItem(DB_KEY,JSON.stringify(state));
+      cqGuardarEstadoLocalSeguro();
 
       // CQ AUDITORÍA: completar un código jamás debe publicar otra vez
       // las categorías, altas, bajas o cargas que había en la memoria local.
@@ -8952,15 +9316,20 @@ window.completarCodigosDesdeAcopio=completarCodigosDesdeAcopioYPanol;
 // Materiales antes hacía setDoc del estado completo. Si Pañol escribía una integración
 // entre la lectura local y ese setDoc, Materiales podía pisarla. Esta transacción toma
 // siempre las integraciones automáticas más nuevas que YA existen en Firebase antes de guardar.
-async function cqGuardarMaterialesSeguro(extra){
-  if(!window._dbReady||!window._runTransaction)throw new Error('Firebase transaccional no disponible');
+async function cqGuardarMaterialesSeguro(extra,alConfirmar){
+  if(!window._dbReady||!window._runTransaction||!cqPrincipalConfirmado)throw new Error('Firebase principal aún no confirmado');
   normalizeState();
   var ref=window._doc(window._db,'materiales','data_planilla_exacta_v4');
   var local=JSON.parse(JSON.stringify(state));
   extra=extra||{};
   await window._runTransaction(window._db,async function(tx){
+    cqMatGuardadoEsperado=null;
     var snap=await tx.get(ref);
     var remoto=snap.exists()?(snap.data()||{}):{};
+    // Firestore puede serializar las claves de los mapas en otro orden.
+    // Comparar su contenido (sin relajar la protección de una fusión real).
+    if(cqMatFirmaEstable(local.unificacionesMateriales||{})!==cqMatFirmaEstable(remoto.unificacionesMateriales||{}))
+      throw new Error('El catálogo fue unificado en otro dispositivo. Recargá Materiales antes de guardar.');
     var remCargas=Array.isArray(remoto.cargas)?remoto.cargas:[];
     var locCargas=Array.isArray(local.cargas)?local.cargas:[];
     function esAuto(c){
@@ -9007,6 +9376,9 @@ async function cqGuardarMaterialesSeguro(extra){
       'matCodigos','matComentarios','catalogoManual','categoriaManual','categoriaManualIdentidad',
       'categoriaMemoria','deletedMatIds','deletedMaterialKeys'];
     var final=Object.assign({},remoto,local);
+    // El persist general no puede reintroducir obras archivadas ni deshacer
+    // restauraciones de otro dispositivo por guardar desde una copia anterior.
+    Object.assign(final,cqArchivoReporteFusionar(remoto,local));
     // El orden se confirma por su propia transacción de campos; un persist()
     // iniciado antes de mover una obra jamás puede publicar un orden anterior.
     if(snap.exists()){
@@ -9019,31 +9391,60 @@ async function cqGuardarMaterialesSeguro(extra){
       if(Object.prototype.hasOwnProperty.call(remoto,k))
         final[k]=JSON.parse(JSON.stringify(remoto[k]));
     });
+    cqMatGuardadoEsperado=cqMatFirmaEstable(final);
     tx.set(ref,final);
   });
-  // Adoptar también localmente la fusión que quedó confirmada en Firebase.
-  var ver=await window._getDoc(ref);
-  if(ver.exists()){
-    var d=ver.data()||{}; delete d.updatedAt; state=d; normalizeState();
-    var depPostGuardado=cqDepurarCargasAcopioPreviasAlLinkeo();
-    localStorage.setItem(DB_KEY,JSON.stringify(state));
-    if(depPostGuardado.integraciones.length){
-      cqDesactivarIntegracionesAcopio(depPostGuardado.integraciones,'retiro_anterior_05_08_2026').catch(function(e){console.warn(e);});
+  // La transacción ya fue confirmada. La consulta posterior es auxiliar:
+  // su error no significa que el documento de Materiales no se haya guardado.
+  if(typeof alConfirmar==='function'){
+    try{alConfirmar();}catch(e){console.warn('Materiales: actualización visual de confirmación',e);}
+  }
+  try{
+    // Adoptar también localmente la fusión que quedó confirmada en Firebase.
+    var ver=await window._getDoc(ref);
+    if(ver.exists()){
+      var d=ver.data()||{};
+      if(!ver.metadata||( !ver.metadata.fromCache&&!ver.metadata.hasPendingWrites))cqArchivoReporteRecibirRemoto(d);
+      delete d.updatedAt; state=d; normalizeState();
+      var depPostGuardado=cqDepurarCargasAcopioPreviasAlLinkeo();
+      cqGuardarEstadoLocalSeguro();
+      if(depPostGuardado.integraciones.length){
+        cqDesactivarIntegracionesAcopio(depPostGuardado.integraciones,'retiro_anterior_05_08_2026').catch(function(e){console.warn(e);});
+      }
     }
+  }catch(e){
+    console.warn('Materiales: guardado confirmado; no se pudo actualizar la lectura posterior',e);
   }
   return true;
 }
 
 async function persist(){
   normalizeState();
-  localStorage.setItem(DB_KEY,JSON.stringify(state));
+  var localOk=cqGuardarEstadoLocalSeguro();
+  // El coordinador de inicio bloquea las operaciones del usuario hasta que
+  // llega la planilla principal. Una normalización automática provisional
+  // no es un guardado remoto fallido y no debe producir el cartel amarillo.
+  if(modoFirebase&&!cqPrincipalConfirmado){
+    setSyncStatus('Firebase: leyendo...');
+    return false;
+  }
   if(window._dbReady&&modoFirebase){
+    var confirmado=false;
+    cqMatGuardadoEnCurso=true;
+    cqMatGuardadoEsperado=null;
     try{
       setSyncStatus('Firebase: guardando...');
       suppressRemoteUntil=Date.now()+1200;
-      await cqGuardarMaterialesSeguro();
-      await updateLastSync('guardó cambios');
-      setSyncStatus('Firebase: guardado','ok');
+      await cqGuardarMaterialesSeguro(undefined,function(){
+        confirmado=true;
+        cqMatGuardadoEnCurso=false;
+        cqMatResultadoGuardado(true,localOk);
+        setSyncStatus('Firebase: guardado','ok');
+      });
+      // El registro de hora/usuario es informativo, no es el guardado de los materiales.
+      // No bloquear el siguiente lote ni volver a declarar pendiente una transacción confirmada.
+      try{updateLastSync('guardó cambios').catch(function(e){console.warn('Materiales: no se pudo actualizar la hora de sincronización',e);});}
+      catch(e){console.warn('Materiales: no se pudo actualizar la hora de sincronización',e);}
 
       // Revisar inmediatamente Acopio + Pañol después de cualquier alta/modificación.
       // Así un material recién creado sin código recibe el código sin tener que recargar.
@@ -9053,11 +9454,52 @@ async function persist(){
           completarCodigosDesdeAcopioYPanol(false).catch(function(e){console.warn(e);});
         },500);
       }
+      return true;
     }catch(e){
       console.warn('Firebase error',e);
-      setSyncStatus('Firebase: error','err');
+      cqMatGuardadoEnCurso=false;
+      // Una consulta o actualización visual posterior al commit no anula el guardado.
+      if(confirmado){
+        cqMatResultadoGuardado(true,localOk);
+        setSyncStatus('Firebase: guardado','ok');
+        return true;
+      }
+      cqMatUltimoErrorGuardado=String(e&&e.code?e.code+' · ':'')+String(e&&e.message||e);
+      cqMatResultadoGuardado(false,localOk);
+      setSyncStatus('Firebase: sin confirmar','err');
+      // Una respuesta perdida no se resuelve con un nuevo guardado completo.
+      // Consultar el servidor y sólo confirmar si contiene EXACTAMENTE el
+      // documento que esta transacción intentó escribir.
+      if(cqMatGuardadoEsperado&&window._getDocFromServer){
+        try{
+          var comprobacion=await Promise.race([
+            window._getDocFromServer(window._doc(window._db,'materiales','data_planilla_exacta_v4')),
+            new Promise(function(resolve){setTimeout(function(){resolve(null);},4500);})
+          ]);
+          if(!cqMatGuardadoSinConfirmar||(comprobacion&&comprobacion.exists()&&(!comprobacion.metadata||(!comprobacion.metadata.fromCache&&!comprobacion.metadata.hasPendingWrites))&&
+             cqMatVerificarGuardadoEsperado(comprobacion.data()||{}))){
+            setSyncStatus('Firebase: guardado verificado','ok');return true;
+          }
+        }catch(verError){console.warn('Materiales: guardado aún sin confirmar',verError);}
+      }
+      setSyncStatus('Firebase: sin confirmar','err');
+      return false;
+    }finally{
+      cqMatGuardadoEnCurso=false;
     }
   }
+  if(modoFirebase){
+    cqMatResultadoGuardado(false,localOk);
+    setSyncStatus('Firebase: pendiente','err');
+    return false;
+  }
+  if(!localOk){
+    cqMatResultadoGuardado(false,false);
+    setSyncStatus('Modo prueba: sin guardar','err');
+  }else{
+    cqMatGuardadoSinConfirmar='';cqMatAvisoLocal();
+  }
+  return localOk;
 }
 async function initApp(){
   normalizeState();
@@ -9072,7 +9514,7 @@ async function initApp(){
     // En initApp sólo se acomoda la copia local. NO se escribe Firebase todavía:
     // startFirebase/loadFromFirebase debe leer primero el documento compartido real.
     // Esto evita que una copia local vieja pueda pisar datos remotos al detectar obras nuevas.
-    localStorage.setItem(DB_KEY,JSON.stringify(state));
+    cqGuardarEstadoLocalSeguro();
   }
   updateModoUI();
   renderActive();
@@ -9265,7 +9707,7 @@ async function cqReconciliarMaterialesConAcopioActual(){
 
     if(cambio){
       normalizeState();
-      localStorage.setItem(DB_KEY,JSON.stringify(state));
+      cqGuardarEstadoLocalSeguro();
       // El origen Acopio y el destino Materiales se leen DENTRO de la misma
       // transacción. Sólo se eliminan retiros de Acopio que realmente ya no
       // existen: no modificar categorías ni materiales manuales en esta tarea.
@@ -9304,18 +9746,22 @@ async function cqReconciliarMaterialesConAcopioActual(){
 }
 
 async function loadFromFirebase(){
-  if(!window._dbReady||!modoFirebase)return;
+  if(!window._dbReady||!modoFirebase)return false;
   try{
     setSyncStatus('Firebase: leyendo...');
     // V10: ambas lecturas son independientes. Evitar esperar config/app ANTES de
     // pedir el documento principal; ambas se resuelven en paralelo.
     var resultadosInicio=await Promise.all([
       cargarObrasGastosMateriales(),
-      window._getDoc(window._doc(window._db,'materiales','data_planilla_exacta_v4'))
+      (window._getDocFromServer||window._getDoc)(window._doc(window._db,'materiales','data_planilla_exacta_v4'))
     ]);
     var snap=resultadosInicio[1];
+    if(!snap.exists()||(snap.metadata&&(snap.metadata.fromCache||snap.metadata.hasPendingWrites)))
+      throw new Error('No se pudo confirmar la planilla desde Firebase');
     if(snap.exists()){
       var d=snap.data();
+      cqMatVerificarGuardadoEsperado(d);
+      if(!snap.metadata||(!snap.metadata.fromCache&&!snap.metadata.hasPendingWrites))cqArchivoReporteRecibirRemoto(d);
       delete d.updatedAt;
       state=d;
       normalizeState();
@@ -9329,7 +9775,11 @@ async function loadFromFirebase(){
       migro=limpioTechi||migro;
       var depAcopioCorte=cqDepurarCargasAcopioPreviasAlLinkeo();
       migro=depAcopioCorte.cambio||migro;
-      localStorage.setItem(DB_KEY,JSON.stringify(state));
+      // La copia local sólo se reemplaza después de una lectura remota correcta.
+      cqPrincipalConfirmado=true;
+      cqCacheMaterialesInvalida=false;
+      cqMatAvisoLocal();
+      cqGuardarEstadoLocalSeguro();
       if(depAcopioCorte.integraciones.length){
         cqDesactivarIntegracionesAcopio(depAcopioCorte.integraciones,'retiro_anterior_05_08_2026').catch(function(e){console.warn(e);});
       }
@@ -9362,9 +9812,11 @@ async function loadFromFirebase(){
     setSyncStatus('Firebase: conectado','ok');
     readLastSync();
     renderActive();
+    return true;
   }catch(e){
     console.warn('Firebase read error',e);
     setSyncStatus('Firebase: error','err');
+    return false;
   }
 }
 // ═══════════════════════════════════════════
@@ -9444,6 +9896,8 @@ function buscarMaterialIntegracion(codigo,nombre,origen,materialId,categoriaOrig
   var mats=getAllMats().filter(function(mat){return !isMatDeleted(mat.id);});
   var nk=claveMaterialUnificar(nombre);
 
+  var unificado=cqMaterialUnificadoPorNombre(nombre,codigo,materialId);
+  if(unificado)return unificado;
   var incomingId=materialId!=null?String(materialId):'';
   if(incomingId){
     var byId=mats.find(function(mat){return String(mat.id)===incomingId;})||null;
@@ -9881,7 +10335,7 @@ async function procesarSnapshotIntegraciones(snapshot){
 
       if(cambio){
         normalizeState();
-        localStorage.setItem(DB_KEY,JSON.stringify(state));
+        cqGuardarEstadoLocalSeguro();
         renderActive();
         setSyncStatus('Firebase: integraciones actualizadas','ok');
 
@@ -9942,6 +10396,14 @@ function startIntegracionesFirebase(){
 
 var firebaseStartPromise=null;
 var firebaseStarted=false;
+var cqInicioRetryTimer=null,cqInicioRetryCount=0;
+function cqInicioProgramarReintento(){
+  if(firebaseStarted||!modoFirebase||!window._dbReady||cqInicioRetryCount>=4||cqInicioRetryTimer)return;
+  var demora=1000*Math.pow(2,cqInicioRetryCount++);
+  cqInicioRetryTimer=setTimeout(function(){
+    cqInicioRetryTimer=null;startFirebase();
+  },demora);
+}
 
 async function startFirebase(){
   if(!modoFirebase) return false;
@@ -9955,12 +10417,11 @@ async function startFirebase(){
 
       // 0. Cargar primero los borrados manuales definitivos. Este documento lateral
       // no es reescrito por Caja Gerencia y protege el historial antes del snapshot principal.
-      await cqCargarTombstonesFirebase();
+      if(!(await cqCargarTombstonesFirebase()))throw new Error('No se pudieron confirmar los bloqueos de cargas borradas');
       cqEscucharTombstonesFirebase();
 
       // 1. Primero traer el documento principal completo.
-      await loadFromFirebase();
-
+      if(!(await loadFromFirebase()))throw new Error('Lectura inicial de Materiales pendiente');
       // 2. Después activar el listener del documento principal.
       if(window._onSnapshot){
         if(unsubMateriales){unsubMateriales();unsubMateriales=null;}
@@ -9970,6 +10431,8 @@ async function startFirebase(){
           function(snap){
             if(!snap.exists()||(snap.metadata&&(snap.metadata.fromCache||snap.metadata.hasPendingWrites)))return;
 
+            cqMatVerificarGuardadoEsperado(snap.data()||{});
+            cqArchivoReporteRecibirRemoto(snap.data()||{});
             if(Date.now()<suppressRemoteUntil){
               // CQ 31/08/2026 — NO ignorar altas/bajas externas durante una escritura local.
               // Antes Acopio podía borrar (o agregar) correctamente en el documento principal,
@@ -9997,7 +10460,7 @@ async function startFirebase(){
 
                 state.cargas=localesManuales.concat(JSON.parse(JSON.stringify(remotasAutomaticas)));
                 normalizeState();
-                localStorage.setItem(DB_KEY,JSON.stringify(state));
+                cqGuardarEstadoLocalSeguro();
                 renderActive();
                 setSyncStatus('Firebase: integración externa actualizada','ok');
               }catch(e){
@@ -10031,7 +10494,7 @@ async function startFirebase(){
               cqDesactivarIntegracionesAcopio(depAcopioRealtime.integraciones,'retiro_anterior_05_08_2026').catch(function(e){console.warn(e);});
             }
 
-            localStorage.setItem(DB_KEY,JSON.stringify(state));
+            cqGuardarEstadoLocalSeguro();
             renderActive();
             setSyncStatus('Firebase: actualizado','ok');
             readLastSync();
@@ -10067,7 +10530,7 @@ async function startFirebase(){
               migroCfg=reubicarEstadoIndexadoPorCargasMateriales()||migroCfg;
               migroCfg=reubicarCargasPorNombreEstableMateriales()||migroCfg;
               migroCfg=normalizarNombresObraCargasMateriales()||migroCfg;
-              if(migroCfg)localStorage.setItem(DB_KEY,JSON.stringify(state));
+              if(migroCfg)cqGuardarEstadoLocalSeguro();
               renderActive();
               if(window.__cqV9InicioCatalogo)window.__cqV9InicioCatalogo.comprobar();
             }catch(e){
@@ -10084,7 +10547,9 @@ async function startFirebase(){
       startIntegracionesFirebase();
 
       firebaseStarted=true;
+      cqInicioRetryCount=0;clearTimeout(cqInicioRetryTimer);cqInicioRetryTimer=null;
       if(cqOrdenPendiente)cqOrdenProgramarGuardado(0);
+      cqArchivoReporteProgramar(0);
       setSyncStatus('Firebase: conectado','ok');
       return true;
     }catch(e){
@@ -10094,6 +10559,7 @@ async function startFirebase(){
       return false;
     }finally{
       firebaseStartPromise=null;
+      if(!firebaseStarted)cqInicioProgramarReintento();
     }
   })();
 
@@ -10132,7 +10598,7 @@ window.__cqV9InicioCatalogo=(function(){
   }
   function comprobar(){
     if(publicado)return;
-    if(!listo.principal||!listo.subrubros||!listo.autoridad||!listo.visual||!Array.isArray(obrasGastosMateriales)){estado();return;}
+    if(!window._cqMaterialesPermiso||!cqPrincipalConfirmado||!listo.principal||!listo.subrubros||!listo.autoridad||!listo.visual||!cqObrasGastosConfirmadas||!Array.isArray(obrasGastosMateriales)){estado();return;}
     try{
       if(typeof window.__cqV9AplicarAutoridadInicio!=='function' || !window.__cqV9AplicarAutoridadInicio()){
         estado();return;
@@ -10159,10 +10625,23 @@ window.__cqV9InicioCatalogo=(function(){
   return {marcar:marcar,comprobar:comprobar,estado:estado};
 })();
 
-// Render local inmediato para que la app nunca quede esperando una pantalla vacía.
-normalizeState();
-updateModoUI();
-renderActive();
+// No permitir que una copia local dañada interrumpa el registro de listeners.
+try{normalizeState();updateModoUI();renderActive();}
+catch(e){console.warn('Materiales: vista preliminar local no disponible',e);}
+window.cqMaterialesReintentarInicio=function(){
+  if(!window._dbReady){
+    var u=new URL(location.href);u.searchParams.set('cq_recarga',Date.now());location.replace(u.href);return;
+  }
+  cqInicioRetryCount=0;clearTimeout(cqInicioRetryTimer);cqInicioRetryTimer=null;
+  if(window.cqReintentarSubrubrosMateriales)window.cqReintentarSubrubrosMateriales();
+  if(!firebaseStarted)startFirebase();
+  else if(window.__cqV9InicioCatalogo)window.__cqV9InicioCatalogo.comprobar();
+};
+window.addEventListener('online',function(){
+  if(!window._dbReady||!modoFirebase)return;
+  if(!firebaseStarted){cqInicioRetryCount=0;startFirebase();}
+  if(window.cqReintentarSubrubrosMateriales)window.cqReintentarSubrubrosMateriales();
+});
 
 // Cuando Firebase está disponible, iniciar enseguida y una sola vez.
 document.addEventListener('firebase-ready',function(){
@@ -10191,7 +10670,7 @@ function cqRefrescarObrasAlVolver(){
   cqUltimoRefrescoObrasAlVolver=Date.now();
   cqRefrescoObrasAlVolverPendiente=cargarObrasGastosMateriales(true).then(function(){
     var migro=estabilizarObrasGastosMateriales();
-    if(migro)localStorage.setItem(DB_KEY,JSON.stringify(state));
+    if(migro)cqGuardarEstadoLocalSeguro();
     renderActive();
     if(window.__cqV9InicioCatalogo)window.__cqV9InicioCatalogo.comprobar();
   }).catch(function(e){
@@ -10284,9 +10763,9 @@ function getObraOrder(){
 }
 function cqOrdenGuardarLocal(){
   try{
-    if(cqOrdenPendiente)localStorage.setItem(CQ_ORDEN_OBRAS_PENDIENTE,JSON.stringify(cqOrdenPendiente));
-    else localStorage.removeItem(CQ_ORDEN_OBRAS_PENDIENTE);
-    localStorage.setItem(DB_KEY,JSON.stringify(state));
+    if(cqOrdenPendiente)cqMaterialesEscribirLocal(CQ_ORDEN_OBRAS_PENDIENTE,JSON.stringify(cqOrdenPendiente));
+    else cqMaterialesBorrarLocal(CQ_ORDEN_OBRAS_PENDIENTE);
+    cqGuardarEstadoLocalSeguro();
   }catch(e){console.warn('No se pudo guardar el orden local de obras',e);}
 }
 function cqOrdenProgramarGuardado(ms){
@@ -10332,7 +10811,11 @@ async function cqOrdenConfirmarFirebase(){
     try{renderActive();}catch(e){}
   }catch(e){
     console.warn('Orden de obras pendiente de sincronización',e);
-    try{showToast('Orden guardado en este dispositivo · pendiente de sincronizar');}catch(_e){}
+    try{
+      var disco=JSON.parse(cqMaterialesLeerLocal(CQ_ORDEN_OBRAS_PENDIENTE)||'null');
+      var localOk=disco&&cqOrdenPendiente&&disco.token===cqOrdenPendiente.token;
+      showToast(localOk?'Orden guardado en este dispositivo · pendiente de sincronizar':'Orden sin confirmar · no cierres la app');
+    }catch(_e){try{showToast('Orden sin confirmar · no cierres la app');}catch(e){}}
   }finally{
     cqOrdenGuardando=false;
     if(ok&&cqOrdenPendiente)cqOrdenProgramarGuardado(0);
@@ -10599,12 +11082,12 @@ var LAST_OBRA_KEY='cq_materiales_last_selected_obra';
 var LAST_CARGA_OBRA_KEY='cq_materiales_last_selected_carga_obra';
 function getSavedObraIdx(key, fallback){
   var obrasAhora=getObras();
-  var guardada=parseInt(localStorage.getItem(key),10);
+  var guardada=parseInt(cqMaterialesLeerLocal(key),10);
   if(!isNaN(guardada) && guardada>=0 && guardada<obrasAhora.length) return guardada;
   return fallback;
 }
 var curObra=getSavedObraIdx(LAST_OBRA_KEY,0);
-var curMatId=ALL_MATS[0].id;
+var curMatId=ALL_MATS.length?ALL_MATS[0].id:null;
 var editCtx=null;
 var editingCargaId=null;
 var pendingDeleteId=null;
@@ -10627,7 +11110,7 @@ function renderObraTab(){
   var obrasRev=orderedObraEntries().slice().reverse();
   if(curObra!=null && !isNaN(curObra) && !obraVisibleMaterialesPorIndice(Number(curObra),obras)){
     curObra=obrasRev.length?obrasRev[0].i:null;
-    if(curObra!=null)localStorage.setItem(LAST_OBRA_KEY,String(curObra));
+    if(curObra!=null)cqMaterialesEscribirLocal(LAST_OBRA_KEY,String(curObra));
   }
   document.getElementById('chips-obra').innerHTML=obrasRev.map(function(x){
     return renderObraChipMovible(x.o,x.i,x.i===curObra,'window.selectObra('+x.i+')');
@@ -10668,7 +11151,7 @@ function renderObraTab(){
 
 function selectObra(i){
   curObra=i;
-  localStorage.setItem(LAST_OBRA_KEY,String(i));
+  cqMaterialesEscribirLocal(LAST_OBRA_KEY,String(i));
   renderObraTab();
 }
 
@@ -11018,8 +11501,7 @@ async function cqPersistirComentariosReporte(clave,valor){
   // El comentario forma parte del mismo estado de Materiales, pero no dejamos que
   // un error de localStorage bloquee el guardado en Firebase ni la interfaz.
   normalizeState();
-  try{ localStorage.setItem(DB_KEY,JSON.stringify(state)); }
-  catch(e){ console.warn('No se pudo guardar comentario en localStorage',e); }
+  var localOk=cqGuardarEstadoLocalSeguro();
 
   if(window._dbReady&&modoFirebase){
     try{
@@ -11043,6 +11525,7 @@ async function cqPersistirComentariosReporte(clave,valor){
       throw e;
     }
   }
+  if(modoFirebase||!localOk)throw new Error('Comentario sin confirmación de guardado');
   return true;
 }
 async function cqGuardarComentarioReporte(){
@@ -11564,8 +12047,16 @@ function cqReporteObrasArchivoMeta(){
 }
 function cqSetReporteObraArchivada(nombre,archivada){
   var k=cqReporteObraClave(nombre);
+  cqArchivoReporteProtegerEstado();
+  var anterior=cqReporteObrasArchivoMeta()[k];
+  var ts=Math.max(Date.now(),(Number(anterior&&anterior.ts)||0)+1);
   cqReporteObrasArchivadasMap()[k]=!!archivada;
-  cqReporteObrasArchivoMeta()[k]={archived:!!archivada,ts:Date.now()};
+  cqReporteObrasArchivoMeta()[k]={archived:!!archivada,ts:ts};
+  cqArchivoReporteProtegerEstado();
+  try{cqGuardarEstadoLocalSeguro();}catch(e){}
+  cqArchivoReportePendiente=true;
+  cqArchivoReporteAvisar=true;
+  cqArchivoReporteProgramar();
 }
 window.cqSetReporteObraArchivada=cqSetReporteObraArchivada;
 function cqReporteObraArchivadaIdx(idx){
@@ -11658,11 +12149,10 @@ function cqToggleArchivoObraReporte(idx){
   var key=cqReporteObraClave(nombre);
   var mapa=cqReporteObrasArchivadasMap();
   var estaba=mapa[key]===true;
-  if(estaba)delete mapa[key]; else mapa[key]=true;
+  cqSetReporteObraArchivada(nombre,!estaba);
   if(!estaba){
     compareObrasSel=(compareObrasSel||[]).filter(function(i){return Number(i)!==Number(idx);});
   }
-  persist();
   renderCompareObras();
   cqRenderReporteArchiveModal();
   try{showToast(estaba?'✓ Obra restaurada en Reporte':'✓ Obra archivada del Reporte');}catch(e){}
@@ -12153,7 +12643,7 @@ function guardarNuevoMat(){
   if(catObj) catObj.items.push(newMat);
   ALL_MATS.push(newMat);
   selectedCargaMat=newMat.id;
-  localStorage.setItem(LAST_CARGA_MAT_KEY,String(newMat.id));
+  cqMaterialesEscribirLocal(LAST_CARGA_MAT_KEY,String(newMat.id));
   persist();
   closeNuevoMat();
   showToast('✓ Material "'+nombre+'" agregado');
@@ -12866,7 +13356,7 @@ function initCargaForm(){
   var obrasRev=orderedObraEntries().slice().reverse();
   if(selectedCargaObra!=null && !isNaN(selectedCargaObra) && !obraVisibleMaterialesPorIndice(Number(selectedCargaObra),obras)){
     selectedCargaObra=obrasRev.length?obrasRev[0].i:null;
-    if(selectedCargaObra!=null)localStorage.setItem(LAST_CARGA_OBRA_KEY,String(selectedCargaObra));
+    if(selectedCargaObra!=null)cqMaterialesEscribirLocal(LAST_CARGA_OBRA_KEY,String(selectedCargaObra));
   }
   var nTerminadas=obrasRev.filter(function(x){return isTerminada(x.i);}).length;
   if(!showTerminadasCarga) obrasRev=obrasRev.filter(function(x){return !isTerminada(x.i)||selectedCargaObra===x.i;});
@@ -12907,11 +13397,11 @@ function selectCargaObra(idx){
   var panelEstabaAbierto=matPanelOpen;
 
   selectedCargaObra=idx;
-  localStorage.setItem(LAST_CARGA_OBRA_KEY,String(idx));
+  cqMaterialesEscribirLocal(LAST_CARGA_OBRA_KEY,String(idx));
 
   if(materialElegido){
     selectedCargaMat=materialElegido;
-    localStorage.setItem(LAST_CARGA_MAT_KEY,String(materialElegido));
+    cqMaterialesEscribirLocal(LAST_CARGA_MAT_KEY,String(materialElegido));
   }
 
   var fo=document.getElementById('hist-filter-obra');
@@ -12923,7 +13413,7 @@ function selectCargaObra(idx){
   // de obra modifique la selección pendiente del material.
   if(materialElegido){
     selectedCargaMat=materialElegido;
-    localStorage.setItem(LAST_CARGA_MAT_KEY,String(materialElegido));
+    cqMaterialesEscribirLocal(LAST_CARGA_MAT_KEY,String(materialElegido));
   }
   cargaMatSearch=busquedaActual;
   matPanelOpen=panelEstabaAbierto;
@@ -12931,14 +13421,14 @@ function selectCargaObra(idx){
 }
 function selectCargaMat(id){
   selectedCargaMat=id;
-  localStorage.setItem(LAST_CARGA_MAT_KEY,String(id));
+  cqMaterialesEscribirLocal(LAST_CARGA_MAT_KEY,String(id));
   closeMatSelector();
   initCargaForm();
   focusCargaQty();
 }
 function selectCargaMatFromList(id){
   selectedCargaMat=id;
-  localStorage.setItem(LAST_CARGA_MAT_KEY,String(id));
+  cqMaterialesEscribirLocal(LAST_CARGA_MAT_KEY,String(id));
   closeMatSelector();
   renderMatChips();
   focusCargaQty();
@@ -13174,7 +13664,7 @@ function registrarCarga(){
   }
   var matId=selectedCargaMat;
   if(!matId){alert('Seleccioná un material.');return;}
-  localStorage.setItem(LAST_CARGA_MAT_KEY,String(matId));
+  cqMaterialesEscribirLocal(LAST_CARGA_MAT_KEY,String(matId));
   var qty=parseFloat(document.getElementById('carga-qty').value);
   var nota=document.getElementById('carga-nota').value.trim();
   var fecha=document.getElementById('carga-fecha').value;
@@ -13259,9 +13749,9 @@ async function borrarCarga(id){
   });
   editingCargaId=null;
   pendingDeleteId=null;
-  await persist();
+  var confirmado=await persist();
   if(esAutomatica)await cqGuardarTombstonesFirebase();
-  showToast('Carga eliminada definitivamente');
+  showToast(confirmado===true?'Carga eliminada definitivamente':'Eliminación pendiente de confirmación');
   renderCargaTab();
 }
 
@@ -13627,6 +14117,10 @@ showTab('carga');
     var tipo='on';
     if((cls||'').indexOf('err')>=0 || t.indexOf('error')>=0 || t.indexOf('modo prueba')>=0) tipo='off';
     else if(t.indexOf('guardando')>=0 || t.indexOf('leyendo')>=0 || t.indexOf('conectando')>=0) tipo='wait';
+    if(modoFirebase&&tipo==='on'){
+      if(cqMatGuardadoEnCurso)tipo='wait';
+      else if(cqMatGuardadoSinConfirmar)tipo='off';
+    }
     el.className='sync-status '+tipo;
     el.innerHTML=estadoHtml(tipo);
   };
@@ -13658,14 +14152,22 @@ showTab('carga');
 <script type="module" id="cq-access-total-script">
 import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-import { getFirestore, doc, getDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, doc, getDocFromServer } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 const cfg={apiKey:"AIzaSyAf7vM8Og4jSe7QGHQUK-afvuXka9MCKU8",authDomain:"cq-mano-de-obra.firebaseapp.com",projectId:"cq-mano-de-obra",storageBucket:"cq-mano-de-obra.firebasestorage.app",messagingSenderId:"502127540211",appId:"1:502127540211:web:8daefc75bdaafad412c486"};
 const app=getApps().length?getApp():initializeApp(cfg);
 const auth=getAuth(app),db=getFirestore(app);
 const CACHE_KEY="cq_auth_profile_1h", TTL=3600000;
 const map={"emilio@cqgerencia.com": "emilio", "juan@cqgerencia.com": "juan", "eugenia@cqoperaciones.com": "eugenia", "hebe@cqoperaciones.com": "hebe", "maximiliano@cqoperaciones.com": "maximiliano", "jose@cqoperaciones.com": "jose"};
-const box=document.getElementById("cq-access-total"),msg=document.getElementById("cq-access-total-msg"),back=document.getElementById("cq-access-total-back");
+const box=document.getElementById("cq-access-total"),msg=document.getElementById("cq-access-total-msg"),back=document.getElementById("cq-access-total-back"),retry=document.getElementById("cq-access-total-retry");
+let authSeq=0,authTimer=null,authProcesando=false;
+function mostrarAcceso(t,reintentar){
+ if(box){box.classList.remove("ok","hidden");box.style.display="flex";}
+ document.documentElement.classList.remove("cq-fast-1h-materiales");
+ if(msg)msg.textContent=t;
+ if(retry)retry.style.display=reintentar?"inline-block":"none";
+ if(back)back.style.display="inline-block";
+}
 
 function readCache(){
  try{
@@ -13681,18 +14183,23 @@ function clearCache(){
  document.documentElement.classList.remove("cq-fast-1h-materiales");
 }
 function deny(t){
+ window._cqMaterialesPermiso=false;window._dbReady=false;
+ window._cqAuthProfile=null;
  clearCache();
- if(box){box.classList.remove("ok");box.classList.remove("hidden");box.style.display="flex"}
- if(msg)msg.textContent=t;
- if(back)back.style.display="inline-block";
+ mostrarAcceso(t,false);
 }
 function expose(profile){
  window._cqAuthProfile=profile;
+ window._cqMaterialesPermiso=true;
  window._cqUsuarioActual=profile.nombre;
  try{localStorage.setItem("cq_usuario_actual",profile.nombre)}catch(e){}
  document.documentElement.classList.add("cq-fast-1h-materiales");
  if(box){box.classList.add("ok");box.classList.add("hidden");box.style.display="none"}
  document.dispatchEvent(new CustomEvent("cq-auth-ready",{detail:profile}));
+ if(window._cqMaterialesSdkListo&&!window._dbReady){
+   window._dbReady=true;
+   document.dispatchEvent(new Event('firebase-ready'));
+ }
 }
 function fromCache(c,email){
  const mods=Array.isArray(c.modulos)?c.modulos:[];
@@ -13710,26 +14217,63 @@ function saveAndExpose(d,user,key){
  expose(profile);
 }
 
-onAuthStateChanged(auth,async user=>{
- if(!user){deny("No hay una sesi\u00f3n iniciada. Entr\u00e1 primero desde CQ Gerencia o CQ Operaciones.");return}
+async function verificarAcceso(user,seq,intento){
+ if(seq!==authSeq)return;
+ if(!user){deny("No hay una sesión iniciada. Entrá primero desde CQ Gerencia o CQ Operaciones.");return;}
+ authProcesando=true;
+ let timeout=null;
  try{
    const email=String(user.email||"").toLowerCase(), key=map[email];
-   if(!key){deny("Este usuario no est\u00e1 habilitado para las aplicaciones CQ.");return}
-
+   if(!key){deny("Este usuario no está habilitado para las aplicaciones CQ.");return;}
    const cached=readCache();
    if(cached && fromCache(cached,email)) return;
-
-   const snap=await getDoc(doc(db,"cq_operaciones_usuarios",key));
-   if(!snap.exists()){deny("No se encontr\u00f3 la configuraci\u00f3n de permisos del usuario.");return}
+   const snap=await Promise.race([
+     getDocFromServer(doc(db,"cq_operaciones_usuarios",key)),
+     new Promise((_,reject)=>{timeout=setTimeout(()=>reject(new Error("Tiempo de espera agotado")),10000);})
+   ]);
+   if(seq!==authSeq)return;
+   if(!snap.exists()){
+     if(snap.metadata&&snap.metadata.fromCache)throw new Error("Permisos sin confirmar desde el servidor");
+     deny("No se encontró la configuración de permisos del usuario.");return;
+   }
    const d=snap.data()||{}, mods=Array.isArray(d.modulos)?d.modulos:[];
    const ger=mods.includes("gerencia");
-   if(String(d.email||"").toLowerCase()!==email){deny("La identidad del usuario no coincide con su configuración.");return}
-   if(!((ger || mods.includes("materiales")))){deny("Tu usuario no tiene permiso para ingresar a este m\u00f3dulo.");return}
+   if(String(d.email||"").toLowerCase()!==email){deny("La identidad del usuario no coincide con su configuración.");return;}
+   if(!(ger || mods.includes("materiales"))){deny("Tu usuario no tiene permiso para ingresar a este módulo.");return;}
    saveAndExpose(d,user,key);
  }catch(e){
+   if(seq!==authSeq)return;
    console.warn("CQ auth",e);
-   deny("No se pudo verificar el acceso.");
+   // Un error de conexión no es una denegación de permisos y no borra
+   // la sesión ni la caché de las otras aplicaciones.
+   mostrarAcceso(intento<3?"No se pudo verificar el acceso. Reintentando conexión…":"No se pudo verificar el acceso. Tocá Reintentar acceso.",true);
+   if(intento<3)authTimer=setTimeout(()=>verificarAcceso(user,seq,intento+1),1000*Math.pow(2,intento));
+ }finally{
+   clearTimeout(timeout);
+   if(seq===authSeq)authProcesando=false;
  }
+}
+function comenzarAcceso(user){
+ clearTimeout(authTimer);
+ authSeq++;
+ verificarAcceso(user,authSeq,0);
+}
+window.cqMaterialesReintentarAcceso=function(){
+ if(authProcesando)return;
+ if(auth.currentUser)comenzarAcceso(auth.currentUser);
+ else{const u=new URL(location.href);u.searchParams.set('cq_recarga',Date.now());location.replace(u.href);}
+};
+onAuthStateChanged(auth,comenzarAcceso,()=>{
+ mostrarAcceso("No se pudo recuperar la sesión. Tocá Reintentar acceso.",true);
+});
+setTimeout(function(){
+ if(!window._cqMaterialesPermiso){
+   if(retry)retry.style.display="inline-block";
+   if(back)back.style.display="inline-block";
+ }
+},14000);
+window.addEventListener('online',function(){
+ if(!window._cqMaterialesPermiso&&!authProcesando&&auth.currentUser)comenzarAcceso(auth.currentUser);
 });
 </script>
 
@@ -14323,11 +14867,7 @@ html.cq-employee-materiales-readonly #view-obras [onclick*="openEdit("]{
 
   function getProfile(){
     try{
-      if(window._cqAuthProfile) return window._cqAuthProfile;
-      const raw=localStorage.getItem(CACHE_KEY); if(!raw) return null;
-      const p=JSON.parse(raw), age=Date.now()-(Number(p.validadoEn)||0);
-      if(age<0 || age>TTL) return null;
-      return p;
+      return window._cqMaterialesPermiso===true?window._cqAuthProfile||null:null;
     }catch(e){ return null; }
   }
   function isEmployee(){
@@ -14921,20 +15461,20 @@ window.abrirGraficoDirecto = function(){
   "use strict";
   var KEY="cq_materiales_undo_v1";
   var restoring=false;
-  var lastSerialized=null;
+  var lastSerialized=null,undoLocalVigente=true;
 
   function clone(v){try{return JSON.parse(JSON.stringify(v));}catch(e){return null}}
   function btn(){
     var b=document.getElementById("cqMatUndoBtn");
     if(!b)return;
-    var has=false; try{has=!!localStorage.getItem(KEY)}catch(e){}
+    var has=false; try{has=undoLocalVigente&&!!cqMaterialesLeerLocal(KEY)}catch(e){}
     b.disabled=restoring||!has;
     b.classList.toggle("cq-busy",restoring);
   }
   function store(before){
     if(!before)return;
     try{
-      localStorage.setItem(KEY,JSON.stringify({state:before,at:new Date().toISOString()}));
+      undoLocalVigente=cqMaterialesEscribirLocal(KEY,JSON.stringify({state:before,at:new Date().toISOString()}));
       btn();
     }catch(e){console.warn("Materiales: no se pudo preparar Deshacer",e)}
   }
@@ -14973,16 +15513,16 @@ window.abrirGraficoDirecto = function(){
   }
 
   window.cqMaterialesUndo=async function(){
-    if(restoring)return;
+    if(restoring||!undoLocalVigente)return;
     var pack=null;
-    try{pack=JSON.parse(localStorage.getItem(KEY)||"null")}catch(e){}
+    try{pack=JSON.parse(cqMaterialesLeerLocal(KEY)||"null")}catch(e){}
     if(!pack||!pack.state){btn();return}
     restoring=true; btn();
     try{
       state=clone(pack.state);
       if(!state)throw new Error("Snapshot inválido");
       if(typeof normalizeState==="function")normalizeState();
-      if(typeof window.persist==="function")await window.persist();
+      if(typeof window.persist==="function"&&(await window.persist())!==true)throw new Error("Deshacer sin confirmar");
 
       // Refrescar la vista usando las funciones normales, sin tocar Firebase config.
       try{if(typeof renderCarga==="function")renderCarga()}catch(e){}
@@ -14991,7 +15531,7 @@ window.abrirGraficoDirecto = function(){
       try{if(typeof render==="function")render()}catch(e){}
       try{if(typeof showToast==="function")showToast("↶ Último cambio deshecho")}catch(e){}
 
-      localStorage.removeItem(KEY);
+      if(!cqMaterialesBorrarLocal(KEY))undoLocalVigente=false;
       try{lastSerialized=JSON.stringify(state)}catch(e){}
     }catch(e){
       console.warn("Materiales: error al deshacer",e);
@@ -15697,7 +16237,7 @@ window.abrirGraficoDirecto = function(){
 
   var cqSubrubrosEnCurso=null;
   var cqSubrubrosInicioOk=false;
-  var cqSubrubrosReintentoProgramado=false;
+  var cqSubrubrosReintentoProgramado=false,cqSubrubrosIntentos=0;
   function cargar(){
     if(cqSubrubrosEnCurso)return cqSubrubrosEnCurso;
     cqSubrubrosEnCurso=cargarSubrubrosGastos().finally(function(){cqSubrubrosEnCurso=null;});
@@ -15706,15 +16246,19 @@ window.abrirGraficoDirecto = function(){
   function cargarInicio(){
     if(cqSubrubrosInicioOk)return Promise.resolve(true);
     return cargar().then(function(ok){
-      if(ok)cqSubrubrosInicioOk=true;
-      else if(window._dbReady&&!cqSubrubrosReintentoProgramado){
-        // Si varios disparadores coincidieron en una lectura fallida, conservar un reintento.
+      if(ok){cqSubrubrosInicioOk=true;cqSubrubrosIntentos=0;}
+      else if(window._dbReady&&!cqSubrubrosReintentoProgramado&&cqSubrubrosIntentos<4){
         cqSubrubrosReintentoProgramado=true;
-        setTimeout(cargarInicio,800);
+        var demora=800*Math.pow(2,cqSubrubrosIntentos++);
+        setTimeout(function(){cqSubrubrosReintentoProgramado=false;cargarInicio();},demora);
       }
       return ok;
     });
   }
+  window.cqReintentarSubrubrosMateriales=function(){
+    if(!cqSubrubrosInicioOk){cqSubrubrosIntentos=0;return cargarInicio();}
+    return Promise.resolve(true);
+  };
   async function cargarSubrubrosGastos(){
     try{
       if(!window._dbReady||!window._getDoc||!window._doc||!window._db)return false;
@@ -17015,6 +17559,18 @@ window.abrirGraficoDirecto = function(){
   }
 }
 </style>
+<script id="cq-materiales-recuperacion-inicio">
+(function(){
+  setTimeout(function(){
+    if(window._cqMaterialesPermiso)return;
+    var box=document.getElementById('cq-access-total');
+    var retry=document.getElementById('cq-access-total-retry');
+    if(box&&retry){retry.style.display='inline-block';}
+    var back=document.getElementById('cq-access-total-back');
+    if(back)back.style.display='inline-block';
+  },12000);
+})();
+</script>
 </body>
 </html>
 
@@ -18079,7 +18635,6 @@ body:has(#modal-reporte.open) #modal-reporte{
       nombres.push(nombre);
     });
     compareObrasSel=[];
-    try{persist();}catch(_e){}
     renderCompareObras();
     toastLocal(nombres.length===1?'✓ '+nombres[0]+' archivada del Reporte':'✓ '+nombres.length+' obras archivadas del Reporte');
   };
@@ -18104,13 +18659,13 @@ body:has(#modal-reporte.open) #modal-reporte{
         +'<button type="button" class="cq-report-archive-action restore" onclick="window.restaurarObraArchivadaReporte('+x.i+')">↩ Restaurar</button></div>';
     }).join(''):'<div class="cq-report-archive-empty">No hay obras archivadas.</div>';
   }
+  window.cqRenderReporteArchivadasSimple=renderModal;
   window.openReporteArchivadas=function(){var m=asegurarModal();renderModal();m.classList.add('open');};
   window.closeReporteArchivadas=function(){var m=document.getElementById('modal-reporte-archivadas-simple');if(m)m.classList.remove('open');};
   window.restaurarObraArchivadaReporte=function(idx){
     var obras=getObras(),nombre=obras[Number(idx)]||'';if(!nombre)return;
     if(typeof cqSetReporteObraArchivada==='function')cqSetReporteObraArchivada(nombre,false);
     else mapa()[clave(nombre)]=false;
-    try{persist();}catch(_e){}
     renderCompareObras();renderModal();toastLocal('✓ '+nombre+' restaurada');
   };
 
@@ -18455,7 +19010,7 @@ body:has(#modal-reporte.open) #modal-reporte{
     try{
       setSyncStatus('Firebase: guardando...');
       suppressRemoteUntil=Date.now()+2200;
-      await persist();
+      if(await persist()!==true)throw new Error('Guardado sin confirmar');
       setSyncStatus('Firebase: guardado','ok');
       try{closeEditarNombreMat();}catch(_e){}
       try{renderActive();}catch(_e){}
@@ -18774,7 +19329,7 @@ body:has(#modal-reporte.open) #modal-reporte{
 
   function clone(v){try{return JSON.parse(JSON.stringify(v));}catch(_e){return v;}}
   function readShadow(){
-    try{return JSON.parse(localStorage.getItem(SHADOW_KEY)||'{}')||{};}catch(_e){return {};}
+    try{return JSON.parse(cqMaterialesLeerLocal(SHADOW_KEY)||'{}')||{};}catch(_e){return {};}
   }
   function saveShadow(){
     try{
@@ -18787,7 +19342,7 @@ body:has(#modal-reporte.open) #modal-reporte{
         reporteObrasArchivoMeta:clone(state.reporteObrasArchivoMeta||{}),
         savedAt:new Date().toISOString()
       };
-      localStorage.setItem(SHADOW_KEY,JSON.stringify(s));
+      cqMaterialesEscribirLocal(SHADOW_KEY,JSON.stringify(s));
     }catch(e){console.warn('No se pudo guardar protección local de Materiales',e);}
   }
   function applyShadow(){
@@ -18804,34 +19359,8 @@ body:has(#modal-reporte.open) #modal-reporte{
       if(s.categoriaManualIdentidad&&typeof s.categoriaManualIdentidad==='object'){
         state.categoriaManualIdentidad=Object.assign({},state.categoriaManualIdentidad||{},clone(s.categoriaManualIdentidad));changed=true;
       }
-      /* Archivo del Reporte sincronizado entre dispositivos.
-         Ya NO reemplazamos Firebase por la copia local: resolvemos cada obra
-         por la decisión más reciente. Así teléfono y tablet ven lo mismo. */
-      (function(){
-        var remMap=(state.reporteObrasArchivadas&&typeof state.reporteObrasArchivadas==='object')?clone(state.reporteObrasArchivadas):{};
-        var remMeta=(state.reporteObrasArchivoMeta&&typeof state.reporteObrasArchivoMeta==='object')?clone(state.reporteObrasArchivoMeta):{};
-        var locMap=(s.reporteObrasArchivadas&&typeof s.reporteObrasArchivadas==='object')?clone(s.reporteObrasArchivadas):{};
-        var locMeta=(s.reporteObrasArchivoMeta&&typeof s.reporteObrasArchivoMeta==='object')?clone(s.reporteObrasArchivoMeta):{};
-        var locFallback=Date.parse(String(s.savedAt||''))||2;
-        var keys={};
-        Object.keys(remMap).forEach(function(k){keys[k]=1;});
-        Object.keys(remMeta).forEach(function(k){keys[k]=1;});
-        Object.keys(locMap).forEach(function(k){keys[k]=1;});
-        Object.keys(locMeta).forEach(function(k){keys[k]=1;});
-        var outMap={},outMeta={};
-        Object.keys(keys).forEach(function(k){
-          var rm=remMeta[k]||null,lm=locMeta[k]||null;
-          var rr=rm?{archived:rm.archived===true,ts:Number(rm.ts)||1}:(Object.prototype.hasOwnProperty.call(remMap,k)?{archived:remMap[k]===true,ts:1}:null);
-          var lr=lm?{archived:lm.archived===true,ts:Number(lm.ts)||locFallback}:(Object.prototype.hasOwnProperty.call(locMap,k)?{archived:locMap[k]===true,ts:locFallback}:null);
-          var win=!rr?lr:(!lr?rr:(lr.ts>rr.ts?lr:rr));
-          if(!win)return;
-          outMap[k]=win.archived;
-          outMeta[k]={archived:win.archived,ts:win.ts};
-        });
-        state.reporteObrasArchivadas=outMap;
-        state.reporteObrasArchivoMeta=outMeta;
-        changed=true;
-      })();
+      // El archivo del Reporte tiene su propio diario local y fusión por obra.
+      cqArchivoReporteProtegerEstado();
       return changed;
     }catch(e){console.warn('No se pudo restaurar protección local de Materiales',e);return false;}
   }
@@ -18865,11 +19394,11 @@ body:has(#modal-reporte.open) #modal-reporte{
         /* Durante toda la escritura los snapshots remotos sólo pueden fusionar
            integraciones automáticas; no pueden reemplazar edición/archivo local. */
         try{suppressRemoteUntil=Math.max(Number(suppressRemoteUntil)||0,Date.now()+3200);}catch(_e){}
-        await persistPrev();
+        var confirmado=await persistPrev();
         applyShadow();
-        try{localStorage.setItem(DB_KEY,JSON.stringify(state));}catch(_e){}
-        batch.forEach(function(w){try{w.resolve(true);}catch(_e){}});
-        return true;
+        try{cqGuardarEstadoLocalSeguro();}catch(_e){}
+        batch.forEach(function(w){try{w.resolve(confirmado===true);}catch(_e){}});
+        return confirmado===true;
       }catch(e){
         batch.forEach(function(w){try{w.reject(e);}catch(_e){}});
         throw e;
@@ -18891,7 +19420,7 @@ body:has(#modal-reporte.open) #modal-reporte{
         applyShadow();
         if(typeof normalizeState==='function')normalizeState();
         saveShadow();
-        localStorage.setItem(DB_KEY,JSON.stringify(state));
+        cqGuardarEstadoLocalSeguro();
         /* Proteger ya mismo la edición, antes de empezar la escritura de red. */
         suppressRemoteUntil=Math.max(Number(suppressRemoteUntil)||0,Date.now()+2600);
       }catch(e){console.warn('Guardado local inmediato',e);}
@@ -18910,7 +19439,7 @@ body:has(#modal-reporte.open) #modal-reporte{
     if(typeof base!=='function')return;
     window[fnName]=function(){
       var r=base.apply(this,arguments);
-      try{saveShadow();localStorage.setItem(DB_KEY,JSON.stringify(state));}catch(_e){}
+      try{saveShadow();cqGuardarEstadoLocalSeguro();}catch(_e){}
       return r;
     };
     try{eval(fnName+'=window[fnName]');}catch(_e){}
@@ -18922,7 +19451,7 @@ body:has(#modal-reporte.open) #modal-reporte{
   /* Si ya existía una decisión manual o un archivo local, recuperarlo al arrancar. */
   applyShadow();
   try{if(typeof normalizeState==='function')normalizeState();}catch(_e){}
-  try{localStorage.setItem(DB_KEY,JSON.stringify(state));}catch(_e){}
+  try{cqGuardarEstadoLocalSeguro();}catch(_e){}
 
   /* En una pausa/cambio de pestaña, disparar enseguida el lote pendiente. */
   document.addEventListener('visibilitychange',function(){
@@ -18931,7 +19460,8 @@ body:has(#modal-reporte.open) #modal-reporte{
     }
   });
   window.addEventListener('pagehide',function(){
-    try{saveShadow();localStorage.setItem(DB_KEY,JSON.stringify(state));}catch(_e){}
+    try{saveShadow();cqGuardarEstadoLocalSeguro();}catch(_e){}
+    if(cqArchivoReportePendiente)cqArchivoReporteConfirmar();
   });
 
   console.log('CQ Materiales: edición continua + SYNC por lote + archivo protegido activo');
@@ -19619,10 +20149,10 @@ body:has(#modal-reporte.open) #modal-reporte{
   }
   function codeKey(v){return String(v||'').trim().toLowerCase().replace(/\s+/g,'');}
   function readShadow(){
-    try{return JSON.parse(localStorage.getItem(SHADOW_KEY)||'{}')||{};}catch(e){return {};}
+    try{return JSON.parse(cqMaterialesLeerLocal(SHADOW_KEY)||'{}')||{};}catch(e){return {};}
   }
   function writeShadow(s){
-    try{localStorage.setItem(SHADOW_KEY,JSON.stringify(s||{}));return true;}catch(e){console.warn('CQ shadow manual v8',e);return false;}
+    try{return cqMaterialesEscribirLocal(SHADOW_KEY,JSON.stringify(s||{}));}catch(e){console.warn('CQ shadow manual v8',e);return false;}
   }
   function matById(id){
     try{return (window.ALL_MATS||[]).find(function(m){return Number(m&&m.id)===Number(id);})||null;}catch(e){return null;}
@@ -19754,7 +20284,7 @@ var ultimoPrincipal=null, ultimoError='', guardando=false, reparaTimer=null, con
 // guardados cuando otra verificación de Firebase aún estaba en curso).
 var colaTransaccionesCatalogo=Promise.resolve(), edicionManualEnCurso=false;
 var eventos=[];
-try { eventos=JSON.parse(localStorage.getItem(LOG_KEY)||'[]')||[]; } catch(e) { eventos=[]; }
+try { eventos=JSON.parse(cqMaterialesLeerLocal(LOG_KEY)||'[]')||[];if(!Array.isArray(eventos))eventos=[]; } catch(e) { eventos=[]; }
 function copia(x){return JSON.parse(JSON.stringify(x));}
 function norm(x){return String(x==null?'':x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim().replace(/\s+/g,' ');}
 function limpia(x){return String(x==null?'':x).trim();}
@@ -19795,7 +20325,8 @@ function catCanon(cat){
 function log(tipo,detalle){
   var e={fecha:new Date().toISOString(),tipo:tipo,detalle:detalle||''};
   eventos.push(e); if(eventos.length>80)eventos=eventos.slice(-80);
-  try{localStorage.setItem(LOG_KEY,JSON.stringify(eventos));}catch(_e){}
+  // Estos diagnósticos son auxiliares, no afectan escrituras de negocio.
+  try{var raw=JSON.stringify(eventos);if(localStorage.getItem(LOG_KEY)!==raw)localStorage.setItem(LOG_KEY,cqMatEmpaquetar(raw));}catch(_e){}
   try{console.info('[CQ catálogo]',tipo,detalle||'');}catch(_e){}
   actualizarPanel();
 }
@@ -19845,7 +20376,13 @@ function primerasEntradas(main,legacy){
   return result;
 }
 function actualizarCache(){
-  try{localStorage.setItem(CACHE_KEY,JSON.stringify({entries:autoridad,at:new Date().toISOString()}));}catch(_e){}
+  try{
+    // Una copia existente idéntica no necesita otra escritura en cada snapshot.
+    var anterior=cqMatDesempaquetar(localStorage.getItem(CACHE_KEY));
+    var prev=anterior?JSON.parse(anterior):null,raw=JSON.stringify(autoridad);
+    if(!prev||JSON.stringify(prev.entries)!==raw)
+      localStorage.setItem(CACHE_KEY,cqMatEmpaquetar(JSON.stringify({entries:autoridad,at:new Date().toISOString()})));
+  }catch(_e){}
 }
 async function aislarColisionesHistoricas(){
   // Esta limpieza repara EXCLUSIVAMENTE registros importados por el código v2
@@ -19902,6 +20439,7 @@ function aplicarAutoridad(){
     Object.keys(autoridad).forEach(function(k){
       var r=autoridad[k]; if(!r||r.manual!==true||r.active===false||!r.nombre||!Number.isFinite(Number(r.id)))return;
       var id=Number(r.id);
+      if(state.unificacionesMateriales&&state.unificacionesMateriales[String(id)])return;
       // Los registros migrados se conservan para consulta, pero NO prevalecen
       // sobre las clasificaciones actuales de Acopio ni las de otras aplicaciones.
       if(!decisionExplicita(r))return;
@@ -19975,7 +20513,7 @@ function aplicarAutoridad(){
         if(destino)destino.items.push(m);
       }
     });
-    if(cambio){try{localStorage.setItem(DB_KEY,JSON.stringify(state));}catch(_e){}}
+    if(cambio){try{cqGuardarEstadoLocalSeguro();}catch(_e){}}
     return cambio;
   } finally{aplicando=false;}
 }
@@ -19988,6 +20526,7 @@ function diferencias(main,entries){
   var res=[];
   Object.keys(entries).forEach(function(k){
     var r=entries[k];if(!r||r.manual!==true)return;
+    if(main.unificacionesMateriales&&main.unificacionesMateriales[String(r.id)])return;
     if(r.active===false){
       var clave='name:'+norm(r.nombre).replace(/ /g,'');
       var aparece=(main.extraMats||[]).some(function(m){return String(m.id)===String(r.id)||norm(m.mat)===norm(r.nombre);});
@@ -20044,6 +20583,7 @@ function prepararCambios(main,entries,renombresAutorizados){
   var deletedNames=Array.isArray(main.deletedMaterialKeys)?main.deletedMaterialKeys.slice():[];
   Object.keys(entries).forEach(function(k){
     var r=entries[k];if(!r||r.manual!==true)return;
+    if(main.unificacionesMateriales&&main.unificacionesMateriales[String(r.id)])return;
     if(r.active===false){
       // Una baja protegida antigua NO debe eliminar a otro producto que hoy use su ID.
       var ocupanteBaja=(extra.concat(main.materialesNuevos||[]))
@@ -20251,6 +20791,108 @@ function checkDatos(d){
   if(!d.categoria){alert('Elegí un subrubro válido de Gastos.');return false;}
   return true;
 }
+// CQ: unificación manual de una ficha de planilla con una ficha dinámica.
+function prepararFusionCatalogo(main,entries,origen,destino,d){
+  var a=Number(origen.id),b=Number(destino.id);
+  if(a>=10000||b<10000||!Number.isSafeInteger(a)||!Number.isSafeInteger(b)||
+      (typeof CALCULATED_MATS!=='undefined'&&(CALCULATED_MATS[a]||CALCULATED_MATS[b])))
+    throw new Error('Esta combinación requiere una revisión especial de históricos. No se modificó ningún material.');
+  if(borrado(main,a)||borrado(main,b))throw new Error('Una ficha fue eliminada. Recargá el catálogo.');
+  var baseMat=activos().find(function(m){return Number(m.id)===a;});
+  var ficha=(main.extraMats||[]).concat(main.materialesNuevos||[]).find(function(m){return Number(m.id)===b;});
+  if(!baseMat||!ficha||norm(ficha.mat)!==norm(d.nombre)||norm(baseMat.mat)!==norm(d.nombreOriginal))
+    throw new Error('No se pudieron verificar las dos fichas en Firebase y en la planilla. Recargá antes de unificar.');
+  if(entries[String(b)]&&(entries[String(b)].active===false||
+      norm(entries[String(b)].nombre)!==norm(ficha.mat)))
+    throw new Error('El respaldo de la segunda ficha tiene una identidad en conflicto.');
+  var codigo=function(m){return limpia((main.matCodigos||{})[m.id]||m.codigo||
+    (Number(m.id)<10000&&typeof CODIGOS_ACOPIO_POR_ID!=='undefined'?CODIGOS_ACOPIO_POR_ID[m.id]:'')||'');};
+  var ca=codigo(baseMat),cb=codigo(ficha);
+  var codigos=[ca,cb,limpia(d.codigo)].filter(Boolean);
+  if(new Set(codigos.map(function(c){return c.toLowerCase().replace(/\s+/g,'');})).size>1)
+    throw new Error('Los códigos de las fichas o del formulario son diferentes ('+(ca||'sin código')+' / '+(cb||'sin código')+'). Revisalos antes de unificar.');
+  var cargas=(main.cargas||[]).filter(function(c){return c&&(Number(c.matId)===a||Number(c.matId)===b);});
+  var ids=new Set(),integraciones=new Set();
+  cargas.forEach(function(c){
+    var id=c.id!=null?String(c.id):'',iid=limpia(c.integracionId);
+    if(!Number.isFinite(Number(c.qty))||!Number.isSafeInteger(Number(c.obraIdx))||Number(c.obraIdx)<0)
+      throw new Error('Hay una cantidad o una obra no verificable. No se unificó.');
+    if((id&&ids.has(id))||(iid&&integraciones.has(iid)))
+      throw new Error('Hay movimientos con identificadores repetidos. Revisalos antes de unificar para no duplicar cantidades.');
+    if(id)ids.add(id);if(iid)integraciones.add(iid);
+  });
+  var over=main.overrides||{},hist=main.historial||{};
+  var baseA=Array.isArray(baseMat.data)?baseMat.data:[],baseB=Array.isArray(ficha.data)?ficha.data:[];
+  var indices=new Set();
+  [baseA,baseB].forEach(function(data){data.forEach(function(v,i){if(v!=null)indices.add(i);});});
+  [over,hist].forEach(function(mapa){Object.keys(mapa).forEach(function(k){
+    var m=k.match(/^(\d+)-(\d+)$/);
+    if(m&&(Number(m[1])===a||Number(m[1])===b))indices.add(Number(m[2]));
+  });});
+  var cantidades=[],totalA=0,totalB=0;
+  Array.from(indices).sort(function(x,y){return x-y;}).forEach(function(i){
+    var ka=a+'-'+i,kb=b+'-'+i;
+    var va=over[ka]!=null?Number(over[ka]):baseA[i]!=null?Number(baseA[i]):null;
+    var vb=over[kb]!=null?Number(over[kb]):baseB[i]!=null?Number(baseB[i]):null;
+    if((va!=null&&!Number.isFinite(va))||(vb!=null&&!Number.isFinite(vb)))
+      throw new Error('Hay una cantidad histórica no verificable. No se unificó.');
+    totalA+=va||0;totalB+=vb||0;
+    cantidades.push({i:i,a:va,b:vb,ha:hist[ka]||null,hb:hist[kb]||null});
+  });
+  var movimientosA=cargas.filter(function(c){return Number(c.matId)===a;}),
+      movimientosB=cargas.filter(function(c){return Number(c.matId)===b;});
+  var sum=function(cs){return cs.reduce(function(t,c){return t+Number(c.qty);},0);};
+  var detalle={a:a,b:b,nombreA:limpia(origen.mat),nombreB:limpia(ficha.mat),codigoA:ca,codigoB:cb,
+    categoriaA:limpia((main.matCategorias||{})[a]||origen.catName),
+    categoriaB:limpia((main.matCategorias||{})[b]||ficha.catName),
+    cantidadA:totalA+sum(movimientosA),cantidadB:totalB+sum(movimientosB),
+    movimientosA:movimientosA.length,movimientosB:movimientosB.length,
+    codigoFinal:codigos[0]||'',categoriaFinal:d.categoria};
+  // La confirmación contiene la huella de los datos que se mostraron. Si cambia
+  // una carga, cantidad o ficha durante la consulta, se pide revisar otra vez.
+  var firma=JSON.stringify([detalle,cantidades,cargas]);
+  return {detalle:detalle,firma:firma,cantidades:cantidades,baseMat:baseMat,ficha:ficha};
+}
+function ejecutarFusionCatalogo(main,entries,p,d){
+  var a=p.detalle.a,b=p.detalle.b,nombre=d.nombre;
+  main.overrides=Object.assign({},main.overrides||{});
+  main.historial=Object.assign({},main.historial||{});
+  p.cantidades.forEach(function(r){
+    var ka=a+'-'+r.i,kb=b+'-'+r.i;
+    if(r.b!=null)main.overrides[ka]=(r.a||0)+r.b;
+    if(r.hb){
+      main.historial[ka]={fecha:(r.ha&&r.ha.fecha)||r.hb.fecha||'',val:(r.a||0)+(r.b||0),
+        historialUnificado:[r.ha,r.hb].filter(Boolean)};
+    }
+    delete main.overrides[kb];delete main.historial[kb];
+  });
+  main.cargas=(main.cargas||[]).map(function(c){
+    if(!c||![a,b].includes(Number(c.matId)))return c;
+    return Object.assign({},c,{matId:a,matName:nombre});
+  });
+  // Mantener la ficha de la planilla y publicar una ficha persistente del mismo
+  // ID con el nombre oficial: los módulos externos pueden usar el nombre antiguo
+  // de su base estática o el nuevo del catálogo y ambos llegan al mismo ID.
+  main.extraMats=(main.extraMats||[]).filter(function(m){return Number(m.id)!==b&&Number(m.id)!==a;});
+  main.extraMats.push({id:a,mat:nombre,codigo:p.detalle.codigoFinal,catName:d.categoria,
+    comentarios:d.comentarios,prom:Number(p.baseMat.prom)||0,data:copia(p.baseMat.data||[]),manualCreated:true});
+  if(Array.isArray(main.materialesNuevos))main.materialesNuevos=main.materialesNuevos.filter(function(m){return ![a,b].includes(Number(m.id));});
+  ['matNombres','matCodigos','matComentarios','matCategorias','catalogoManual','categoriaManual'].forEach(function(k){
+    if(main[k])delete main[k][String(b)];
+  });
+  main.deletedMatIds=(main.deletedMatIds||[]).filter(function(x){return Number(x)!==b;}).concat([b]);
+  // No crear un tombstone por NOMBRE de la ficha retirada: ese nombre ahora
+  // pertenece al ID conservado. El antiguo ID queda reservado.
+  main.deletedMaterialKeys=(main.deletedMaterialKeys||[]).filter(function(k){
+    return k!=='name:'+norm(nombre).replace(/ /g,'');
+  });
+  main.unificacionesMateriales=Object.assign({},main.unificacionesMateriales||{});
+  main.unificacionesMateriales[String(b)]={idRetirado:b,idConservado:a,nombreAnterior:p.detalle.nombreA,
+    nombreOficial:nombre,codigo:p.detalle.codigoFinal,fecha:new Date().toISOString(),
+    movimientos:p.detalle.movimientosA+p.detalle.movimientosB};
+  delete entries[String(b)]; // El respaldo no puede volver a dar de alta el ID retirado.
+  return {idRetirado:b,idConservado:a};
+}
 function guardarNuevaEntrada(entries,main,d,accion){
   var extras=(Array.isArray(main.extraMats)?main.extraMats:[])
     .concat(Array.isArray(main.materialesNuevos)?main.materialesNuevos:[]);
@@ -20265,7 +20907,10 @@ function guardarNuevaEntrada(entries,main,d,accion){
   var enRespaldo=Object.keys(entries).map(function(k){var r=entries[k];return r&&r.active!==false?{id:r.id,mat:r.nombre,codigo:r.codigo,catName:r.categoria,manualCreated:r.manualCreated}:null;}).filter(Boolean);
   var existentes=extras.concat(conocidos,enRespaldo).filter(function(m,i,a){return a.findIndex(function(x){return String(x.id)===String(m.id);})===i;});
   var enNombre=existentes.find(function(m){return norm(m.mat)===norm(d.nombre) && !borrado(main,m.id);});
-  var id;
+  if(accion!=='editar'&&!enNombre&&Object.values(main.unificacionesMateriales||{}).some(function(r){
+    return r&&norm(r.nombreAnterior)===norm(d.nombre)&&!borrado(main,r.idConservado);
+  }))throw new Error('Ese nombre anterior ya pertenece a un material unificado. Buscá su nombre oficial en el catálogo.');
+  var id,fusion=null;
   if(accion==='editar'){
     id=Number(d.id);
     var viejo=existentes.find(function(m){return String(m.id)===String(id);});
@@ -20297,8 +20942,17 @@ function guardarNuevaEntrada(entries,main,d,accion){
     // código u observaciones del material seleccionado. Sólo bloquear cuando
     // el usuario intenta RENOMBRARLO a un nombre ocupado por otro ID.
     if(norm(d.nombre)!==nombreOriginal){
-      var duplicado=existentes.find(function(m){return String(m.id)!==String(id) && norm(m.mat)===norm(d.nombre)&&!borrado(main,m.id);});
-      if(duplicado)throw new Error('Ya existe otro material con ese nombre. No se fusionaron productos automáticamente.');
+      var duplicados=existentes.filter(function(m){return String(m.id)!==String(id) && norm(m.mat)===norm(d.nombre)&&!borrado(main,m.id);});
+      if(duplicados.length>1)throw new Error('Hay más de una ficha con ese nombre. Requiere revisión; no se modificó ninguna.');
+      if(duplicados.length){
+        var p=prepararFusionCatalogo(main,entries,viejo,duplicados[0],d);
+        if(!d.firmaFusion)return {fusionPendiente:{detalle:p.detalle,firma:p.firma}};
+        if(d.firmaFusion!==p.firma)throw new Error('Las fichas o sus movimientos cambiaron desde la confirmación. Volvé a revisar y guardar.');
+        d=Object.assign({},d,{codigo:p.detalle.codigoFinal,
+          comentarios:[d.comentarios,limpia((main.matComentarios||{})[p.detalle.b]||p.ficha.comentarios)].filter(Boolean)
+            .filter(function(v,i,x){return x.indexOf(v)===i;}).join(' · ')});
+        fusion=ejecutarFusionCatalogo(main,entries,p,d);
+      }else if(d.firmaFusion)throw new Error('La ficha a unificar cambió. Recargá y volvé a revisar.');
     }
   }else if(enNombre){
     id=Number(enNombre.id);
@@ -20345,6 +20999,7 @@ function guardarNuevaEntrada(entries,main,d,accion){
   if(entries[String(id)]&&entries[String(id)].manualCreated)reg.manualCreated=true;
   // Una ficha auto-creada que el usuario corrigió manualmente se vuelve permanente.
   if(accion==='editar'&&extraActual)reg.manualCreated=true;
+  if(fusion)reg.manualCreated=true;
   Object.keys(entries).forEach(function(key){
     var anterior=entries[key];
     if(anterior&&anterior.active===false&&norm(anterior.nombre)===norm(d.nombre))delete entries[key];
@@ -20362,7 +21017,7 @@ function guardarNuevaEntrada(entries,main,d,accion){
       return c;
     });
   }
-  return {id:id,reg:reg,existia:!!enNombre,nombreAnterior:viejoNombre};
+  return {id:id,reg:reg,existia:!!enNombre,nombreAnterior:viejoNombre,fusion:fusion};
 }
 async function transaccionCatalogo(datos,accion){
   // Cada operación espera su turno sin perder el contenido del formulario.
@@ -20388,6 +21043,7 @@ async function transaccionCatalogo(datos,accion){
       var renombresAutorizados={};
       for(var i=0;i<lista.length;i++){
         var guardado=guardarNuevaEntrada(entries,main,lista[i],accion);
+        if(guardado.fusionPendiente)return {fusionPendiente:guardado.fusionPendiente};
         result.push(guardado);
         if(accion==='editar'&&guardado.nombreAnterior&&
            norm(guardado.nombreAnterior)!==norm(lista[i].nombre))
@@ -20408,13 +21064,30 @@ async function transaccionCatalogo(datos,accion){
       if(main.cargas)patch.cargas=main.cargas;
       patch.updatedAt=new Date().toISOString();
       patch.catalogoManualWriter='CQ Materiales v7 (ediciones serializadas)';
-      tx.set(base(),patch,{merge:true});
-      var respaldoNuevo=Object.assign({},a,{version:3,entries:entries,updatedAt:patch.updatedAt,lastAction:accion});
+      var fusionHecha=result.some(function(r){return !!r.fusion;});
+      // En fusión se sustituye el documento COMPLETO recién leído (en la misma
+      // transacción), para retirar las claves de overrides de verdad. merge:true
+      // conservaría hojas de mapas omitidas. No se toca ninguna colección externa.
+      var principalNuevo=fusionHecha?Object.assign({},main,patch):null;
+      if(fusionHecha)tx.set(base(),principalNuevo);
+      else tx.set(base(),patch,{merge:true});
+      var respaldoNuevo=Object.assign({},a,{version:3,entries:entries,updatedAt:patch.updatedAt,lastAction:fusionHecha?'unificar':accion});
       tx.set(respaldo(),respaldoNuevo);
       // runTransaction sólo termina una vez que Firestore acepta ambas escrituras.
-      return {resultados:result,respaldoNuevo:respaldoNuevo};
+      return {resultados:result,respaldoNuevo:respaldoNuevo,principalNuevo:principalNuevo};
     });
+    if(hecho.fusionPendiente){setSyncStatus('Firebase: conectado','ok');return hecho;}
     var confirmados=hecho.resultados;
+    if(hecho.principalNuevo){
+      // Adoptar la fusión confirmada antes de aplicar los nombres. Evita que
+      // normalizaciones de una copia anterior vuelvan a sumar la ficha retirada.
+      // Primero sustituir la autoridad anterior: la ficha retirada no puede
+      // reaparecer al normalizar la copia confirmada.
+      autoridad=copia(hecho.respaldoNuevo.entries||{});
+      state=copia(hecho.principalNuevo);delete state.updatedAt;
+      cqAplicarUnificacionesMateriales();
+      normalizeState();
+    }
     // La transacción ya fue aceptada por Firestore. Una lectura posterior puede
     // encontrar una edición concurrente, lo cual NO equivale a 'no se guardó'.
     var ver=null, discrepancia='';
@@ -20424,7 +21097,7 @@ async function transaccionCatalogo(datos,accion){
       discrepancia='';
       confirmados.forEach(function(x){
         var r=guardados[String(x.id)],esperado=x.reg;
-        if(!r||norm(r.nombre)!==norm(esperado.nombre)||
+        if(!r||(x.fusion&&guardados[String(x.fusion.idRetirado)])||norm(r.nombre)!==norm(esperado.nombre)||
           norm(r.categoria)!==norm(esperado.categoria)||
           limpia(r.comentarios)!==limpia(esperado.comentarios)){
           discrepancia='ID '+x.id+' ('+esperado.nombre+'): esperado '+esperado.categoria+
@@ -20451,7 +21124,7 @@ async function transaccionCatalogo(datos,accion){
       ultimoPrincipal=principal.data();if(diferencias(ultimoPrincipal,autoridad).length)programarReparacion('verificación postguardado');
     }}catch(e){log('AVISO','Sin lectura secundaria del principal: '+String(e&&e.message||e));}
     aplicarAutoridad();
-    try{localStorage.setItem(DB_KEY,JSON.stringify(state));}catch(_e){}
+    try{cqGuardarEstadoLocalSeguro();}catch(_e){}
     try{renderActive();}catch(e){console.warn(e);}
     return confirmados;
   }catch(e){error('Guardado no completado o verificación posterior fallida',e);setSyncStatus('Firebase: revisar guardado','err');throw e;}
@@ -20477,7 +21150,7 @@ window.guardarNuevoMat=guardarNuevoMat=async function(){
   try{
     var creado=await transaccionCatalogo(d,'nuevo');
     selectedCargaMat=creado[0].id;
-    try{localStorage.setItem(LAST_CARGA_MAT_KEY,String(creado[0].id));}catch(_e){}
+    try{cqMaterialesEscribirLocal(LAST_CARGA_MAT_KEY,String(creado[0].id));}catch(_e){}
     closeNuevoMat();showToast('✓ Material '+(creado[0].existia?'actualizado':'agregado')+' y confirmado en Firebase');
     return true;
   }catch(e){alert('No se pudo guardar el material. No se cerró la ventana.\n\n'+String(e&&e.message||e));return false;}
@@ -20496,7 +21169,22 @@ window.guardarNombreMat=guardarNombreMat=async function(){
   if(botonGuardar){botonGuardar.disabled=true;botonGuardar.textContent='Guardando…';}
   try{
     setSyncStatus('Firebase: guardando edición...');
-    await transaccionCatalogo(d,'editar');
+    var resultado=await transaccionCatalogo(d,'editar');
+    if(resultado&&resultado.fusionPendiente){
+      var p=resultado.fusionPendiente,x=p.detalle;
+      var fmt=function(n){return Number(n).toLocaleString('es-AR',{maximumFractionDigits:3});};
+      var msg='Ya existe otro material con ese nombre. ¿Son exactamente el mismo producto?\n\n'+
+        'CONSERVAR ID #'+x.a+' · '+x.nombreA+'\nCódigo: '+(x.codigoA||'sin código')+' · '+x.categoriaA+
+        '\nCantidad total: '+fmt(x.cantidadA)+' · '+x.movimientosA+' cargas\n\n'+
+        'UNIR ID #'+x.b+' · '+x.nombreB+'\nCódigo: '+(x.codigoB||'sin código')+' · '+x.categoriaB+
+        '\nCantidad total: '+fmt(x.cantidadB)+' · '+x.movimientosB+' cargas\n\n'+
+        'Nombre final: '+d.nombre+'\nSubrubro final: '+x.categoriaFinal+
+        '\nCantidad conjunta: '+fmt(x.cantidadA+x.cantidadB)+
+        '\nSe conservan las cantidades por obra y todos los vínculos de las cargas.\n\n¿Confirmás la unificación?';
+      if(!confirm(msg))return false;
+      resultado=await transaccionCatalogo(Object.assign({},d,{firmaFusion:p.firma}),'editar');
+      closeEditarNombreMat();showToast('✓ Materiales unificados y confirmados en Firebase');return true;
+    }
     closeEditarNombreMat();showToast('✓ Nombre, subrubro y observaciones confirmados en Firebase');
     return true;
   }catch(e){
@@ -20570,7 +21258,7 @@ window.eliminarMaterialSeleccionado=eliminarMaterialSeleccionado=async function(
     state.extraMats=(state.extraMats||[]).filter(function(x){return String(x.id)!==String(id);});
     ALL_MATS=ALL_MATS.filter(function(x){return String(x.id)!==String(id)||id<10000;});
     (CATS||[]).forEach(function(c){c.items=(c.items||[]).filter(function(x){return String(x.id)!==String(id)||id<10000;});});
-    try{localStorage.setItem(DB_KEY,JSON.stringify(state));}catch(_e){}
+    try{cqGuardarEstadoLocalSeguro();}catch(_e){}
     try{closeEditarNombreMat();}catch(_e){}
     try{renderActive();}catch(_e){}
     showToast('✓ Material eliminado y baja confirmada en Firebase');
@@ -20613,18 +21301,19 @@ if(startOriginal){
 var loadOriginal=(typeof loadFromFirebase==='function')?loadFromFirebase:null;
 if(loadOriginal){
   window.loadFromFirebase=loadFromFirebase=async function(){
-    if(disponible())await inicializar();
+    if(!disponible()||!(await inicializar()))return false;
     var res=await loadOriginal.apply(this,arguments);aplicarAutoridad();return res;
   };
 }
 
-function resumen(){
+function resumen(incluirLocal){
   return {proteccion: listo?'ACTIVA':'SIN CONFIRMAR',materialesProtegidos:Object.values(autoridad).filter(function(r){return r&&r.active!==false;}).length,
     altasProtegidas:Object.values(autoridad).filter(function(r){return r&&r.active!==false&&r.manualCreated;}).length,
     entradasImportadas:Object.values(autoridad).filter(function(r){return r&&String(r.origen||'').indexOf('migracion_')===0;}).length,
     conflictosHistoricosAislados:Object.keys(conflictosAislados).length,
     diferencias:ultimoPrincipal?diferencias(ultimoPrincipal,entradasConfirmadas(autoridad)):[],
-    ultimoError:ultimoError,eventos:eventos.slice(-35)};
+    ultimoError:ultimoError,ultimoErrorGuardado:cqMatUltimoErrorGuardado,
+    guardadoPendiente:!!cqMatGuardadoSinConfirmar,almacenamientoLocal:incluirLocal?cqMatResumenLocal():{},eventos:eventos.slice(-35)};
 }
 function asegurarPanel(){
   if(document.getElementById('cq-catalogo-diag-v2'))return;
@@ -20673,7 +21362,7 @@ window.cqDiagnosticoCatalogo=async function(){
       if(resultados[1].exists())aceptarRespaldo(resultados[1].data(),'diagnóstico manual');
     }
   }catch(e){error('Lectura de diagnóstico',e);}
-  var r=resumen();
+  var r=resumen(true);
   if(el)el.textContent='Protección: '+r.proteccion+'\n'+
     'Materiales con decisión manual: '+r.materialesProtegidos+'\n'+
     'Altas y entradas históricas protegidas: '+r.altasProtegidas+'\n'+
@@ -20682,11 +21371,14 @@ window.cqDiagnosticoCatalogo=async function(){
     'Diferencias entre Firebase principal y catálogo: '+r.diferencias.length+'\n'+
     r.diferencias.slice(0,10).map(function(d){return '• '+d.nombre+': '+d.tipo+(d.remoto?' (en principal: '+d.remoto+')':'');}).join('\n')+'\n'+
     (r.ultimoError?'Último error: '+r.ultimoError+'\n':'')+
+    (r.ultimoErrorGuardado?'Último error de sincronización: '+r.ultimoErrorGuardado+'\n':'')+
+    'LocalStorage de Materiales: '+(r.almacenamientoLocal.bytesEstimadosMateriales==null?'no disponible':(r.almacenamientoLocal.bytesEstimadosMateriales/1048576).toFixed(2)+' MB')+'\n'+
+    'LocalStorage total del sitio: '+(r.almacenamientoLocal.bytesEstimadosSitio==null?'no disponible':(r.almacenamientoLocal.bytesEstimadosSitio/1048576).toFixed(2)+' MB')+'\n'+
     'Últimos eventos:\n'+r.eventos.slice(-8).map(function(x){return x.fecha+' · '+x.tipo+' · '+x.detalle;}).join('\n');
   actualizarPanel();return r;
 };
 window.cqExportarDiagnosticoMateriales=function(){
-  var contenido=JSON.stringify(Object.assign({generadoEn:new Date().toISOString()},resumen()),null,2);
+  var contenido=JSON.stringify(Object.assign({generadoEn:new Date().toISOString()},resumen(true)),null,2);
   var blob=new Blob([contenido],{type:'application/json'}),url=URL.createObjectURL(blob);
   var a=document.createElement('a');a.href=url;a.download='diagnostico_materiales_firebase.json';
   document.body.appendChild(a);a.click();a.remove();setTimeout(function(){URL.revokeObjectURL(url);},5000);
