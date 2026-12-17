@@ -3805,6 +3805,7 @@ body.cq-acopio-cargando{overflow:hidden!important}
     <div class="sync-last" id="sync-last">Última sync: —</div>
   </div>
 </div>
+<div id="cq-acopio-local-aviso" role="status" aria-live="polite" style="display:none;background:#fff3cd;color:#704c08;border-bottom:1px solid #e5c477;padding:7px 12px;font-size:12px;font-weight:600;text-align:center"></div>
 
 
 <!-- ═══════════════ MENÚ PRINCIPAL ACOPIO ═══════════════ -->
@@ -4302,9 +4303,60 @@ var suppressRemoteUntil=0;
 var LOCAL_DIRTY_KEY='cq_acopio_local_dirty_v1';
 var LOCAL_BASE_TOKEN_KEY='cq_acopio_base_token_v2';
 var LOCAL_DIRTY_BASE_KEY='cq_acopio_dirty_base_v2';
-var localDirty=(localStorage.getItem(LOCAL_DIRTY_KEY)==='1');
-var localBaseToken=localStorage.getItem(LOCAL_BASE_TOKEN_KEY)||'';
-var localDirtyBase=localStorage.getItem(LOCAL_DIRTY_BASE_KEY)||'';
+// CQ: ninguna lectura del navegador debe interrumpir el arranque.
+// La copia local provisional nunca es una fuente válida para reemplazar Firebase.
+var cqAcopioLecturasFallidas=new Set(),cqAcopioEscriturasFallidas=new Set();
+var cqAcopioCopiaValida=false,cqAcopioCacheInvalida=false,cqAcopioPrincipalConfirmado=false;
+var cqAcopioGuardadoLocalOK=null,cqAcopioCopiaBase=null;
+// Estado EXCLUSIVAMENTE visual: no se borra ninguna marca de protección local.
+var cqAcopioEstadoAvisoFirebase='checking';
+function cqAcopioLimitacionLocal(){
+  return !!(cqAcopioLecturasFallidas.size||cqAcopioEscriturasFallidas.size||
+    cqAcopioCacheInvalida||cqAcopioGuardadoLocalOK===false);
+}
+function cqAcopioAvisoFirebaseConfirmado(){
+  return !!(cqAcopioPrincipalConfirmado&&cqAcopioEstadoAvisoFirebase==='ok'&&
+    !localDirty&&!saveRequested&&!firebaseSaving&&
+    (typeof navigator==='undefined'||navigator.onLine!==false));
+}
+function cqAcopioAvisarLocal(){
+  try{
+    var el=document.getElementById('cq-acopio-local-aviso');
+    if(!el)return;
+    var limitado=cqAcopioLimitacionLocal();
+    var msg='';
+    // El aviso puede ocultarse sólo con el principal confirmado y sin cambios
+    // pendientes. El diagnóstico local conserva la limitación real.
+    if(!cqAcopioAvisoFirebaseConfirmado()){
+      if((localDirty||saveRequested)&&limitado){
+        msg='Cambios sin confirmación completa. No cierres ni recargues hasta verificar el SYNC.';
+      }else if(limitado){
+        msg='Almacenamiento local limitado o inaccesible. Verificá la confirmación de Firebase antes de cerrar.';
+      }
+    }
+    el.textContent=msg;el.style.display=msg?'block':'none';
+  }catch(e){}
+}
+function cqAcopioLeerLocal(k){
+  try{
+    var v=localStorage.getItem(k);
+    if(cqAcopioLecturasFallidas.delete(k))cqAcopioAvisarLocal();
+    return v;
+  }catch(e){cqAcopioLecturasFallidas.add(k);cqAcopioAvisarLocal();return null;}
+}
+function cqAcopioEscribirLocal(k,v){
+  try{
+    localStorage.setItem(k,v);if(cqAcopioEscriturasFallidas.delete(k))cqAcopioAvisarLocal();return true;
+  }catch(e){cqAcopioEscriturasFallidas.add(k);cqAcopioAvisarLocal();return false;}
+}
+function cqAcopioBorrarLocal(k){
+  try{
+    localStorage.removeItem(k);if(cqAcopioEscriturasFallidas.delete(k))cqAcopioAvisarLocal();return true;
+  }catch(e){cqAcopioEscriturasFallidas.add(k);cqAcopioAvisarLocal();return false;}
+}
+var localDirty=(cqAcopioLeerLocal(LOCAL_DIRTY_KEY)==='1');
+var localBaseToken=cqAcopioLeerLocal(LOCAL_BASE_TOKEN_KEY)||'';
+var localDirtyBase=cqAcopioLeerLocal(LOCAL_DIRTY_BASE_KEY)||'';
 var localDirtySince=0;
 var localRevision=0;
 var saveRequested=false;
@@ -4348,12 +4400,12 @@ var CQ_ACOPIOS_NUEVOS_KEY='cq_acopio_acopios_nuevos_protegidos_v1';
 var CQ_ACOPIOS_NUEVOS_TTL=30*60*1000;
 var cqAcopiosNuevosProtegidos=(function(){
   try{
-    var o=JSON.parse(localStorage.getItem(CQ_ACOPIOS_NUEVOS_KEY)||'{}');
+    var o=JSON.parse(cqAcopioLeerLocal(CQ_ACOPIOS_NUEVOS_KEY)||'{}');
     return o&&typeof o==='object'?o:{};
   }catch(e){return {};}
 })();
 function cqGuardarAcopiosNuevosProtegidos(){
-  try{localStorage.setItem(CQ_ACOPIOS_NUEVOS_KEY,JSON.stringify(cqAcopiosNuevosProtegidos));}catch(e){}
+  try{cqAcopioEscribirLocal(CQ_ACOPIOS_NUEVOS_KEY,JSON.stringify(cqAcopiosNuevosProtegidos));}catch(e){}
 }
 function cqProtegerAcopioNuevo(acopio){
   if(!acopio||acopio.id==null)return;
@@ -4389,13 +4441,13 @@ function cqReponerAcopiosNuevosEnDB(dbObj){
 }
 var cqRetirosNuevosProtegidos=(function(){
   try{
-    var o=JSON.parse(localStorage.getItem(CQ_RETIROS_NUEVOS_KEY)||'{}');
+    var o=JSON.parse(cqAcopioLeerLocal(CQ_RETIROS_NUEVOS_KEY)||'{}');
     return o&&typeof o==='object'?o:{};
   }catch(e){return {};}
 })();
 function cqRetiroNuevoKey(acopioId,retiroId){return String(acopioId)+'::'+String(retiroId);}
 function cqGuardarRetirosNuevosProtegidos(){
-  try{localStorage.setItem(CQ_RETIROS_NUEVOS_KEY,JSON.stringify(cqRetirosNuevosProtegidos));}catch(e){}
+  try{cqAcopioEscribirLocal(CQ_RETIROS_NUEVOS_KEY,JSON.stringify(cqRetirosNuevosProtegidos));}catch(e){}
 }
 function cqLimpiarRetirosNuevosExpirados(){
   var now=Date.now(),cambio=false;
@@ -4442,31 +4494,38 @@ function cqReponerRetirosNuevosEnDB(db){
   return {db:db,repuestos:repuestos};
 }
 
+function cqAcopioGuardarMarcaPendiente(){
+  if(cqAcopioGuardadoLocalOK===false)return false;
+  // Guardar primero el token. Si no entra, no presentar una marca nueva como recuperable.
+  if(!cqAcopioEscribirLocal(LOCAL_DIRTY_BASE_KEY,localDirtyBase))return false;
+  return cqAcopioEscribirLocal(LOCAL_DIRTY_KEY,'1');
+}
 function marcarAcopioDirty(){
   // CQ multi-dispositivo v2: recordar sobre qué versión remota nació el cambio.
   if(!localDirty){
     localDirtyBase=localBaseToken||'';
-    try{localStorage.setItem(LOCAL_DIRTY_BASE_KEY,localDirtyBase);}catch(e){}
   }
   localDirty=true;
   localDirtySince=Date.now();
   localRevision++;
-  try{localStorage.setItem(LOCAL_DIRTY_KEY,'1');}catch(e){}
+  cqAcopioGuardarMarcaPendiente();
+  cqAcopioAvisarLocal();
 }
 function limpiarAcopioDirty(){
   localDirty=false;
   localDirtySince=0;
   localDirtyBase='';
   try{
-    localStorage.removeItem(LOCAL_DIRTY_KEY);
-    localStorage.removeItem(LOCAL_DIRTY_BASE_KEY);
+    cqAcopioBorrarLocal(LOCAL_DIRTY_KEY);
+    cqAcopioBorrarLocal(LOCAL_DIRTY_BASE_KEY);
   }catch(e){}
+  cqAcopioAvisarLocal();
 }
 function guardarBaseAcopio(token){
   localBaseToken=String(token||'');
   try{
-    if(localBaseToken)localStorage.setItem(LOCAL_BASE_TOKEN_KEY,localBaseToken);
-    else localStorage.removeItem(LOCAL_BASE_TOKEN_KEY);
+    if(localBaseToken)cqAcopioEscribirLocal(LOCAL_BASE_TOKEN_KEY,localBaseToken);
+    else cqAcopioBorrarLocal(LOCAL_BASE_TOKEN_KEY);
   }catch(e){}
 }
 
@@ -4475,7 +4534,7 @@ function guardarBaseAcopio(token){
 var CQ_MATS_BORRADOS_KEY='cq_acopio_mats_borrados_v1';
 var cqMatsBorradosPendientes=(function(){
   try{
-    var a=JSON.parse(localStorage.getItem(CQ_MATS_BORRADOS_KEY)||'[]');
+    var a=JSON.parse(cqAcopioLeerLocal(CQ_MATS_BORRADOS_KEY)||'[]');
     return new Set(Array.isArray(a)?a.map(String):[]);
   }catch(e){return new Set();}
 })();
@@ -4484,7 +4543,7 @@ function cqMatTombstoneKey(acopioId,matId){
 }
 function cqGuardarTombstonesMats(){
   try{
-    localStorage.setItem(CQ_MATS_BORRADOS_KEY,JSON.stringify(Array.from(cqMatsBorradosPendientes)));
+    cqAcopioEscribirLocal(CQ_MATS_BORRADOS_KEY,JSON.stringify(Array.from(cqMatsBorradosPendientes)));
   }catch(e){}
 }
 function cqAgregarTombstoneMat(acopioId,matId){
@@ -4533,12 +4592,12 @@ var CQ_MATS_ALTAS_RECIENTES_KEY='cq_acopio_mats_altas_recientes_v1';
 var CQ_MATS_ALTAS_TTL=7*24*60*60*1000;
 var cqMatsAltasRecientes=(function(){
   try{
-    var x=JSON.parse(localStorage.getItem(CQ_MATS_ALTAS_RECIENTES_KEY)||'{}');
+    var x=JSON.parse(cqAcopioLeerLocal(CQ_MATS_ALTAS_RECIENTES_KEY)||'{}');
     return x&&typeof x==='object'&&!Array.isArray(x)?x:{};
   }catch(_e){return {};}
 })();
 function cqGuardarAltasRecientes(){
-  try{localStorage.setItem(CQ_MATS_ALTAS_RECIENTES_KEY,JSON.stringify(cqMatsAltasRecientes));}catch(e){
+  try{cqAcopioEscribirLocal(CQ_MATS_ALTAS_RECIENTES_KEY,JSON.stringify(cqMatsAltasRecientes));}catch(e){
     console.warn('Acopio: no se pudo guardar protección de alta reciente',e);
   }
 }
@@ -4670,9 +4729,42 @@ var lastAutoBackupAt=0;
 var lastSaveKind='manual';
 var lastSyncedAt=null;
 
+function cqAcopioEstadoLocalValido(s){
+  if(!s||typeof s!=='object'||Array.isArray(s)||!Array.isArray(s.acopios))return false;
+  if(['cats','backups'].some(function(k){return s[k]!=null&&!Array.isArray(s[k]);}))return false;
+  return s.acopios.every(function(a){
+    return a&&typeof a==='object'&&!Array.isArray(a)&&
+      ['cats','mats','pagos','retiros','obras'].every(function(k){return a[k]==null||Array.isArray(a[k]);});
+  });
+}
 function loadDB(){
-  try{var s=JSON.parse(localStorage.getItem(DB_KEY)||'null');if(s)return sanitizeDB(s);}catch(e){}
-  return {acopios:[],backups:[],cats:CATS_BASE.slice()}; // each acopio: {id,nombre,creado,tc,obras,mats,pagos,retiros}
+  var raw=cqAcopioLeerLocal(DB_KEY);
+  if(raw!==null){
+    try{
+      var s=JSON.parse(raw);
+      if(cqAcopioEstadoLocalValido(s)){
+        // Sello exclusivamente local: impide reanudar una copia vieja con un
+        // token más nuevo si la última escritura falló por falta de cuota.
+        if(typeof s.__cqCacheBaseLocal==='string')cqAcopioCopiaBase=s.__cqCacheBaseLocal;
+        else if(Object.prototype.hasOwnProperty.call(s,'__cqCacheBaseLocal'))throw new Error('Sello local incompatible');
+        delete s.__cqCacheBaseLocal;
+        var limpia=sanitizeDB(s);
+        cqAcopioCopiaValida=true;
+        return limpia;
+      }
+    }catch(e){}
+    cqAcopioCacheInvalida=true;
+  }else if(cqAcopioLecturasFallidas.has(DB_KEY)){
+    cqAcopioCacheInvalida=true;
+  }
+  cqAcopioAvisarLocal();
+  return {acopios:[],backups:[],cats:CATS_BASE.slice()}; // Estado provisional, no autoritativo.
+}
+function cqAcopioPuedeReanudarDirty(remoteToken){
+  return !!(cqAcopioCopiaValida&&!cqAcopioCacheInvalida&&
+    !cqAcopioLecturasFallidas.has(LOCAL_DIRTY_KEY)&&!cqAcopioLecturasFallidas.has(LOCAL_DIRTY_BASE_KEY)&&
+    localDirtyBase&&remoteToken&&localDirtyBase===remoteToken&&
+    (cqAcopioCopiaBase===null||cqAcopioCopiaBase===localDirtyBase));
 }
 var CQ_ACOPIO_TIPOS={
   grueso:{nombre:'Grueso',icono:'🧱'},
@@ -4761,7 +4853,11 @@ function formatDateTime(v){
   if(isNaN(d.getTime()))return String(v);
   return d.toLocaleDateString('es-AR')+' '+d.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 }
-function setSyncStatus(txt,err,at){
+function setSyncStatus(txt,err,at,confirmadoServidor){
+  if(err)cqAcopioEstadoAvisoFirebase='err';
+  else if(confirmadoServidor===true)cqAcopioEstadoAvisoFirebase='ok';
+  else if(confirmadoServidor===false)cqAcopioEstadoAvisoFirebase='checking';
+  else if(txt!=='Sync: ON'&&txt!=='Sync: actualizado')cqAcopioEstadoAvisoFirebase='checking';
   var el=document.getElementById('sync-status');
   if(el){
     el.textContent=txt;
@@ -4769,7 +4865,10 @@ function setSyncStatus(txt,err,at){
   }
   var last=document.getElementById('sync-last');
   if(last && at) last.textContent='Última sync: '+formatDateTime(at);
+  cqAcopioAvisarLocal();
 }
+window.addEventListener('offline',cqAcopioAvisarLocal);
+window.addEventListener('online',cqAcopioAvisarLocal);
 
 function cloneDBSinBackups(){
   var clean=sanitizeDB(JSON.parse(JSON.stringify(DB)));
@@ -4787,48 +4886,45 @@ function cqEsQuotaExceeded(e){
 }
 
 function cqGuardarLocalSeguro(){
+  // No sobrescribir una copia incompatible hasta haber recibido el principal real.
+  if(cqAcopioCacheInvalida&&!cqAcopioPrincipalConfirmado){
+    cqAcopioGuardadoLocalOK=false;cqAcopioAvisarLocal();return false;
+  }
   try{
     DB=sanitizeDB(DB);
     if(!Array.isArray(DB.backups))DB.backups=[];
     if(DB.backups.length>3)DB.backups=DB.backups.slice(0,3);
   }catch(_e){}
-
-  function guardar(){
-    localStorage.setItem(DB_KEY,JSON.stringify(DB));
+  var ultimoError=null;
+  // Guardar el sello sólo en localStorage. Nunca incorporarlo a DB ni al payload de Firebase.
+  var base=String(localDirty?localDirtyBase:localBaseToken||'');
+  function guardar(backups){
+    var copia=Object.assign({},DB,{backups:backups,__cqCacheBaseLocal:base});
+    localStorage.setItem(DB_KEY,JSON.stringify(copia));
+    DB.backups=backups;
+    cqAcopioCopiaBase=base;
+    cqAcopioCopiaValida=true;
+    cqAcopioGuardadoLocalOK=true;
+    cqAcopioEscriturasFallidas.delete(DB_KEY);
+    if(localDirty)cqAcopioGuardarMarcaPendiente();
+    cqAcopioAvisarLocal();
     return true;
   }
-
-  try{
-    return guardar();
-  }catch(e){
-    if(!cqEsQuotaExceeded(e)){
-      console.warn('Acopio localStorage',e);
-      return false;
+  var copias=Array.isArray(DB.backups)?DB.backups.slice():[];
+  // Mantener la política existente: máximo tres backups locales, reducirlos
+  // sólo si es necesario. No descartar las copias en RAM si ni siquiera cabe DB.
+  for(;;){
+    try{return guardar(copias);}catch(e){
+      ultimoError=e;
+      if(!cqEsQuotaExceeded(e)||!copias.length)break;
+      copias.pop();
     }
   }
-
-  // Ante cuota llena, eliminar únicamente backups locales.
-  while(DB.backups&&DB.backups.length){
-    DB.backups.pop();
-    try{
-      if(guardar())return true;
-    }catch(e2){
-      if(!cqEsQuotaExceeded(e2)){
-        console.warn('Acopio localStorage',e2);
-        return false;
-      }
-    }
-  }
-
-  // Firebase debe seguir funcionando aunque el navegador no pueda guardar localmente.
-  try{
-    var limpio=cloneDBSinBackups();
-    localStorage.setItem(DB_KEY,JSON.stringify(limpio));
-    return true;
-  }catch(e3){
-    console.warn('Acopio: cuota local agotada; Firebase seguirá activo.',e3);
-    return false;
-  }
+  cqAcopioGuardadoLocalOK=false;
+  cqAcopioEscriturasFallidas.add(DB_KEY);
+  cqAcopioAvisarLocal();
+  console.warn('Acopio: almacenamiento local no disponible; Firebase seguirá activo.',ultimoError);
+  return false;
 }
 function createBackup(kind){
   DB=sanitizeDB(DB);
@@ -5153,15 +5249,21 @@ function scheduleFirebaseSave(){
   clearTimeout(saveTimer);
   if(!window._cqFirebaseReady||!window._cqFirebase){
     saveRequested=true;
+    cqAcopioAvisarLocal();
     return;
   }
   saveRequested=true;
+  cqAcopioAvisarLocal();
   saveTimer=setTimeout(function(){
     saveTimer=null;
     saveToFirebase();
   },300);
 }
 async function saveToFirebase(){
+  if(!cqAcopioPrincipalConfirmado){
+    saveRequested=true;
+    return;
+  }
   if(!window._cqFirebaseReady||!window._cqFirebase){
     saveRequested=true;
     return;
@@ -5352,17 +5454,20 @@ async function saveToFirebase(){
     }
 
     cqFirebaseRetryMs=1000;
-    setSyncStatus('Sync: ON',false,payload.updatedAt);
+    if(localDirty||saveRequested){setSyncStatus('Sync: guardando...');cqAcopioAvisarLocal();}
+    else setSyncStatus('Sync: ON',false,payload.updatedAt,true);
   }catch(e){
     console.warn('Error guardando Acopio en Firebase',e);
     localDirty=true;
     saveRequested=true;
-    try{localStorage.setItem(LOCAL_DIRTY_KEY,'1');}catch(_e){}
+    cqAcopioGuardarMarcaPendiente();
+    cqAcopioAvisarLocal();
     if(cqFirebaseEsCuota(e)) setSyncStatus('Sync: cuota Firebase · reintento pausado',true);
     else setSyncStatus('Sync: error',true);
     cqFirebaseRetryMs=Math.min(cqFirebaseRetryMaxMs,Math.max(1000,cqFirebaseRetryMs*2));
   }finally{
     firebaseSaving=false;
+    cqAcopioAvisarLocal();
 
     // Si algo cambió durante la escritura o quedó pendiente, volver a guardar.
     if(localDirty || saveRequested){
@@ -5557,6 +5662,13 @@ async function loadFromFirebase(){
     var f=window._cqFirebase;
     var ref=f.doc(f.db,FIRESTORE_COLLECTION,FIRESTORE_DOC_ID);
     var snap=await f.getDocFromServer(ref);
+    if(snap.metadata&&(snap.metadata.fromCache||snap.metadata.hasPendingWrites))throw new Error('Lectura principal sin confirmar');
+    if(snap.exists()&&(!snap.data()||!cqAcopioEstadoLocalValido(snap.data().db)))throw new Error('Documento principal incompatible');
+    if(!snap.exists()&&cqAcopioCacheInvalida)throw new Error('No hay documento principal para recuperar una copia local incompatible');
+    // Sólo una respuesta válida del servidor habilita el guardado.
+    cqAcopioPrincipalConfirmado=true;
+    cqAcopioCacheInvalida=false;
+    cqAcopioAvisarLocal();
     try{cqSetDiag('firestore',true);}catch(_e){}
 
     // CQ multi-dispositivo v2: un dirty sólo puede publicarse al reabrir si
@@ -5564,7 +5676,7 @@ async function loadFromFirebase(){
     // en otra versión se descartan y Firebase pasa a ser autoritativo.
     if(localDirty){
       var remoteTokenInicio=(snap.exists()&&snap.data())?String(snap.data().updatedAt||''):'';
-      var puedeReanudarDirty=!!(localDirtyBase && remoteTokenInicio && localDirtyBase===remoteTokenInicio);
+      var puedeReanudarDirty=cqAcopioPuedeReanudarDirty(remoteTokenInicio);
       if(puedeReanudarDirty){
         lastSyncedAt=remoteTokenInicio||null;
         listenFirebase();
@@ -5642,7 +5754,7 @@ async function loadFromFirebase(){
       if(localDirty||saveRequested)throw new Error('No se pudo confirmar la inicialización de Acopio en Firebase.');
     }
 
-    setSyncStatus('Sync: ON',false,(snap.exists()&&snap.data().updatedAt)?snap.data().updatedAt:new Date().toISOString());
+    setSyncStatus('Sync: ON',false,(snap.exists()&&snap.data().updatedAt)?snap.data().updatedAt:new Date().toISOString(),true);
     listenFirebase();
     // Si al cargar se repuso alguna ficha protegida, publicar la reparación.
     if(localDirty||saveRequested)scheduleFirebaseSave();
@@ -5773,7 +5885,8 @@ function listenFirebase(){
       cqGuardarLocalSeguro();
       lastSyncedAt=remoteUpdatedAt;
       guardarBaseAcopio(remoteUpdatedAt);
-      setSyncStatus('Sync: actualizado',false,remoteUpdatedAt||new Date().toISOString());
+      setSyncStatus('Sync: actualizado',false,remoteUpdatedAt||new Date().toISOString(),
+        !snap.metadata||(!snap.metadata.fromCache&&!snap.metadata.hasPendingWrites));
       if(teniaAltasRecientes)console.warn('CQ Acopio: snapshot remoto omitió '+altasSnapshot.repuestos+' altas recientes; se volverán a guardar.');
 
       // Si el snapshot venía atrasado y todavía contenía un retiro borrado,
@@ -7621,7 +7734,7 @@ async function borrarMaterialActual(){
   await saveToFirebase();
 
   if(localDirty){
-    toast('⚠️ Material eliminado localmente; Firebase quedó pendiente de sincronizar.','err');
+    toast(cqAcopioGuardadoLocalOK===false?'⚠️ Eliminación sin confirmar; no cierres la aplicación.':'⚠️ Material eliminado localmente; Firebase quedó pendiente de sincronizar.','err');
   }else{
     toast('✓ Material eliminado definitivamente');
   }
@@ -10288,7 +10401,7 @@ function cqEscapeHtml(v){
 }
 function cqNombreUsuarioLlegada(){
   var p=window._cqAuthProfile||window.__cqFast1h||{};
-  return String(p.nombre||window._cqUsuarioActual||localStorage.getItem('cq_usuario_actual')||'').trim();
+  return String(p.nombre||window._cqUsuarioActual||cqAcopioLeerLocal('cq_usuario_actual')||'').trim();
 }
 function marcarLlegadaObra(retiroId,checked){
   var a=getAcopio();
@@ -12484,12 +12597,12 @@ var cqRetirosBorrando=new Set();
 var CQ_RETIROS_BORRADOS_KEY='cq_acopio_retiros_borrados_v1';
 var cqRetirosBorradosPendientes=(function(){
   try{
-    var a=JSON.parse(localStorage.getItem(CQ_RETIROS_BORRADOS_KEY)||'[]');
+    var a=JSON.parse(cqAcopioLeerLocal(CQ_RETIROS_BORRADOS_KEY)||'[]');
     return new Set(Array.isArray(a)?a.map(String):[]);
   }catch(e){return new Set();}
 })();
 function cqGuardarTombstonesRetiros(){
-  try{localStorage.setItem(CQ_RETIROS_BORRADOS_KEY,JSON.stringify(Array.from(cqRetirosBorradosPendientes)));}catch(e){}
+  try{cqAcopioEscribirLocal(CQ_RETIROS_BORRADOS_KEY,JSON.stringify(Array.from(cqRetirosBorradosPendientes)));}catch(e){}
 }
 function cqTombstoneKey(acopioId,retiroId){return String(acopioId)+'::'+String(retiroId);}
 function cqAgregarTombstoneRetiro(acopioId,retiroId){
@@ -16673,7 +16786,9 @@ window.cqMostrarDiagnosticoFirebase=function(){
       '\\nFirestore: '+(d.firestore?'OK':'NO')+
       '\\nEtapa: '+(d.lastStage||'—')+
       '\\nError: '+(d.lastError||'—')+
-      '\\nOrigen: '+location.origin;
+      '\\nOrigen: '+location.origin+
+      String.fromCharCode(10)+'Copia local: '+(cqAcopioLimitacionLocal()?'limitada o inaccesible':'sin incidencias detectadas')+
+      String.fromCharCode(10)+'Confirmación del principal: '+(cqAcopioAvisoFirebaseConfirmado()?'OK':'pendiente o no disponible');
   }
   document.getElementById('cq-sync-diag').style.display='block';
 };
