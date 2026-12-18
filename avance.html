@@ -6540,9 +6540,12 @@ function cqDelayLevel(row,days){
 }
 function cqAtrasoSort(rows){
   const today=cqCertToday();
-  const scores=new Map(rows.map(r=>[r,cqDelayValue(r,cqExecutionFromCert(r,today).days)]));
-  const rank={late:0,ok:1,no_cert:2,missing:3,finished:4};
-  return [...rows].sort((a,b)=>scores.get(b)-scores.get(a)||(rank[a.status]??4)-(rank[b.status]??4)||(b.delay||0)-(a.delay||0)||String(a.code||a.label).localeCompare(String(b.code||b.label),'es',{numeric:true}));
+  const dates=new Map(rows.map(r=>{
+    const date=cqCertCivilDate(r.firstCertDate);
+    return [r,date && date<=today ? date : '9999-12-31'];
+  }));
+  return [...rows].sort((a,b)=>dates.get(a).localeCompare(dates.get(b)) ||
+    String(a.code||a.label).localeCompare(String(b.code||b.label),'es',{numeric:true}));
 }
 function cqAtrasoLocalRows(){
   return obrasConfig.map(o=>cqAtrasoRecord(o,isFirebaseEnabled()?(cqRemoteObraBaselines.get(o.id)||null):(estadosObras[o.id]||null),constructoresConfig));
@@ -6649,7 +6652,7 @@ function renderResumenAtrasos(){
       <span class="cq-control-difference ${comparison.cls}" title="${escHtml(comparison.title)}"><span class="cq-control-diff-main"><strong>${diffText}</strong>${indicator? `<span class="cq-control-symbol" role="img" aria-label="${escHtml(comparison.title)}">${indicator}</span>`:''}</span><small class="cq-control-diff-money" title="${Number.isFinite(diffMoney)?'Equivalente de la diferencia sobre el total de Conforme de obra':'Importe de Conforme no disponible'}">${diffMoneyText}</small></span>
     </button>`;
   }).join('')||'<div class="empty">No hay obras en esta selección.</div>';
-  if(visible.length)body.innerHTML=`<div class="cq-control-table-heading cq-control-grouped-head"><span class="cq-control-head-work">Obra</span><span class="cq-control-head-plazos">Atrasos</span><span class="cq-control-head-conforme">Control de Conforme</span><span class="cq-control-head-ejec">Ejec.</span><span class="cq-control-head-atraso">Atraso</span><span class="cq-control-head-relativo" title="Atraso sobre el tiempo de ejecución">% atraso ↓</span><span class="cq-control-head-avance">Avance</span><span class="cq-control-head-retirado">Conforme retirado</span><span class="cq-control-head-diff" title="Diferencia: avance menos Conforme retirado, en puntos porcentuales">Dif. (pp)</span></div>`+body.innerHTML;
+  if(visible.length)body.innerHTML=`<div class="cq-control-table-heading cq-control-grouped-head"><span class="cq-control-head-work">Obra</span><span class="cq-control-head-plazos">Atrasos</span><span class="cq-control-head-conforme">Control de Conforme</span><span class="cq-control-head-ejec" title="De la primera certificación más antigua a la más reciente">Ejec. ↓</span><span class="cq-control-head-atraso">Atraso</span><span class="cq-control-head-relativo" title="Atraso sobre el tiempo de ejecución">% atraso</span><span class="cq-control-head-avance">Avance</span><span class="cq-control-head-retirado">Conforme retirado</span><span class="cq-control-head-diff" title="Diferencia: avance menos Conforme retirado, en puntos porcentuales">Dif. (pp)</span></div>`+body.innerHTML;
   body.querySelectorAll('[data-delay-index]').forEach(btn=>btn.onclick=()=>{
     const r=visible[Number(btn.dataset.delayIndex)],ob=obrasConfig.find(o=>String(o.id)===r?.id);
     if(!ob){alert('La obra no está en el listado local. Recargá Avances.');return;}
