@@ -3086,17 +3086,17 @@ window.cqConfirmarEnvioAcopio=async function(rows,acId,dest){
      if(bad.length)throw new Error(bad.map(r=>r.p.obra+' · '+cqLinkNombre(r.x)+': '+r.error).join('\n'));
      const ids=new Set((ac.retiros||[]).map(r=>String(r.id)));
      ac.retiros=ac.retiros||[];
-     let base=Date.now()*1000+Math.floor(Math.random()*500);
+     let base=Date.now()*1000+Math.floor(Math.random()*500),retiroIds=[];
      lista.forEach(r=>{
        while(ids.has(String(base)))base++;
-       const id=base++;ids.add(String(id));
+       const id=base++;ids.add(String(id));retiroIds.push(String(id));
        const m=r.mat, t=Number(m.tcIndividual), comentario=[r.x.nota,r.p.obs].filter(Boolean).join(' · ');
        ac.retiros.push({id,matId:m.id,materialCode:String(m.cod||'').trim(),materialName:String(m.nom||'').trim(),materialUnidad:String(m.unidad||'').trim(),tcIndividual:Number.isFinite(t)&&t>0?t:null,qty:r.qty,obraIdx:r.obraIdx,gastosObraId:r.obra.id,obraHistorica:r.obra.label||r.obra.short||r.obra.id,fecha:cqLinkFecha(),subrubro:r.subrubro,comentario,cargarMateriales:!!dest.materiales,materialesSyncEstado:dest.materiales?'pendiente':'omitido',materialesSyncError:'',cargarGastos:!!dest.gastos,gastosSyncEstado:dest.gastos?'pendiente':'omitido',gastosSyncError:'',cargarPanol:false,panolSinPrecio:false,panolSyncEstado:'omitido',panolSyncError:'',createdAt:now,llegoObra:false,llegoObraAt:'',llegoObraPor:'',acopioSyncEstado:'ok',acopioSyncError:'',cqPedidoOrigen:r.source});
        r.x.cqAcopioLink={idAcopio:ac.id,nombre:ac.nombre||'Acopio',retiroId:id,fecha:now};
      });
      tx.set(ACOPIO_LINK_REF,{...ad,db:dbAc,updatedAt:now,updatedBy:'Solicitud de Pedidos'});
      tx.set(PED_REF,{pedidos:arr,updatedAt:now,clientRevision:rev,resetToken:RESET_TOKEN},{merge:true});
-     return {arr,acId:ac.id,nombre:ac.nombre||'Acopio',n:lista.length};
+     return {arr,acId:ac.id,nombre:ac.nombre||'Acopio',n:lista.length,retiroIds};
    });
    revisionLocal=rev;aplicandoRemoto=true;
    window.cqPedidosSetDesdeFirebase?.(result.arr);
@@ -4157,6 +4157,12 @@ html.cq-tablet-horizontal body .pedido-row-v37 .pedido-material small{
 .cq-link-candidate small{font-size:11px;font-weight:500}
 .cq-link-choose{border:0;background:#e0eee9;color:#166b55;border-radius:8px;padding:9px 10px;font-size:12px;font-weight:800;justify-self:start;cursor:pointer}
 .cq-link-relation{color:#147d60!important;font-weight:800}
+.cq-link-sync-progress{padding:15px;border:1px solid #d4e7db;border-radius:10px;background:#edf7f1;color:#204f3d;display:grid;gap:8px;font-size:13px;line-height:1.4}
+.cq-link-sync-progress strong{font-size:14px}
+.cq-link-sync-progress .cq-link-spinner{display:inline-block;border:3px solid #d0e5d9;border-top-color:#14796c;width:18px;height:18px;border-radius:50%;animation:cq-link-spin .9s linear infinite;margin-right:8px;vertical-align:middle}
+@keyframes cq-link-spin{to{transform:rotate(360deg)}}
+.cq-link-background-frame{position:absolute;left:-10000px;top:0;width:1px;height:1px;border:0;pointer-events:none}
+
 
 .cq-link-btn{border:0;border-radius:9px;padding:10px 12px;font-size:12px;font-weight:800;cursor:pointer;background:#e9efed;color:#304a40}
 .cq-link-btn.primary{background:#13796c;color:#fff}.cq-link-btn:disabled{opacity:.45;cursor:default}
@@ -4178,19 +4184,19 @@ html.cq-tablet-horizontal body .pedido-row-v37 .pedido-material small{
 <script id="cq-pedido-acopio-ui">
 (function(){
  const el=id=>document.getElementById(id);
- let rows=[],data=null,busy=false,token=0;
+ let rows=[],data=null,busy=false,token=0,envioConfirmado=null;
  const pesos=v=>'$'+Number(v||0).toLocaleString('es-AR',{maximumFractionDigits:0});
  const rowKey=r=>String(r.pid)+'::'+String(r.index);
  const dest=()=>({materiales:el('cq-link-mat').checked,gastos:el('cq-link-gas').checked});
  function lock(v){busy=v;['cq-link-x','cq-link-cancel','cq-link-acopio','cq-link-mat','cq-link-gas'].forEach(id=>el(id).disabled=v);el('cq-link-send').disabled=true;document.querySelectorAll('#cq-link-resumen input,#cq-link-resumen button').forEach(x=>x.disabled=v);}
  function err(msg){const box=el('cq-link-resumen');box.innerHTML='';const d=document.createElement('div');d.className='cq-link-error';d.textContent=String(msg);box.appendChild(d);}
- window.cqCerrarEnviarAcopio=function(){if(busy)return;token++;el('cq-pedido-acopio-modal').classList.remove('open');};
+ window.cqCerrarEnviarAcopio=function(){if(busy)return;token++;envioConfirmado=null;el('cq-pedido-acopio-modal').classList.remove('open');};
  window.cqAbrirEnviarAcopio=async function(){
    if(busy)return;
    rows=window.cqSeleccionAcopio?.()||[];
    if(!rows.length)return alert('Marcá al menos un ítem visible en Solicitudes.');
    if(typeof window.cqLeerAcopiosParaPedido!=='function')return alert('Esperá la conexión con Firebase.');
-   data=null;el('cq-link-saldo').style.display='none';const t=++token;
+   data=null;envioConfirmado=null;lock(false);el('cq-link-send').onclick=()=>window.cqEnviarAAcopio();el('cq-link-send').textContent='Confirmar envío';el('cq-link-saldo').style.display='none';const t=++token;
    el('cq-pedido-acopio-modal').classList.add('open');el('cq-link-send').disabled=true;
    el('cq-link-acopio').replaceChildren(new Option('Cargando acopios…',''));
    el('cq-link-resumen').textContent='Consultando el catálogo actual…';
@@ -4232,7 +4238,7 @@ html.cq-tablet-horizontal body .pedido-row-v37 .pedido-material small{
    input.addEventListener('input',render);render();
  }
  window.cqActualizarPreviewAcopio=function(){
-   el('cq-link-send').disabled=true;if(busy||!data)return;
+   el('cq-link-send').disabled=true;if(busy||!data||envioConfirmado)return;
    const id=el('cq-link-acopio').value,box=el('cq-link-resumen'),ac=data.acopios.find(a=>String(a.id)===id&&!a.archived);
    box.replaceChildren();el('cq-link-saldo').style.display=ac?'flex':'none';
    if(!id||!ac){box.textContent=rows.length+' ítem(s) marcados. Seleccioná un acopio.';return;}
@@ -4262,20 +4268,66 @@ html.cq-tablet-horizontal body .pedido-row-v37 .pedido-material small{
      el('cq-link-send').disabled=!!bad.length;el('cq-link-send').textContent='Confirmar envío ('+list.length+')';
    }catch(e){err(e.message||e);}
  };
+
+ function mostrarProgreso(msg,activo){
+   const box=el('cq-link-resumen');box.replaceChildren();
+   const panel=document.createElement('div');panel.className='cq-link-sync-progress';
+   const title=document.createElement('strong');
+   if(activo){const sp=document.createElement('span');sp.className='cq-link-spinner';title.appendChild(sp);}
+   title.appendChild(document.createTextNode(activo?'Acopio registrado · vinculando':'Envío registrado en Acopio'));panel.appendChild(title);
+   const info=document.createElement('div');info.id='cq-link-sync-msg';info.textContent=msg;panel.appendChild(info);box.appendChild(panel);return panel;
+ }
+ function vincularEnSegundoPlano(result){
+   return new Promise(resolve=>{
+     const url=new URL('acopio.html',location.href),id='cq_'+Date.now()+'_'+Math.random().toString(36).slice(2);
+     url.searchParams.set('cqPedidoAcopio',String(result.acId));url.searchParams.set('cqPedidoBridge',id);
+     const frame=document.createElement('iframe');frame.className='cq-link-background-frame';frame.setAttribute('aria-hidden','true');frame.tabIndex=-1;
+     let timer,done=false;
+     const terminar=(valor)=>{if(done)return;done=true;clearTimeout(timer);window.removeEventListener('message',recibir);frame.remove();resolve(valor);};
+     const esperar=(ms)=>{clearTimeout(timer);timer=setTimeout(()=>terminar({ok:false,mensaje:'No llegó la confirmación de Acopio a tiempo. Los retiros ya existen; reintentá solo los vínculos.'}),ms);};
+     const recibir=e=>{
+       if(e.origin!==location.origin||e.source!==frame.contentWindow||e.data?.cqPedidoBridge!==id||done)return;
+       const m=e.data;
+       if(m.tipo==='ready'){esperar(180000);frame.contentWindow.postMessage({cqPedidoBridge:id,tipo:'start',ids:result.retiroIds},location.origin);}
+       else if(m.tipo==='progreso'){esperar(180000);const info=el('cq-link-sync-msg');if(info)info.textContent='Procesando '+m.actual+' de '+m.total+' · '+m.material;}
+       else if(m.tipo==='done')terminar(m);
+     };
+     window.addEventListener('message',recibir);esperar(60000);frame.src=url.href;document.body.appendChild(frame);
+   });
+ }
+ async function completarEnvioConfirmado(result){
+   lock(true);el('cq-link-send').textContent='Vinculando…';
+   mostrarProgreso('Completando Materiales y Gastos en segundo plano. No cierres esta ventana hasta recibir la confirmación.',true);
+   let r;
+   try{r=await vincularEnSegundoPlano(result);}catch(e){r={ok:false,mensaje:e.message||String(e)};}
+   lock(false);
+   if(r.ok){
+     mostrarProgreso('✓ '+result.n+' retiro(s) y vínculos confirmados en '+result.nombre+'.',false);
+     el('cq-link-send').textContent='Listo';el('cq-link-send').disabled=false;el('cq-link-send').onclick=()=>window.cqCerrarEnviarAcopio();
+   }else{
+     const panel=mostrarProgreso(String(r.mensaje||'Vínculos pendientes')+' No vuelvas a enviar los ítems.',false);
+     const abrir=document.createElement('button');abrir.type='button';abrir.className='cq-link-btn';abrir.textContent='Abrir Acopio para completar';abrir.onclick=()=>{const u=new URL('acopio.html',location.href);u.searchParams.set('cqPedidoAcopio',String(result.acId));location.href=u.href;};panel.appendChild(abrir);
+     el('cq-link-send').textContent='Reintentar vínculos';el('cq-link-send').disabled=false;el('cq-link-send').onclick=()=>completarEnvioConfirmado(result);
+   }
+   // El alta ya fue confirmada. No permitir otra selección/envío en la misma ventana.
+   ['cq-link-acopio','cq-link-mat','cq-link-gas'].forEach(id=>el(id).disabled=true);
+ }
  window.cqEnviarAAcopio=async function(){
-   if(busy||el('cq-link-send').disabled)return;
+   if(busy||el('cq-link-send').disabled||envioConfirmado)return;
    const id=el('cq-link-acopio').value,d=dest();
    lock(true);el('cq-link-send').textContent='Confirmando en Firebase…';
    try{
      const result=await window.cqConfirmarEnvioAcopio(rows,id,d);
-     lock(false);window.cqCerrarEnviarAcopio();window.cqLimpiarSeleccionAcopio?.();
-     if(d.materiales||d.gastos){
-       // No repetir carga: el retiro ya está confirmado. Acopio completa los vínculos existentes.
-       alert(result.n+' ítem(s) registrados en '+result.nombre+'. Se abrirá Acopio para completar los vínculos seleccionados.');
-       const url=new URL('acopio.html',location.href);url.searchParams.set('cqPedidoAcopio',String(result.acId));location.href=url.href;
-     }else alert(result.n+' ítem(s) registrados en '+result.nombre+'.');
+     envioConfirmado=result;window.cqLimpiarSeleccionAcopio?.();
+     if(d.materiales||d.gastos)await completarEnvioConfirmado(result);
+     else{
+       lock(false);mostrarProgreso('✓ '+result.n+' ítem(s) registrados en '+result.nombre+'.',false);
+       el('cq-link-send').textContent='Listo';el('cq-link-send').disabled=false;el('cq-link-send').onclick=()=>window.cqCerrarEnviarAcopio();
+       ['cq-link-acopio','cq-link-mat','cq-link-gas'].forEach(id=>el(id).disabled=true);
+     }
    }catch(e){lock(false);err('No se pudo confirmar el envío: '+(e.message||e)+'\nRevisá el motivo. No repitas la carga sin verificar.');el('cq-link-send').textContent='Confirmar envío';}
  };
+
 })();
 </script>
 
