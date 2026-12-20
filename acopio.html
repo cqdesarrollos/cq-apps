@@ -8424,6 +8424,7 @@ async function cqAutoRepararMaterialesFaltantesActual(){
 
   var faltantes=(Array.isArray(a.retiros)?a.retiros:[]).filter(function(r){
     if(!cqRetiroDebeIrAMateriales(r,a))return false;
+    if(r.cqPedidoOrigen&&r.materialesSyncEstado!=='ok')return false;
     // Si Materiales está deshabilitado para esta obra desde Gastos, no recrear
     // automáticamente una integración faltante. El histórico existente no se borra.
     if(r.gastosObraId && !obraGastosPermiteMaterialesAcopio(r.gastosObraId))return false;
@@ -10164,6 +10165,7 @@ async function cqReconciliarIntegracionesRecientes(){
   try{
     var now=Date.now();
     var recientes=(a.retiros||[]).filter(function(r){
+      if(r.cqPedidoOrigen)return false;
       var t=Date.parse(r.createdAt||'');
       if(!(t && now-t<6*60*60*1000))return false;
       // Sólo reconciliar retiros que realmente quedaron pendientes o con error.
@@ -16865,12 +16867,12 @@ document.addEventListener('click',function(e){
 
       <div class="fld" style="margin-bottom:6px"><label>Carga de datos</label>
         <div class="cq-mass-cols">
-          <div class="cq-mass-col"><label>Código</label><textarea id="cq-mass-codigos" spellcheck="false" placeholder="MAT-001\nMAT-002\nMAT-003" oninput="cqPreviewCargaMasivaRetiros()"></textarea></div>
-          <div class="cq-mass-col"><label>Material</label><textarea id="cq-mass-materiales" spellcheck="false" placeholder="Cemento\nArena\nHierro" oninput="cqPreviewCargaMasivaRetiros()"></textarea></div>
+          <div class="cq-mass-col"><label>Código (opcional)</label><textarea id="cq-mass-codigos" spellcheck="false" placeholder="MAT-001\nMAT-002\nMAT-003" oninput="cqPreviewCargaMasivaRetiros()"></textarea></div>
+          <div class="cq-mass-col"><label>Descripción (opcional)</label><textarea id="cq-mass-materiales" spellcheck="false" placeholder="Cemento\nArena\nHierro" oninput="cqPreviewCargaMasivaRetiros()"></textarea></div>
           <div class="cq-mass-col"><label>Cantidad</label><textarea id="cq-mass-cantidades" spellcheck="false" inputmode="decimal" placeholder="10\n5\n20" oninput="cqPreviewCargaMasivaRetiros()"></textarea></div>
         </div>
       </div>
-      <div class="cq-mass-help">Pegá cada columna desde Excel o Sheets. La fila 1 de Código se combina con la fila 1 de Material y Cantidad, y así sucesivamente. Si elegís varias obras, <b>la misma carga completa se registra en cada una</b>.</div>
+      <div class="cq-mass-help">Pegá <b>Código o Material</b> (una sola columna es suficiente) y Cantidad. Si completás ambas, deben corresponder al mismo artículo. La fila 1 de cada columna se combina con la fila 1 de Cantidad, y así sucesivamente. Si elegís varias obras, <b>la misma carga completa se registra en cada una</b>.</div>
       <div id="cq-mass-count" class="cq-mass-count">0 filas</div>
       <div id="cq-mass-preview" class="cq-mass-preview" style="display:none"></div>
     </div>
@@ -16922,57 +16924,64 @@ document.addEventListener('click',function(e){
     }else if(v.indexOf(',')>=0){v=v.replace(',','.');}
     return Number(v);
   }
-  function matsIndex(){
-    var mats=typeof getAllMats==='function'?(getAllMats()||[]):[];
-    var cod={},nom={};
-    mats.forEach(function(m){var c=norm(m.cod),n=norm(m.nom);if(c&&!cod[c])cod[c]=m;if(n&&!nom[n])nom[n]=m;});
-    // 902001103 pertenece exclusivamente al CODO DURATOP 45° HH 63MM.
-    // Si alguna versión vieja dejó el mismo código en "Adicional de 100 cm",
-    // la carga masiva nunca debe tomar el primer duplicado por orden del catálogo.
-    var codoReservado=mats.find(function(m){return m&&cqEsCodoDuratop45HH63NombreAcopio(m.nom||'');});
-    if(codoReservado)cod[norm(CQ_CODO_DURATOP_45_63_CODIGO)]=codoReservado;
-    var weberReservado=mats.find(function(m){return m&&cqEsWeberMembranaNombreAcopio(m.nom||'');});
-    if(weberReservado)cod[norm(CQ_WEBER_MEMBRANA_CODIGO)]=weberReservado;
-    return {cod:cod,nom:nom};
-  }
   function lineas(id){
     var el=document.getElementById(id),raw=el?el.value:'';
     var a=String(raw).replace(/\r/g,'').split('\n');
     while(a.length && String(a[a.length-1]).trim()==='')a.pop();
     return a;
   }
+
+function cqResolverMaterialAcopio(ac, codigo, nombre, cantidad, subrubros){
+  const norm=v=>String(v??'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ');
+  const c=norm(codigo), n=norm(nombre), mats=Array.isArray(ac?.mats)?ac.mats.filter(Boolean):[];
+  const err=error=>({error,mat:null,subrubro:''});
+  if(!c&&!n)return err('Ingresá código o descripción');
+  if(!Number.isFinite(cantidad)||cantidad===0)return err('Cantidad inválida');
+  // Los códigos reservados no deben vincularse a una ficha histórica equivocada.
+  const codigoSeguro=m=>{
+    const cod=norm(m.cod), nom=norm(m.nom);
+    if(cod==='902001103'&&!(nom.includes('codo')&&nom.includes('duratop')&&nom.includes('45')&&nom.includes('63')))return '';
+    if(cod==='3309301312'&&nom!=='weber membrana liquida techos pu x 20 kg bco')return '';
+    return cod;
+  };
+  const porCodigo=c?mats.filter(m=>codigoSeguro(m)===c):mats;
+  const porNombre=n?mats.filter(m=>norm(m.nom)===n):mats;
+  if(c&&!porCodigo.length)return err('Código no encontrado en Materiales de este acopio');
+  if(n&&!porNombre.length)return err('Descripción no encontrada en Materiales de este acopio');
+  let coincidencias=porCodigo.filter(m=>porNombre.includes(m));
+  if(!coincidencias.length)return err('Código y descripción no corresponden al mismo material');
+  const saldo=m=>Math.max(0,(Number(m.cantidadTotal)||0)-(ac.retiros||[]).filter(r=>String(r.matId)===String(m.id)).reduce((t,r)=>t+(Number(r.qty)||0),0));
+  if(coincidencias.length>1&&cantidad>0&&new Set(coincidencias.map(m=>norm(m.nom)+'|'+codigoSeguro(m))).size===1){
+    // Solo reducir partidas si exactamente una tiene stock suficiente.
+    const disponibles=coincidencias.filter(m=>m.controlStock!=='limitado'||saldo(m)>=cantidad-0.000001);
+    if(disponibles.length===1)coincidencias=disponibles;
+  }
+  if(coincidencias.length!==1)return err('Coincidencia ambigua: varias fichas o partidas. Identificá el material individualmente');
+  const mat=coincidencias[0];
+  if(!codigoSeguro(mat)&&norm(mat.cod))return err('Código reservado incorrecto en la ficha de Materiales');
+  if(mat.id==null||!norm(mat.nom))return err('Ficha de Materiales incompleta');
+  if(cantidad>0&&mat.controlStock==='limitado'&&cantidad>saldo(mat)+0.000001)return err('Stock insuficiente. Disponible: '+saldo(mat));
+  const cat=String(mat.cat||'').trim();
+  const sub=(subrubros||[]).find(s=>norm(s)===norm(cat));
+  if(!cat||!sub)return err(cat?'Subrubro no vigente: corregilo en Materiales':'Sin subrubro: asignalo en Materiales');
+  return {mat,subrubro:sub,error:''};
+}
+
   function parse(){
     var codes=lineas('cq-mass-codigos'), names=lineas('cq-mass-materiales'), qtys=lineas('cq-mass-cantidades');
-    var n=Math.max(codes.length,names.length,qtys.length),idx=matsIndex(),out=[];
+    var n=Math.max(codes.length,names.length,qtys.length),out=[],ac=getAcopio();
     var validos=typeof subrubrosMaterialesAcopio==='function'?subrubrosMaterialesAcopio():[];
     for(var i=0;i<n;i++){
       var code=String(codes[i]||'').trim(),name=String(names[i]||'').trim(),qtxt=String(qtys[i]||'').trim();
       if(!code&&!name&&!qtxt)continue;
-      if(i===0 && /codigo|código/i.test(code) && /material/i.test(name) && /cantidad/i.test(qtxt))continue;
-      var byCode=code?idx.cod[norm(code)]:null,byName=name?idx.nom[norm(name)]:null,mat=(name&&byName)?byName:(byCode||byName||null),qty=num(qtxt),error='';
-      if(!mat)error='Material no encontrado';
-      else if(!Number.isFinite(qty)||qty===0)error='Cantidad inválida';
-      else if(byCode&&byName&&Number(byCode.id)!==Number(byName.id))error='Código y material no coinciden';
-      // Si el mismo artículo tiene partidas a distintos TC, nunca tomar una al azar.
-      if(!error){
-        var partidas=getAllMats().filter(function(m){
-          return code?norm(m.cod)===norm(code)&&(!name||norm(m.nom)===norm(name)):norm(m.nom)===norm(name);
-        });
-        if(partidas.length>1&&new Set(partidas.map(function(m){return cqTCMovimiento(getAcopio(),m);})).size>1){
-          var disponibles=qty>0?partidas.filter(function(m){return m.controlStock!=='limitado'||cqMaterialSaldoCantidad(m)>0.000001;}):partidas;
-          if(disponibles.length===1)mat=disponibles[0];
-          else error='Varias partidas con distinto TC: registrá el retiro individualmente';
-        }
-      }
-      // La solapa Materiales del acopio actual es la única fuente de clasificación.
-      // Resolver después de elegir la partida, nunca desde el historial ni un selector global.
-      var cat=String(mat&&mat.cat||'').trim();
-      var sub=cat?validos.find(function(x){return norm(x)===norm(cat);})||'':'';
-      if(!error&&!sub){
-        error=cat?'Subrubro no vigente: corregilo en Materiales':'Sin subrubro: asignalo en Materiales';
-      }
-      out.push({line:i+1,code:code,name:name,qty:qty,mat:mat,subrubro:sub,error:error});
+      if(i===0 && (!code||/^(codigo|código|cod)$/i.test(code)) && (!name||/^(material|art[ií]culo|descripci[oó]n)$/i.test(name)) && /^cantidad$/i.test(qtxt))continue;
+      var qty=num(qtxt),r=cqResolverMaterialAcopio(ac,code,name,qty,validos);
+      out.push({line:i+1,code:code,name:name,qty:qty,mat:r.mat,subrubro:r.subrubro,error:r.error});
     }
+    // Validar el total acumulado por material en TODAS las obras elegidas.
+    var totales=new Map(),obras=Math.max(1,obrasSeleccionadas().length);
+    out.forEach(r=>{if(!r.error&&r.mat.controlStock==='limitado'){const k=String(r.mat.id);totales.set(k,(totales.get(k)||0)+r.qty*obras);}});
+    out.forEach(r=>{if(!r.error&&r.mat.controlStock==='limitado'&&(totales.get(String(r.mat.id))||0)>cqMaterialSaldoCantidad(r.mat)+0.000001)r.error='Stock insuficiente para el total de filas y obras';});
     return out;
   }
   function obrasSeleccionadas(){
@@ -17044,7 +17053,7 @@ document.addEventListener('click',function(e){
     var indices=obrasSeleccionadas();
     var destinos=cqMassActualizarDestinos();
     if(!indices.length){alert('Seleccioná al menos una obra.');return;}
-    var rows=parse();if(!rows.length){alert('Cargá al menos una fila con Código, Material y Cantidad.');return;}
+    var rows=parse();if(!rows.length){alert('Cargá al menos una fila con Código o Descripción, y Cantidad.');return;}
     if(destinos.cargarPanol&&rows.some(function(r){return r.qty<0;})){alert('Registrá las devoluciones de Pañol individualmente para validar el stock disponible de cada producto.');return;}
     var bad=rows.filter(function(r){return r.error;});
     if(bad.length){
@@ -17754,6 +17763,93 @@ document.addEventListener('cq-acopio-datos-confirmados',function(){
  function abrir(){if(!window.__cqAcopioInicialConfirmado)return;var a=(DB.acopios||[]).find(function(x){return String(x.id)===id;});if(!a)return;abrirAcopio(a.id);var b=document.getElementById('cq-reparar-materiales-btn');if(b){b.scrollIntoView({block:'center'});b.focus();} }
  document.addEventListener('cq-acopio-datos-confirmados',function(){setTimeout(abrir,300);},{once:true});if(window.__cqAcopioInicialConfirmado)setTimeout(abrir,300);
 })();</script>
+
+<style>
+#cq-pedido-sync-overlay{position:fixed;inset:0;background:#18372b99;z-index:99999;display:none;align-items:center;justify-content:center;padding:18px}
+#cq-pedido-sync-overlay.open{display:flex}
+#cq-pedido-sync-overlay>div{background:white;color:#20392e;width:min(440px,100%);border-radius:15px;padding:20px;box-shadow:0 10px 35px #13282255}
+#cq-pedido-sync-overlay strong{display:block;font-size:17px;margin-bottom:10px}
+#cq-pedido-sync-overlay p{font-size:13px;line-height:1.4}
+#cq-pedido-sync-overlay button{margin-top:10px;border:0;border-radius:8px;padding:9px 12px;color:white;background:#13796c;font-weight:800}
+</style>
+<div id="cq-pedido-sync-overlay" role="dialog" aria-modal="true"><div><strong>Vínculos de Solicitud de Pedidos</strong><p id="cq-pedido-sync-info" aria-live="polite"></p><button id="cq-pedido-sync-close" style="display:none" onclick="document.getElementById('cq-pedido-sync-overlay').classList.remove('open')">Continuar en Acopio</button> <button id="cq-pedido-sync-back" style="display:none" onclick="location.href='solicitud_de_pedidos.html'">Volver a Solicitudes</button></div></div>
+<script id="cq-pedido-acopio-auto-sync">
+(function(){
+ var procesando=false,requested=new URLSearchParams(location.search).get('cqPedidoAcopio'),ultimos=new Map();
+ var el=id=>document.getElementById(id);
+ function pendientes(a){return (a.retiros||[]).filter(r=>r.cqPedidoOrigen&&((r.cargarMateriales===true&&r.materialesSyncEstado!=='ok')||(r.cargarGastos!==false&&r.gastosSyncEstado!=='ok')));}
+ async function completar(){
+   if(procesando||!window.__cqAcopioInicialConfirmado||!window._cqFirebaseReady||!getAcopio())return;
+   var a=getAcopio(),lista=pendientes(a).filter(r=>Date.now()-(ultimos.get(String(r.id))||0)>10000);
+   if(!lista.length)return;
+   if(cqReconciliandoIntegraciones||cqAutoReparandoMaterialesAcopio){setTimeout(completar,800);return;}
+   procesando=true;cqReconciliandoIntegraciones=true; // No superponer la reconciliación legacy.
+   el('cq-pedido-sync-overlay').classList.add('open');el('cq-pedido-sync-close').style.display='none';el('cq-pedido-sync-back').style.display='none';
+   var fallos=0;
+   try{
+     await cargarConfigGastosAcopio();
+     for(var i=0;i<lista.length;i++){
+       var r=(getAcopio()?.retiros||[]).find(x=>String(x.id)===String(lista[i].id));if(!r){fallos++;continue;}ultimos.set(String(r.id),Date.now());
+       el('cq-pedido-sync-info').textContent='Completando vínculos '+(i+1)+' de '+lista.length+' · '+r.materialName;
+       if(String(getAcopio()?.id)!==String(a.id))throw new Error('El acopio cambió durante la sincronización.');
+       var key=String(a.id)+'::'+String(r.id);
+       // El alta ya existe en Firebase, confirmada por la transacción de Solicitudes.
+       // Reutilizar las integraciones originales, conservando los estados en el objeto
+       // ACTUAL de DB (saveToFirebase puede reconstruir DB durante cada operación).
+       if(cqIntegracionesRetiroPromesas.has(key))await cqIntegracionesRetiroPromesas.get(key);
+       if(cqIntegracionesRetiroEnCurso.has(key)){fallos++;continue;}
+       cqIntegracionesRetiroEnCurso.add(key);
+       var fuenteOk=false;
+       try{
+         fuenteOk=await cqVerificarRetiroEnAcopioRemoto(a.id,r.id);
+         if(!fuenteOk)throw new Error('El retiro ya no existe en Acopio remoto');
+         var estados={acopioSyncEstado:'ok',acopioSyncError:''};
+         for(var destino of ['materiales','gastos']){
+           if(destino==='materiales'&&(!r.cargarMateriales||r.materialesSyncEstado==='ok'))continue;
+           if(destino==='gastos'&&(r.cargarGastos===false||r.gastosSyncEstado==='ok'))continue;
+           var estadoKey=destino+'SyncEstado',errorKey=destino+'SyncError';
+           try{
+             if(destino==='materiales'&&!obraGastosPermiteMaterialesAcopio(r.gastosObraId))throw new Error('Materiales deshabilitado para esta obra');
+             if(destino==='materiales')await cqSincronizarDestinoConReintento('Materiales',()=>sincronizarRetiroConMateriales(r,true),r,key);
+             else await cqSincronizarDestinoConReintento('Gastos',()=>sincronizarRetiroConGastos(r,true),r,key);
+             estados[estadoKey]='ok';estados[errorKey]='';
+           }catch(e){estados[estadoKey]='error';estados[errorKey]=String(e.message||e);}
+         }
+         var vivo=(getAcopio()?.retiros||[]).find(x=>String(x.id)===String(r.id));
+         if(!vivo)throw new Error('El retiro ya no está en el acopio actual');
+         Object.assign(vivo,estados);
+         persist();
+         await cqConfirmarFuenteConSyncOriginal(a.id,vivo,true);
+         // Confirmar el estado leído de la fuente, no una referencia ya reemplazada.
+         var final=(getAcopio()?.retiros||[]).find(x=>String(x.id)===String(r.id))||vivo;
+         if((final.cargarMateriales&&final.materialesSyncEstado!=='ok')||(final.cargarGastos!==false&&final.gastosSyncEstado!=='ok'))fallos++;
+       }catch(e){
+         fallos++;
+         console.warn('Solicitud de Pedidos: vínculo pendiente',e);
+       }finally{cqIntegracionesRetiroEnCurso.delete(key);}
+     }
+     el('cq-pedido-sync-info').textContent=fallos?'Los retiros ya están registrados. '+fallos+' vínculo(s) pendientes o con error. Revisá los indicadores del historial; no vuelvas a cargar la solicitud.':'✓ '+lista.length+' retiro(s) vinculados correctamente.';
+   }catch(e){el('cq-pedido-sync-info').textContent='Los retiros ya fueron enviados a Acopio. No se completaron todos los vínculos: '+(e.message||e)+'. No repitas la carga.';}
+   finally{
+     cqReconciliandoIntegraciones=false;procesando=false;
+     el('cq-pedido-sync-close').style.display='inline-block';el('cq-pedido-sync-back').style.display='inline-block';
+     try{renderRetirarHistorial();}catch(e){}
+   }
+ }
+ // Excluir los nuevos registros de reparación automática paralela: el proceso secuencial anterior
+ // es el responsable hasta que la integración quede confirmada.
+ var abrirPrev=window.abrirAcopio;
+ window.abrirAcopio=function(id){var val=abrirPrev.apply(this,arguments);if(!procesando)setTimeout(completar,350);return val;};
+ function entrada(){
+   if(!requested||!window.__cqAcopioInicialConfirmado)return;
+   var a=(DB.acopios||[]).find(x=>String(x.id)===String(requested));requested=null;
+   if(a)window.abrirAcopio(a.id);
+ }
+ document.addEventListener('cq-acopio-datos-confirmados',entrada,{once:true});
+ if(window.__cqAcopioInicialConfirmado)entrada();
+})();
+</script>
+
 </body>
 </html>
 
