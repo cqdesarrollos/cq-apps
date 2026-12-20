@@ -4292,6 +4292,7 @@ var DB_KEY='acopio_cq_v3';
 var FIRESTORE_COLLECTION='acopio_cq';
 var FIRESTORE_DOC_ID='acopio_cq_compartido_v3';
 var firebaseSaving=false;
+var cqBajaFuenteBloqueada=false;
 var saveTimer=null;
 // CQ 23/08/2026 — protección de cuota: backoff progresivo ante errores Firebase.
 var cqFirebaseRetryMs=1000;
@@ -4481,6 +4482,14 @@ function cqReponerRetirosNuevosEnDB(db){
     var p=k.split('::'),acId=p[0],rId=p.slice(1).join('::');
     var info=cqRetirosNuevosProtegidos[k]||{},ret=info.retiro;
     if(!ret)return;
+    var marca=(db.cqBajasRetirosCompartidas||{})[k];
+    // La baja confirmada por OTRO dispositivo prevalece sobre la protección
+    // temporal de altas. Evitar un ciclo infinito de reponer y volver a quitar.
+    if(marca?.deleted===true){
+      delete cqRetirosNuevosProtegidos[k];
+      cqGuardarRetirosNuevosProtegidos();
+      return;
+    }
     var ac=db.acopios.find(function(a){return String(a&&a.id)===String(acId);});
     if(!ac)return;
     if(!Array.isArray(ac.retiros))ac.retiros=[];
@@ -5248,7 +5257,8 @@ function persist(){
   scheduleFirebaseSave();
 }
 function scheduleFirebaseSave(){
-  clearTimeout(saveTimer);
+  clearTimeout(saveTimer);saveTimer=null;
+  if(cqBajaFuenteBloqueada){saveRequested=true;cqAcopioAvisarLocal();return;}
   if(!window._cqFirebaseReady||!window._cqFirebase){
     saveRequested=true;
     cqAcopioAvisarLocal();
@@ -5262,6 +5272,7 @@ function scheduleFirebaseSave(){
   },300);
 }
 async function saveToFirebase(){
+  if(cqBajaFuenteBloqueada){saveRequested=true;return;}
   if(!cqAcopioPrincipalConfirmado){
     saveRequested=true;
     return;
@@ -5477,7 +5488,7 @@ async function saveToFirebase(){
     cqAcopioAvisarLocal();
 
     // Si algo cambió durante la escritura o quedó pendiente, volver a guardar.
-    if(localDirty || saveRequested){
+    if((localDirty || saveRequested)&&!cqBajaFuenteBloqueada){
       clearTimeout(saveTimer);
       var espera=cqFirebaseRetryMs;
       saveTimer=setTimeout(function(){
@@ -5752,6 +5763,9 @@ async function loadFromFirebase(){
         marcarAcopioDirty();
         saveRequested=true;
       }
+      var bajasInicio=cqAplicarTombstonesRetiros(DB);
+      DB=bajasInicio.db;
+      if(bajasInicio.encontro){marcarAcopioDirty();saveRequested=true;}
       cqGuardarLocalSeguro();
       lastSyncedAt=snap.data().updatedAt||null;
       guardarBaseAcopio(lastSyncedAt);
@@ -5805,7 +5819,8 @@ function listenFirebase(){
   var f=window._cqFirebase;
   firebaseUnsub=f.onSnapshot(f.doc(f.db,FIRESTORE_COLLECTION,FIRESTORE_DOC_ID),function(snap){
     // No permitir que el cache offline reemplace una version confirmada por el servidor.
-    if(snap.metadata && snap.metadata.fromCache)return;
+    if(snap.metadata && (snap.metadata.fromCache||snap.metadata.hasPendingWrites))return;
+    if(cqBajaFuenteBloqueada)return;
     if(Date.now()<suppressRemoteUntil)return;
 
     // Nunca adoptar remoto si hay una edición/retiro local pendiente o una escritura en curso.
@@ -8422,7 +8437,7 @@ function cqProgramarAutoReparacionMaterialesAcopio(){
 // Es un upsert por integrationId: no vuelve a descontar stock ni duplica retiros.
 async function cqAutoRepararMaterialesFaltantesActual(){
   if(!window.__cqAcopioInicialConfirmado)return;
-  if(cqAutoReparandoMaterialesAcopio)return;
+  if(cqAutoReparandoMaterialesAcopio||cqBajaEnCurso)return;
   if(!window._cqFirebaseReady||!window._cqFirebase)return;
   if(materialesIntegradosAcopio===null||materialesVerificacionErrorAcopio)return;
 
@@ -8448,6 +8463,7 @@ async function cqAutoRepararMaterialesFaltantesActual(){
   try{
     for(var i=0;i<faltantes.length;i++){
       var r=faltantes[i];
+      if(cqBajaEnCurso||cqIntegracionesRetiroCanceladas.has(String(a.id)+'::'+String(r.id)))continue;
       try{
         r.materialesSyncEstado='sincronizando';
         r.materialesSyncError='';
@@ -10175,7 +10191,7 @@ var cqReconciliandoIntegraciones=false;
 var cqUltimoReintentoIntegracion={};
 async function cqReconciliarIntegracionesRecientes(){
   if(!window.__cqAcopioInicialConfirmado)return;
-  if(cqReconciliandoIntegraciones||!window._cqFirebaseReady||!window._cqFirebase)return;
+  if(cqReconciliandoIntegraciones||cqBajaEnCurso||!window._cqFirebaseReady||!window._cqFirebase)return;
   var a=getAcopio();if(!a)return;
   cqReconciliandoIntegraciones=true;
   try{
@@ -10192,7 +10208,7 @@ async function cqReconciliarIntegracionesRecientes(){
     });
     for(var i=0;i<recientes.length;i++){
       var r=recientes[i],key=String(a.id)+'::'+String(r.id);
-      if(cqIntegracionesRetiroCanceladas.has(key))continue;
+      if(cqBajaEnCurso||cqIntegracionesRetiroCanceladas.has(key))continue;
       if(now-Number(cqUltimoReintentoIntegracion[key]||0)<12000)continue;
       var necesita=false;
       var matOk=true,gasOk=true;
@@ -10213,7 +10229,7 @@ async function cqReconciliarIntegracionesRecientes(){
       try{
         if(r.cargarGastos!==false){gasOk=await cqVerificarGastoRetiroReal(r,true);if(!gasOk)necesita=true;}
       }catch(e){gasOk=false;}
-      if(!necesita)continue;
+      if(!necesita||cqBajaEnCurso||cqIntegracionesRetiroCanceladas.has(key))continue;
       cqUltimoReintentoIntegracion[key]=Date.now();
       if(cqRetiroDebeIrAMateriales(r,a) && !matOk){
         try{await sincronizarRetiroConMateriales(r,true);r.materialesSyncEstado='ok';r.materialesSyncError='';}
@@ -12727,29 +12743,73 @@ function cqBajaComenzarReloj(){
 }
 // La baja de todos los IDs se confirma con una única transacción sobre el documento fuente.
 // Jamás reemplaza el catálogo ni los otros retiros con una copia atrasada.
+async function cqLeerFuenteBajaServidor(f,ref){
+ // Una lectura de transacción consulta el estado real de Firestore, sin la
+ // capa local de escrituras pendientes que puede acompañar getDocFromServer.
+ return f.runTransaction(f.db,async tx=>{
+   var snap=await tx.get(ref);
+   if(!snap.exists()||!Array.isArray(snap.data()?.db?.acopios))throw new Error('No se pudo verificar la fuente en Firebase');
+   return snap.data();
+ });
+}
 async function cqBorrarFuenteRetirosLote(acopioId,retiros){
  var f=window._cqFirebase;if(!f||!window._cqFirebaseReady)throw new Error('Firebase no disponible');
  var ids=new Set(retiros.map(r=>String(r.id))),ref=f.doc(f.db,FIRESTORE_COLLECTION,FIRESTORE_DOC_ID);
- if(!await cqEsperarFirebaseAcopioLibre(12000))throw new Error('Acopio todavía tiene una escritura en curso. Reintentá.');
- var eliminados=await f.runTransaction(f.db,async tx=>{
-   var snap=await tx.get(ref);if(!snap.exists()||!snap.data()?.db)throw new Error('No se pudo leer Acopio en Firebase');
-   var datos=snap.data(),db=JSON.parse(JSON.stringify(datos.db)),ac=(db.acopios||[]).find(x=>String(x.id)===String(acopioId));
-   var anteriores=ac?.retiros||[],siguientes=anteriores.filter(r=>!ids.has(String(r.id)));
-   var marcasAntes=JSON.stringify(db.cqBajasRetirosCompartidas||{});
-   db=cqFusionarBajasRetiros(db,DB);
-   ids.forEach(id=>cqMarcarBajaCompartida(db,cqTombstoneKey(acopioId,id),true));
-   if(ac)ac.retiros=siguientes;
-   if(anteriores.length!==siguientes.length||marcasAntes!==JSON.stringify(db.cqBajasRetirosCompartidas||{})){
-     tx.set(ref,{...datos,db,updatedAt:new Date().toISOString(),updatedBy:window._cqUsuarioActual||'Acopio'});
+ var eliminadosTotales=0;
+ cqBajaFuenteBloqueada=true;
+ try{
+   if(saveTimer){clearTimeout(saveTimer);saveTimer=null;saveRequested=true;}
+   if(!await cqEsperarFirebaseAcopioLibre(12000))throw new Error('Acopio todavía tiene una escritura en curso. Reintentá.');
+   // La fuente ya confirmada es autoritativa: nunca publicar una copia local
+   // completa para borrar. Cada intento filtra ÚNICAMENTE los mismos IDs.
+   for(var intento=0;intento<5;intento++){
+     var resultado=await f.runTransaction(f.db,async tx=>{
+       var snap=await tx.get(ref);
+       if(!snap.exists()||!Array.isArray(snap.data()?.db?.acopios))throw new Error('No se pudo leer Acopio en Firebase');
+       var datos=snap.data(),db=JSON.parse(JSON.stringify(datos.db));
+       var ac=db.acopios.find(x=>String(x.id)===String(acopioId));
+       var anteriores=ac?.retiros||[],siguientes=anteriores.filter(r=>!ids.has(String(r.id)));
+       var marcasAntes=JSON.stringify(db.cqBajasRetirosCompartidas||{});
+       // No publicar marcas locales ajenas a este lote.
+       ids.forEach(id=>cqMarcarBajaCompartida(db,cqTombstoneKey(acopioId,id),true));
+       if(ac)ac.retiros=siguientes;
+       var escribio=anteriores.length!==siguientes.length||marcasAntes!==JSON.stringify(db.cqBajasRetirosCompartidas||{});
+       if(escribio)tx.set(ref,{...datos,db,updatedAt:new Date().toISOString(),updatedBy:window._cqUsuarioActual||'Acopio'});
+       return {eliminados:anteriores.length-siguientes.length,escribio,datos};
+     });
+     eliminadosTotales+=resultado.eliminados;
+     // Si la transacción no necesitó modificar nada, su lectura confirma por
+     // sí sola la ausencia: no repetir una consulta en el cierre normal.
+     var datos=resultado.escribio?await cqLeerFuenteBajaServidor(f,ref):resultado.datos;
+     var ac=datos.db.acopios.find(x=>String(x.id)===String(acopioId));
+     var siguen=(ac?.retiros||[]).filter(r=>ids.has(String(r.id)));
+     var faltanMarcas=[...ids].some(id=>datos.db.cqBajasRetirosCompartidas?.[cqTombstoneKey(acopioId,id)]?.deleted!==true);
+     if(!siguen.length&&!faltanMarcas){
+       // Si otro equipo publicó cambios legítimos, incorporar la fuente actual
+       // únicamente cuando no hay ediciones locales por confirmar.
+       if(!localDirty&&!saveRequested){
+         var backups=DB.backups||[];
+         DB=cqFusionarBajasRetiros(sanitizeDB(JSON.parse(JSON.stringify(datos.db))),DB);
+         DB.backups=backups;
+         lastSyncedAt=datos.updatedAt||null;guardarBaseAcopio(lastSyncedAt);suppressRemoteUntil=0;
+       }else{
+         DB=cqFusionarBajasRetiros(DB,datos.db);
+       }
+       DB=cqAplicarTombstonesRetiros(DB).db;cqGuardarLocalSeguro();
+       return eliminadosTotales;
+     }
+     // Un cliente anterior puede haber escrito una copia atrasada durante la
+     // confirmación. Repetir la baja de los mismos IDs, no abortar al primer caso.
+     if(intento<4){
+       cqBajaOverlay('Confirmando baja','Se detectó una sincronización simultánea. Reconfirmando los '+ids.size+' retiro(s) seleccionados…',false,false);
+       await new Promise(resolve=>setTimeout(resolve,180*(intento+1)));
+     }
    }
-   return anteriores.length-siguientes.length;
- });
- var snap=await f.getDocFromServer(ref);
- if(!snap.exists()||!snap.data()?.db)throw new Error('No se pudo verificar la fuente');
- var ac=(snap.data().db.acopios||[]).find(x=>String(x.id)===String(acopioId));
- if((ac?.retiros||[]).some(r=>ids.has(String(r.id))))throw new Error('Uno o más retiros aún existen en Firebase');
- DB=cqAplicarTombstonesRetiros(cqFusionarBajasRetiros(DB,snap.data().db)).db;cqGuardarLocalSeguro();
- return eliminados;
+   throw new Error('Otra sesión sigue republicando retiros eliminados. Actualizá las demás pestañas de Acopio y reintentá la baja pendiente.');
+ }finally{
+   cqBajaFuenteBloqueada=false;
+   if(localDirty||saveRequested)scheduleFirebaseSave();
+ }
 }
 async function cqEjecutarBajaLote(lote){
  if(cqBajaEnCurso||!lote)return;
@@ -12762,26 +12822,37 @@ async function cqEjecutarBajaLote(lote){
  cqBajaOverlay('Eliminando '+total+' retiro(s)','Confirmando la baja de todos los retiros en Acopio…',false,false);
  try{
    // Cancelar todas las integraciones primero y esperar altas ya iniciadas.
-   for(var r of lote.retiros){
-     var key=lote.acopioId+'::'+String(r.id);
-     cqIntegracionesRetiroCanceladas.add(key);
-     var previa=cqIntegracionesRetiroPromesas.get(key);if(previa)try{await previa;}catch(e){}
+   lote.retiros.forEach(r=>cqIntegracionesRetiroCanceladas.add(lote.acopioId+'::'+String(r.id)));
+   await Promise.allSettled(lote.retiros.map(r=>cqIntegracionesRetiroPromesas.get(lote.acopioId+'::'+String(r.id))).filter(Boolean));
+   // Las reparaciones legacy pueden haber capturado un retiro antes de la baja.
+   // Esperar sólo a que terminen, sin bloquear su mecanismo de guardado.
+   var esperaInicio=Date.now();
+   while((cqAutoReparandoMaterialesAcopio||cqReconciliandoIntegraciones)&&Date.now()-esperaInicio<12000){
+     await new Promise(resolve=>setTimeout(resolve,100));
    }
+   if(cqAutoReparandoMaterialesAcopio||cqReconciliandoIntegraciones)throw new Error('Todavía se están completando vínculos de Acopio. Reintentá en unos segundos.');
    await cqBorrarFuenteRetirosLote(lote.acopioId,lote.retiros);
-   for(var i=0;i<total;i++){
-     var r=lote.retiros[i];
-     cqBajaOverlay('Eliminando '+total+' retiro(s)','Procesando '+(i+1)+' de '+total+' · '+(r.materialName||'Material')+'\nVerificando Materiales, Gastos y Pañol…',false,false);
-     try{
-       // Sólo IDs de origen; las fichas ambiguas no se eliminan por similitud.
-       var destinos=await cqLimpiarDestinosRetiroExacto(lote.acopioId,r,lote.referencia,true);
-       if(destinos.length)errores.push((r.materialName||r.id)+': '+destinos.join(', '));
-     }catch(e){errores.push((r.materialName||r.id)+': '+(e.message||e));}
-     finally{cqIntegracionesRetiroPromesas.delete(lote.acopioId+'::'+String(r.id));}
+   var pendientes=lote.retiros.slice(),confirmado=false;
+   for(var pasada=0;pasada<3;pasada++){
+     var fallidos=[],errores=[];
+     for(var i=0;i<pendientes.length;i++){
+       var r=pendientes[i];
+       cqBajaOverlay('Eliminando '+total+' retiro(s)',(pasada?'Reconfirmando ':'Procesando ')+(i+1)+' de '+pendientes.length+' · '+(r.materialName||'Material')+'\nVerificando Materiales, Gastos y Pañol…',false,false);
+       try{
+         // Sólo IDs de origen; las fichas ambiguas no se eliminan por similitud.
+         var destinos=await cqLimpiarDestinosRetiroExacto(lote.acopioId,r,lote.referencia,true);
+         if(destinos.length){fallidos.push(r);errores.push((r.materialName||r.id)+': '+destinos.join(', '));}
+       }catch(e){fallidos.push(r);errores.push((r.materialName||r.id)+': '+(e.message||e));}
+       finally{cqIntegracionesRetiroPromesas.delete(lote.acopioId+'::'+String(r.id));}
+     }
+     // Si reapareció un retiro durante la limpieza, corregir la fuente y
+     // volver a verificar los destinos del lote antes de confirmar el éxito.
+     var reaparecidos=await cqBorrarFuenteRetirosLote(lote.acopioId,lote.retiros);
+     if(!reaparecidos&&!fallidos.length){confirmado=true;break;}
+     pendientes=reaparecidos?lote.retiros.slice():fallidos;
+     if(reaparecidos)errores.push('Se detectó una sincronización simultánea.');
    }
-   // Comprobar la fuente nuevamente al concluir, antes de confirmar la baja completa.
-   var reaparecidos=await cqBorrarFuenteRetirosLote(lote.acopioId,lote.retiros);
-   if(reaparecidos)throw new Error('Otra sesión volvió a publicar '+reaparecidos+' retiro(s). La fuente se corrigió; reintentá para volver a verificar los vínculos.');
-   if(errores.length)throw new Error('Acopio ya no contiene los retiros. Faltan confirmar estos vínculos:\n'+errores.join('\n'));
+   if(!confirmado)throw new Error('Quedaron verificaciones pendientes.\n'+errores.join('\n'));
    cqBajaLotePendiente=null;cqAcopioBorrarLocal(CQ_BAJA_LOTE_KEY);
    cqBajaOverlay('✓ Baja confirmada',total+' retiro(s) eliminados de Acopio y sus vínculos en Materiales, Gastos y Pañol.',true,false);
    toast('✓ '+total+' retiro(s) eliminados');
