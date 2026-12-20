@@ -2919,41 +2919,84 @@ window.cqActualizarPedidoFirebase=async function(id,cambios){
 const ACOPIO_LINK_REF=doc(db,'acopio_cq','acopio_cq_compartido_v3');
 const ACOPIO_CFG_REF=doc(db,'config','app');
 
-function cqResolverMaterialAcopio(ac, codigo, nombre, cantidad, subrubros){
+
+// Coincidencia tolerante a formato, pero no a medidas ni códigos diferentes.
+const cqLinkDescripcion=v=>String(v??'').trim().toLowerCase().normalize('NFD')
+ .replace(/[\u0300-\u036f]/g,'').replace(/(\d),(?=\d)/g,'$1.')
+ .replace(/(?<!\d)\.|\.(?!\d)/g,' ').replace(/[,;:()[\]{}]/g,' ')
+ .replace(/(?<=[a-z])-(?=[a-z])/g,' ').replace(/×/g,'x')
+ .replace(/(\d)([a-z])/g,'$1 $2').replace(/([a-z])(\d)/g,'$1 $2')
+ .replace(/\s*([/+"°-])\s*/g,'$1').replace(/\s+/g,' ').trim();
+const cqLinkFicha=m=>JSON.stringify([String(m.id),String(m.cod??''),String(m.nom??''),String(m.cat??''),String(m.unidad??''),Number(m.precioAcord)||0,Number(m.tcIndividual)||0]);
+const cqLinkSaldoStock=(ac,m)=>m.controlStock==='limitado'?Math.max(0,(Number(m.cantidadTotal)||0)-(ac.retiros||[]).filter(r=>String(r.matId)===String(m.id)).reduce((t,r)=>t+(Number(r.qty)||0),0)):null;
+function cqResolverMaterialAcopio(ac, codigo, nombre, cantidad, subrubros, manual){
   const norm=v=>String(v??'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ');
-  const c=norm(codigo), n=norm(nombre), mats=Array.isArray(ac?.mats)?ac.mats.filter(Boolean):[];
-  const err=error=>({error,mat:null,subrubro:''});
-  if(!c&&!n)return err('Ingresá código o descripción');
-  if(!Number.isFinite(cantidad)||cantidad===0)return err('Cantidad inválida');
+  const c=norm(codigo), n=cqLinkDescripcion(nombre), mats=Array.isArray(ac?.mats)?ac.mats.filter(Boolean):[];
+  const err=(error,elegible=true)=>({error,mat:null,subrubro:'',elegible});
+  if(!c&&!n)return err('Ingresá código o descripción',false);
+  if(!Number.isFinite(cantidad)||cantidad===0)return err('Cantidad inválida',false);
   // Los códigos reservados no deben vincularse a una ficha histórica equivocada.
   const codigoSeguro=m=>{
     const cod=norm(m.cod), nom=norm(m.nom);
     if(cod==='902001103'&&!(nom.includes('codo')&&nom.includes('duratop')&&nom.includes('45')&&nom.includes('63')))return '';
-    if(cod==='3309301312'&&nom!=='weber membrana liquida techos pu x 20 kg bco')return '';
+    if(cod==='3309301312'&&cqLinkDescripcion(m.nom)!=='weber membrana liquida techos pu x 20 kg bco')return '';
     return cod;
   };
-  const porCodigo=c?mats.filter(m=>codigoSeguro(m)===c):mats;
-  const porNombre=n?mats.filter(m=>norm(m.nom)===n):mats;
-  if(c&&!porCodigo.length)return err('Código no encontrado en Materiales de este acopio');
-  if(n&&!porNombre.length)return err('Descripción no encontrada en Materiales de este acopio');
-  let coincidencias=porCodigo.filter(m=>porNombre.includes(m));
-  if(!coincidencias.length)return err('Código y descripción no corresponden al mismo material');
-  const saldo=m=>Math.max(0,(Number(m.cantidadTotal)||0)-(ac.retiros||[]).filter(r=>String(r.matId)===String(m.id)).reduce((t,r)=>t+(Number(r.qty)||0),0));
-  if(coincidencias.length>1&&cantidad>0&&new Set(coincidencias.map(m=>norm(m.nom)+'|'+codigoSeguro(m))).size===1){
-    // Solo reducir partidas si exactamente una tiene stock suficiente.
-    const disponibles=coincidencias.filter(m=>m.controlStock!=='limitado'||saldo(m)>=cantidad-0.000001);
-    if(disponibles.length===1)coincidencias=disponibles;
+  let coincidencias=[];
+  if(manual){
+    if(String(manual.acId)!==String(ac.id))return err('La vinculación manual corresponde a otro acopio');
+    coincidencias=mats.filter(m=>String(m.id)===String(manual.id));
+    if(coincidencias.length!==1||cqLinkFicha(coincidencias[0])!==manual.ficha)return err('La ficha elegida cambió. Volvé a relacionarla');
+  }else{
+    const porCodigo=c?mats.filter(m=>codigoSeguro(m)===c):mats;
+    const porNombre=n?mats.filter(m=>cqLinkDescripcion(m.nom)===n):mats;
+    if(c&&!porCodigo.length)return err('Código no encontrado en Materiales de este acopio');
+    if(n&&!porNombre.length)return err('Descripción no encontrada en Materiales de este acopio');
+    coincidencias=porCodigo.filter(m=>porNombre.includes(m));
+    if(!coincidencias.length)return err('Código y descripción no corresponden al mismo material');
+    if(coincidencias.length>1&&cantidad>0&&new Set(coincidencias.map(m=>cqLinkDescripcion(m.nom)+'|'+codigoSeguro(m))).size===1){
+      const disponibles=coincidencias.filter(m=>m.controlStock!=='limitado'||cqLinkSaldoStock(ac,m)>=cantidad-0.000001);
+      if(disponibles.length===1)coincidencias=disponibles;
+    }
   }
-  if(coincidencias.length!==1)return err('Coincidencia ambigua: varias fichas o partidas. Identificá el material individualmente');
+  if(coincidencias.length!==1)return err('Coincidencia ambigua: elegí la ficha o partida correcta');
   const mat=coincidencias[0];
   if(!codigoSeguro(mat)&&norm(mat.cod))return err('Código reservado incorrecto en la ficha de Materiales');
   if(mat.id==null||!norm(mat.nom))return err('Ficha de Materiales incompleta');
-  if(cantidad>0&&mat.controlStock==='limitado'&&cantidad>saldo(mat)+0.000001)return err('Stock insuficiente. Disponible: '+saldo(mat));
+  if(cantidad>0&&mat.controlStock==='limitado'&&cantidad>cqLinkSaldoStock(ac,mat)+0.000001)return err('Stock insuficiente. Disponible: '+cqLinkSaldoStock(ac,mat));
   const cat=String(mat.cat||'').trim();
   const sub=(subrubros||[]).find(s=>norm(s)===norm(cat));
   if(!cat||!sub)return err(cat?'Subrubro no vigente: corregilo en Materiales':'Sin subrubro: asignalo en Materiales');
-  return {mat,subrubro:sub,error:''};
+  return {mat,subrubro:sub,error:'',manual:!!manual,ajuste:!manual&&!!n&&norm(mat.nom)!==norm(nombre),elegible:false};
 }
+// Igual a calcAcopioTotales de Acopio: pagos en pesos menos retiros valorizados al precio acordado.
+window.cqSaldoAcopioPedido=function(ac){
+  const mats=Array.isArray(ac?.mats)?ac.mats:[], porId=new Map();
+  mats.forEach(m=>{if(m&&!porId.has(String(m.id)))porId.set(String(m.id),m)});
+  let pagado=0,consumido=0;
+  (ac?.pagos||[]).forEach(p=>{pagado+=Number(p.montoPesos)||0});
+  (ac?.retiros||[]).forEach(r=>{const m=porId.get(String(r.matId));if(m)consumido+=(Number(r.qty)||0)*(Number(m.precioAcord)||0)});
+  return pagado-consumido;
+};
+// Las sugerencias aproximadas nunca se asignan solas. El operador elige la ficha.
+window.cqSugerenciasPedidoAcopio=function(ac, x, busqueda){
+  const nombre=cqLinkDescripcion(x.material||x.nombre||''),codigo=cqLinkNorm(x.codigo||x.cod||'');
+  const term=cqLinkDescripcion(busqueda||''),qcode=cqLinkNorm(busqueda||'');
+  const words=new Set(nombre.split(/\s+/).filter(Boolean)), numbers=s=>(s.match(/\d+(?:[./-]\d+)*/g)||[]).join('|');
+  const score=m=>{
+    const nom=cqLinkDescripcion(m.nom),cod=cqLinkNorm(m.cod),tokens=new Set(nom.split(/\s+/).filter(Boolean));
+    let overlap=0;words.forEach(w=>{if(tokens.has(w))overlap++});
+    let value=overlap/Math.max(words.size,tokens.size,1)*70;
+    if(nombre===nom)value+=100;
+    if(codigo&&codigo===cod)value+=160;
+    if(numbers(nombre)!==numbers(nom))value-=20;
+    return value;
+  };
+  return (ac?.mats||[]).filter(m=>m&&m.id!=null&&m.nom&&(!term||cqLinkDescripcion(m.nom).includes(term)||cqLinkNorm(m.cod).includes(qcode)||cqLinkDescripcion(m.cat).includes(term)))
+    .map(m=>({m,score:score(m)})).filter(o=>term||o.score>0)
+    .sort((a,b)=>b.score-a.score||String(a.m.nom).localeCompare(String(b.m.nom),'es'))
+    .map(o=>({id:o.m.id,nom:o.m.nom,cod:o.m.cod,cat:o.m.cat,unidad:o.m.unidad,stock:cqLinkSaldoStock(ac,o.m),precio:o.m.precioAcord,tc:o.m.tcIndividual,ficha:cqLinkFicha(o.m)})).slice(0,term?30:7);
+};
 
 const cqLinkNorm=v=>String(v??'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ');
 const cqLinkObraNorm=v=>cqLinkNorm(v).replace(/lote/g,'').replace(/manzana|mz/g,'').replace(/[^a-z0-9]/g,'');
@@ -2969,13 +3012,13 @@ function cqLinkPreparar(rows,ac,cfg,dest,allAcopios){
  const obras=cqLinkObras(cfg),subs=cfg.subrubros?.mat||[],totales=new Map();
  const prev=rows.map(row=>{
    const {p,x}=row, qty=cqLinkCantidad(x), nombre=cqLinkNombre(x), code=cqLinkCodigo(x);
-   let error='', mat=null, subrubro='', obra=null, obraIdx=-1;
+   let error='', mat=null, subrubro='', obra=null, obraIdx=-1, elegible=false, manual=false, ajuste=false;
    const source='solicitud:'+String(p.id)+':'+encodeURIComponent(cqLinkItemKey(x));
    if(x.cqAcopioLink||(allAcopios||[]).some(a=>(a.retiros||[]).some(r=>r.cqPedidoOrigen===source)))error='Este ítem ya fue enviado a Acopio';
    if(!error&&(!Number.isFinite(qty)||qty<=0))error='Cantidad debe ser mayor a cero';
    if(!error){
-     const r=cqResolverMaterialAcopio(ac,code,nombre,qty,subs);mat=r.mat;subrubro=r.subrubro;error=r.error;
-     if(!error&&!String(mat.cod??'').trim())error='La ficha no tiene código en Materiales de Acopio';
+     const r=cqResolverMaterialAcopio(ac,code,nombre,qty,subs,row.cqManualMat);mat=r.mat;subrubro=r.subrubro;error=r.error;elegible=r.elegible;manual=r.manual;ajuste=r.ajuste;
+     if(!error&&!String(mat.cod??'').trim()){error='La ficha no tiene código en Materiales de Acopio';elegible=true;}
    }
    if(!error){
      const matches=obras.filter(o=>[o.id,o.label,o.short].some(v=>cqLinkObraNorm(v)===cqLinkObraNorm(p.obra)));
@@ -2984,7 +3027,7 @@ function cqLinkPreparar(rows,ac,cfg,dest,allAcopios){
    }
    if(!error&&dest.materiales&&!cqLinkPermite(obra,'materiales'))error='Materiales deshabilitado para esta obra';
    if(!error&&mat.controlStock==='limitado')totales.set(String(mat.id),(totales.get(String(mat.id))||0)+qty);
-   return {...row,mat,subrubro,obra,obraIdx,qty,error,source};
+   return {...row,mat,subrubro,obra,obraIdx,qty,error,source,elegible,manual,ajuste};
  });
  const seen=new Set();
  prev.forEach(r=>{
@@ -2992,7 +3035,7 @@ function cqLinkPreparar(rows,ac,cfg,dest,allAcopios){
    seen.add(r.source);
    if(!r.error&&r.mat.controlStock==='limitado'){
      const disponible=(Number(r.mat.cantidadTotal)||0)-(ac.retiros||[]).filter(x=>String(x.matId)===String(r.mat.id)).reduce((t,x)=>t+(Number(x.qty)||0),0);
-     if((totales.get(String(r.mat.id))||0)>disponible+0.000001)r.error='Stock insuficiente para el total seleccionado';
+     if((totales.get(String(r.mat.id))||0)>disponible+0.000001){r.error='Stock insuficiente para el total seleccionado';r.elegible=true;}
    }
  });
  return prev;
@@ -4105,6 +4148,16 @@ html.cq-tablet-horizontal body .pedido-row-v37 .pedido-material small{
 .cq-link-row strong{font-size:13px}.cq-link-row small{display:block;color:#546c60;margin-top:4px}
 .cq-link-row.error{background:#fff4f3;border-color:#f1bcb6}.cq-link-error{color:#a73429;font-weight:800;white-space:pre-line;font-size:12px}
 .cq-link-ok{color:#16734f;font-weight:800}
+.cq-link-saldo{display:flex;align-items:center;justify-content:space-between;padding:9px 12px;border-radius:9px;background:#e7f3ec;color:#196543;font-size:13px;font-weight:800}
+.cq-link-saldo.neg{background:#fff1e2;color:#975c13}
+.cq-link-rel{margin-top:9px;padding-top:8px;border-top:1px solid #e0d9d2;display:grid;gap:6px}
+.cq-link-rel input{width:100%;border:1px solid #ccd9d1;border-radius:8px;padding:9px;font-size:13px;box-sizing:border-box;background:white;color:#263b32}
+.cq-link-candidates{display:grid;gap:5px;max-height:210px;overflow:auto}
+.cq-link-candidate{border:1px solid #c6dcd3;background:#fff;border-radius:8px;text-align:left;padding:9px;font-size:12px;font-weight:750;color:#263b32;cursor:pointer;line-height:1.35}
+.cq-link-candidate small{font-size:11px;font-weight:500}
+.cq-link-choose{border:0;background:#e0eee9;color:#166b55;border-radius:8px;padding:9px 10px;font-size:12px;font-weight:800;justify-self:start;cursor:pointer}
+.cq-link-relation{color:#147d60!important;font-weight:800}
+
 .cq-link-btn{border:0;border-radius:9px;padding:10px 12px;font-size:12px;font-weight:800;cursor:pointer;background:#e9efed;color:#304a40}
 .cq-link-btn.primary{background:#13796c;color:#fff}.cq-link-btn:disabled{opacity:.45;cursor:default}
 </style>
@@ -4113,9 +4166,10 @@ html.cq-tablet-horizontal body .pedido-row-v37 .pedido-material small{
   <div class="cq-link-hd"><strong id="cq-link-title">Enviar a acopio</strong><button type="button" id="cq-link-x" class="cq-link-btn" onclick="cqCerrarEnviarAcopio()">×</button></div>
   <div class="cq-link-body">
    <label for="cq-link-acopio"><b>Acopio de destino</b></label>
-   <select id="cq-link-acopio" onchange="cqActualizarPreviewAcopio()"><option value="">Cargando acopios…</option></select>
+   <select id="cq-link-acopio" onchange="cqCambiarAcopioPedido()"><option value="">Cargando acopios…</option></select>
+   <div id="cq-link-saldo" class="cq-link-saldo" style="display:none"><span>Saldo del acopio</span><strong id="cq-link-saldo-importe"></strong></div>
    <div class="cq-link-options"><label><input type="checkbox" id="cq-link-mat" checked onchange="cqActualizarPreviewAcopio()"> Vincular a Materiales</label><label><input type="checkbox" id="cq-link-gas" checked onchange="cqActualizarPreviewAcopio()"> Vincular a Gastos</label></div>
-   <div class="cq-link-info">Se registran los retiros para la obra de cada solicitud, pendientes de entrega. Código, descripción y subrubro se verifican en Materiales del acopio elegido.</div>
+   <div class="cq-link-info">Se registran los retiros para la obra de cada solicitud, pendientes de entrega. Si hay diferencias de formato se relacionan automáticamente. Si no hay una coincidencia segura, elegí el artículo correcto del acopio.</div>
    <div id="cq-link-resumen" aria-live="polite"></div>
   </div>
   <div class="cq-link-ft"><button type="button" id="cq-link-cancel" class="cq-link-btn" onclick="cqCerrarEnviarAcopio()">Cancelar</button><button type="button" id="cq-link-send" class="cq-link-btn primary" disabled onclick="cqEnviarAAcopio()">Confirmar envío</button></div>
@@ -4125,8 +4179,10 @@ html.cq-tablet-horizontal body .pedido-row-v37 .pedido-material small{
 (function(){
  const el=id=>document.getElementById(id);
  let rows=[],data=null,busy=false,token=0;
+ const pesos=v=>'$'+Number(v||0).toLocaleString('es-AR',{maximumFractionDigits:0});
+ const rowKey=r=>String(r.pid)+'::'+String(r.index);
  const dest=()=>({materiales:el('cq-link-mat').checked,gastos:el('cq-link-gas').checked});
- function lock(v){busy=v;['cq-link-x','cq-link-cancel','cq-link-acopio','cq-link-mat','cq-link-gas'].forEach(id=>el(id).disabled=v);el('cq-link-send').disabled=true;}
+ function lock(v){busy=v;['cq-link-x','cq-link-cancel','cq-link-acopio','cq-link-mat','cq-link-gas'].forEach(id=>el(id).disabled=v);el('cq-link-send').disabled=true;document.querySelectorAll('#cq-link-resumen input,#cq-link-resumen button').forEach(x=>x.disabled=v);}
  function err(msg){const box=el('cq-link-resumen');box.innerHTML='';const d=document.createElement('div');d.className='cq-link-error';d.textContent=String(msg);box.appendChild(d);}
  window.cqCerrarEnviarAcopio=function(){if(busy)return;token++;el('cq-pedido-acopio-modal').classList.remove('open');};
  window.cqAbrirEnviarAcopio=async function(){
@@ -4134,7 +4190,7 @@ html.cq-tablet-horizontal body .pedido-row-v37 .pedido-material small{
    rows=window.cqSeleccionAcopio?.()||[];
    if(!rows.length)return alert('Marcá al menos un ítem visible en Solicitudes.');
    if(typeof window.cqLeerAcopiosParaPedido!=='function')return alert('Esperá la conexión con Firebase.');
-   data=null;const t=++token;
+   data=null;el('cq-link-saldo').style.display='none';const t=++token;
    el('cq-pedido-acopio-modal').classList.add('open');el('cq-link-send').disabled=true;
    el('cq-link-acopio').replaceChildren(new Option('Cargando acopios…',''));
    el('cq-link-resumen').textContent='Consultando el catálogo actual…';
@@ -4142,19 +4198,67 @@ html.cq-tablet-horizontal body .pedido-row-v37 .pedido-material small{
    try{
      const d=await window.cqLeerAcopiosParaPedido();if(t!==token)return;data=d;
      const sel=el('cq-link-acopio');sel.replaceChildren(new Option('Seleccionar acopio',''));
-     d.acopios.filter(a=>a&&!a.archived).sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre),'es')).forEach(a=>sel.add(new Option(a.nombre||String(a.id),String(a.id))));
+     d.acopios.filter(a=>a&&!a.archived).sort((a,b)=>String(a.nombre).localeCompare(String(b.nombre),'es')).forEach(a=>sel.add(new Option((a.nombre||String(a.id))+' · Saldo '+pesos(window.cqSaldoAcopioPedido(a)),String(a.id))));
      window.cqActualizarPreviewAcopio();
    }catch(e){if(t===token)err(e.message||e);}
  };
+
+ window.cqCambiarAcopioPedido=function(){
+   rows.forEach(r=>delete r.cqManualMat);
+   window.cqActualizarPreviewAcopio();
+ };
+ function relacionar(r,ac,holder){
+   const target=rows.find(x=>rowKey(x)===rowKey(r));
+   if(!target)return;
+   const panel=document.createElement('div');panel.className='cq-link-rel';
+   const input=document.createElement('input');input.type='search';input.placeholder='Buscar por descripción o código…';input.setAttribute('aria-label','Buscar material en el acopio');panel.appendChild(input);
+   const list=document.createElement('div');list.className='cq-link-candidates';panel.appendChild(list);holder.appendChild(panel);
+   const render=()=>{
+     list.replaceChildren();
+     const candidatos=window.cqSugerenciasPedidoAcopio(ac,r.x,input.value);
+     if(!candidatos.length){const msg=document.createElement('small');msg.textContent='No hay coincidencias. Probá otro nombre o código.';list.appendChild(msg);return;}
+     candidatos.forEach(m=>{
+       const b=document.createElement('button');b.type='button';b.className='cq-link-candidate';
+       const name=document.createElement('span');name.textContent=m.nom;b.appendChild(name);
+       const details=document.createElement('small');details.textContent=[m.cod?'Código: '+m.cod:'Sin código',m.cat,m.stock===null?'Stock abierto':'Disponible: '+m.stock+' '+(m.unidad||''),m.precio?'Precio: '+pesos(m.precio):'',m.tc?'TC: '+m.tc:''].filter(Boolean).join(' · ');b.appendChild(details);
+       b.onclick=()=>{
+         if(busy)return;
+         target.cqManualMat={acId:String(ac.id),id:String(m.id),ficha:m.ficha};
+         window.cqActualizarPreviewAcopio();
+       };
+       list.appendChild(b);
+     });
+   };
+   input.addEventListener('input',render);render();
+ }
  window.cqActualizarPreviewAcopio=function(){
    el('cq-link-send').disabled=true;if(busy||!data)return;
-   const id=el('cq-link-acopio').value,box=el('cq-link-resumen');
-   box.replaceChildren();
-   if(!id){box.textContent=rows.length+' ítem(s) marcados. Seleccioná un acopio.';return;}
+   const id=el('cq-link-acopio').value,box=el('cq-link-resumen'),ac=data.acopios.find(a=>String(a.id)===id&&!a.archived);
+   box.replaceChildren();el('cq-link-saldo').style.display=ac?'flex':'none';
+   if(!id||!ac){box.textContent=rows.length+' ítem(s) marcados. Seleccioná un acopio.';return;}
+   const saldo=window.cqSaldoAcopioPedido(ac);el('cq-link-saldo-importe').textContent=pesos(saldo);el('cq-link-saldo').classList.toggle('neg',saldo<0);
    try{
      const list=window.cqPrevisualizarPedidoAcopio(rows,data,id,dest()), bad=list.filter(r=>r.error);
-     const summary=document.createElement('div');summary.className=bad.length?'cq-link-error':'cq-link-ok';summary.textContent=bad.length?bad.length+' ítem(s) con error. No se enviará ningún retiro hasta corregirlos.':list.length+' ítem(s) listos para enviar.';box.appendChild(summary);
-     list.forEach(r=>{const d=document.createElement('div');d.className='cq-link-row'+(r.error?' error':'');const b=document.createElement('strong');b.textContent=r.p.obra+' · '+(r.mat?.nom||r.x.material||r.x.nombre||'')+' × '+r.qty;d.appendChild(b);const s=document.createElement('small');s.textContent=r.error||('Código: '+r.mat.cod+' · '+r.subrubro);if(r.error)s.className='cq-link-error';d.appendChild(s);box.appendChild(d);});
+     const summary=document.createElement('div');summary.className=bad.length?'cq-link-error':'cq-link-ok';summary.textContent=bad.length?bad.length+' ítem(s) por resolver. Relacioná los artículos o corregí los errores.':list.length+' ítem(s) listos para enviar.';box.appendChild(summary);
+     list.forEach(r=>{
+       const d=document.createElement('div');d.className='cq-link-row'+(r.error?' error':'');
+       const original=r.x.material||r.x.nombre||'';
+       const b=document.createElement('strong');b.textContent=r.p.obra+' · '+original+' × '+r.qty;d.appendChild(b);
+       const s=document.createElement('small');s.textContent=r.error||('Código: '+r.mat.cod+' · '+r.subrubro);if(r.error)s.className='cq-link-error';d.appendChild(s);
+       if(!r.error&&(r.manual||r.ajuste)){
+         const m=document.createElement('small');m.className='cq-link-relation';m.textContent=(r.manual?'✓ Relacionado manualmente: ':'✓ Coincidencia de formato: ')+r.mat.nom;d.appendChild(m);
+       }
+       if(r.elegible||r.cqManualMat){
+         if(r.error&&r.elegible)relacionar(r,ac,d);
+         else{
+           const edit=document.createElement('button');edit.type='button';edit.className='cq-link-choose';edit.textContent='Cambiar artículo';edit.onclick=()=>{
+             const old=d.querySelector('.cq-link-rel');if(old){old.remove();return;}
+             relacionar(r,ac,d);
+           };d.appendChild(edit);
+         }
+       }
+       box.appendChild(d);
+     });
      el('cq-link-send').disabled=!!bad.length;el('cq-link-send').textContent='Confirmar envío ('+list.length+')';
    }catch(e){err(e.message||e);}
  };
