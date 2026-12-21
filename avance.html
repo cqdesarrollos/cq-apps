@@ -6559,6 +6559,23 @@ function cqAtrasoText(row){
   if(row.finished)return 'Terminada';
   return row.status==='late'?Number(row.delay).toLocaleString('es-AR',{minimumFractionDigits:1,maximumFractionDigits:1})+' sem.':row.status==='ok'?'Al día':row.status==='no_cert'?'Sin certif.':'Sin datos';
 }
+// Presentación del Control de obras: meses como dato principal, semanas como referencia.
+function cqControlDurationMarkup(monthsText,weeksText){
+  return `<strong class="cq-control-duration-main">${escHtml(monthsText)}</strong><small class="cq-control-duration-weeks">${escHtml(weeksText)}</small>`;
+}
+function cqControlWeeksText(weeks){
+  return weeks.toLocaleString('es-AR',{minimumFractionDigits:1,maximumFractionDigits:1})+' sem.';
+}
+function cqControlExecutionMarkup(elapsed){
+  if(!Number.isFinite(elapsed.days))return escHtml(elapsed.text);
+  return cqControlDurationMarkup(elapsed.text,cqControlWeeksText(elapsed.days/7));
+}
+function cqControlDelayMarkup(row){
+  const weeks=Number(row.delay);
+  if(row.finished||row.status!=='late'||row.delay==null||!Number.isFinite(weeks)||weeks<0)return escHtml(cqAtrasoText(row));
+  const months=(weeks*7/30.4375).toLocaleString('es-AR',{minimumFractionDigits:1,maximumFractionDigits:1});
+  return cqControlDurationMarkup(months+(months==='1,0'?' mes':' meses'),cqAtrasoText(row));
+}
 function showResumenAtrasos(){
   try{cqFlushAvancePersist();}catch(e){}
   document.body.classList.remove('cq-obra-mode','cq-constructor-mode');
@@ -6644,8 +6661,8 @@ function renderResumenAtrasos(){
     const indicator=comparison.cls==='warn'? '<svg class="cq-delay-warning-triangle" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.25 3.1a2 2 0 0 1 3.5 0l9 16A2 2 0 0 1 21 22H3a2 2 0 0 1-1.75-2.9z" fill="currentColor"/><path d="M12 8v5.8" stroke="white" stroke-width="2.3" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.2" fill="white"/></svg>' :comparison.cls==='ok'?'<span class="cq-control-check" aria-hidden="true">✓</span>':'';
     return `<button type="button" class="cq-control-table-row" data-delay-index="${i}">
       <span class="cq-control-work"><b>${escHtml(r.code||r.label)}</b><small>${escHtml(r.constructor||'Sin constructor')}</small></span>
-      <span class="cq-control-execution" title="${escHtml(elapsed.title)}">${escHtml(elapsed.text)}</span>
-      <span class="cq-control-delay ${status}">${escHtml(cqAtrasoText(r))}</span>
+      <span class="cq-control-execution cq-control-duration" title="${escHtml(elapsed.title)}">${cqControlExecutionMarkup(elapsed)}</span>
+      <span class="cq-control-delay cq-control-duration ${status}">${cqControlDelayMarkup(r)}</span>
       <span class="cq-control-delay cq-relative ${cqDelayLevel(r,elapsed.days)}" title="Atraso en días dividido por los días desde la primera certificación">${cqAtrasoRelativo(r,elapsed.days)}</span>
       <span class="cq-control-progress">${pctText}</span>
       <span class="cq-control-consumed"><strong>${consumedText}</strong></span>
@@ -14759,5 +14776,22 @@ body.cq-obra-mode #obra-switch .cq-work-nav-path .obra-btn.cq-work-home:focus-vi
     padding-inline:6px!important;
     gap:4px!important;
   }
+}
+</style>
+
+<style id="cq-control-obras-meses-semanas">
+/* Únicamente las dos columnas de tiempo del Control de obras. */
+#view-atrasos .cq-control-table-row>span.cq-control-duration{
+  flex-direction:column;gap:3px;line-height:1.15
+}
+#view-atrasos .cq-control-duration-main{
+  font-size:1em;font-weight:800;max-width:100%;overflow-wrap:normal
+}
+#view-atrasos .cq-control-duration-weeks{
+  font-size:.75em;font-weight:600;opacity:.82;white-space:nowrap
+}
+@media(max-width:700px){
+  #view-atrasos .cq-control-table-row>span.cq-control-duration{font-size:clamp(9px,2.5vw,12px)}
+  #view-atrasos .cq-control-duration-weeks{font-size:clamp(8px,2vw,10px)}
 }
 </style>
