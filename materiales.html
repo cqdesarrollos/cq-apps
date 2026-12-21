@@ -21401,6 +21401,61 @@ function catAcopioCanon(categoria){
   });
   return c?c.name:'';
 }
+
+// El conflicto conserva las fuentes tal como las leyó el comparador.
+function fuenteComparacionAcopio(a,am,r){
+  var idx=r&&r.obraIdx;
+  var obraLocal=r&&idx!=null&&Array.isArray(a.obras)?a.obras[idx]:null;
+  var obra=typeof obraLocal==='string'?obraLocal:(obraLocal&&(obraLocal.label||obraLocal.nombre||obraLocal.name||obraLocal.short));
+  return {
+    acopio:limpia(a.nombre)||('Acopio #'+a.id),
+    archivado:!!a.archived,
+    tipo:r?'Retiro vinculado':'Ficha de material',
+    obra:r?(limpia(r.obraHistorica)||limpia(obra)||limpia(r.gastosObraId)):'',
+    fecha:r?limpia(r.fecha):limpia(am&&(am.fecha||am.createdAt)),
+    id:r?r.id:(am&&am.id),
+    sinFicha:!!(r&&!am)
+  };
+}
+function detalleConflictosSubrubroAcopio(conflictos){
+  return conflictos.map(function(c,i){
+    var bloques=c.categorias.map(function(cat){
+      return cat+'\n'+c.fuentes.filter(function(f){return f.categoria===cat;}).map(function(f){
+        var fecha=String(f.fecha||'').replace(/^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/,'$3/$2/$1');
+        return '• '+f.acopio+(f.archivado?' (archivado)':'')+' · '+f.tipo+
+          (f.id!=null?' #'+f.id:'')+(f.sinFicha?' (sin ficha vigente)':'')+
+          (f.tipo==='Retiro vinculado'?' · Obra: '+(f.obra||'sin dato'):'')+
+          ' · Fecha: '+(fecha||'sin dato');
+      }).join('\n');
+    });
+    return (i+1)+'. '+c.nombre+' (ID '+c.id+')\n\n'+bloques.join('\n\n');
+  }).join('\n\n');
+}
+function mostrarConflictosSubrubroAcopio(conflictos){
+  var detalle=detalleConflictosSubrubroAcopio(conflictos);
+  var titulo='Subrubros contradictorios en Acopio';
+  var intro='Estos materiales no se van a modificar. Revisá el origen de cada subrubro:';
+  var dialogo=document.createElement('dialog');
+  if(typeof dialogo.showModal!=='function'){alert(titulo+'\n\n'+intro+'\n\n'+detalle);return Promise.resolve();}
+  dialogo.setAttribute('aria-labelledby','cq-acopio-conflicto-titulo');
+  dialogo.style.cssText='width:min(94vw,740px);max-width:94vw;max-height:85vh;box-sizing:border-box;padding:16px;border:1px solid #b8c8c4;border-radius:12px;background:#fff;color:#243833;font:inherit;overflow:auto;';
+  var h=document.createElement('h2');
+  h.id='cq-acopio-conflicto-titulo';h.textContent=titulo;h.style.cssText='font-size:1.15rem;margin:0 0 .5rem;';
+  var p=document.createElement('p');
+  p.textContent=intro;p.style.cssText='margin:0 0 .65rem;';
+  var pre=document.createElement('pre');
+  pre.textContent=detalle;
+  pre.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;font-size:.95rem;line-height:1.5;background:#f2f6f5;padding:12px;border-radius:8px;margin:0 0 .8rem;';
+  var cerrar=document.createElement('button');
+  cerrar.type='button';cerrar.textContent='Cerrar';cerrar.autofocus=true;
+  cerrar.style.cssText='font:inherit;min-height:44px;padding:6px 18px;border:0;border-radius:8px;background:#285a4e;color:#fff;cursor:pointer;';
+  dialogo.append(h,p,pre,cerrar);document.body.appendChild(dialogo);
+  return new Promise(function(resolve){
+    dialogo.addEventListener('close',function(){dialogo.remove();resolve();},{once:true});
+    cerrar.addEventListener('click',function(){dialogo.close();});
+    try{dialogo.showModal();}catch(e){dialogo.remove();alert(titulo+'\n\n'+intro+'\n\n'+detalle);resolve();}
+  });
+}
 window.cqCompararSubrubrosAcopio=async function(){
   if(!disponible()){alert('Conectá Firebase antes de comparar los subrubros.');return false;}
   var b=document.getElementById('cq-catalogo-acopio-btn');
@@ -21430,14 +21485,14 @@ window.cqCompararSubrubrosAcopio=async function(){
         (String(r.id)===id||norm(r.nombre)===norm(m.mat));});
       if(manual)return;
       var k=id;refs[k]=refs[k]||{m:m,categorias:{},fuentes:[]};
-      refs[k].categorias[cat]=true;refs[k].fuentes.push(origen);
+      refs[k].categorias[cat]=true;origen.categoria=cat;refs[k].fuentes.push(origen);
     }
     acopios.forEach(function(a){
       var mats=Array.isArray(a&&a.mats)?a.mats:[];
       mats.forEach(function(am){
         if(!am||!limpia(am.nom))return;
         var candidatas=activos().filter(function(m){return !isMatDeleted(m.id)&&norm(m.mat)===norm(am.nom);});
-        if(candidatas.length===1)anotar(candidatas[0].id,am.cat,am.nom,'ficha de Acopio');
+        if(candidatas.length===1)anotar(candidatas[0].id,am.cat,am.nom,fuenteComparacionAcopio(a,am,null));
       });
       (Array.isArray(a&&a.retiros)?a.retiros:[]).forEach(function(r){
         if(!r||r.materialesSyncEstado==='omitido')return;
@@ -21447,7 +21502,7 @@ window.cqCompararSubrubrosAcopio=async function(){
         var name=limpia(r.materialName||(matLocal&&matLocal.nom)||'');
         // El mismo retiro linkeado con el mismo nombre, sin confiar sólo en el ID.
         if(name&&norm(carga.materialNameOrigen||carga.matName||'')===norm(name))
-          anotar(carga.matId,r.subrubro||(matLocal&&matLocal.cat),name,'retiro vinculado');
+          anotar(carga.matId,r.subrubro||(matLocal&&matLocal.cat),name,fuenteComparacionAcopio(a,matLocal,r));
       });
     });
     var propuestos=[],ambiguos=0,conflictos=[];
@@ -21456,18 +21511,15 @@ window.cqCompararSubrubrosAcopio=async function(){
       // Sólo lectura: mostrar las categorías contradictorias sin modificar datos.
       if(cats.length!==1){
         ambiguos++;
-        conflictos.push({id:k,nombre:ref.m.mat,categorias:cats});
+        conflictos.push({id:k,nombre:ref.m.mat,categorias:cats,fuentes:ref.fuentes});
         return;
       }
       var actual=catCanon((state.matCategorias||{})[k]||ref.m.catName||obtenerCategoriaMaterial(Number(k))||'');
       if(norm(actual)!==norm(cats[0]))propuestos.push({m:ref.m,actual:actual||'Sin clasificar',cat:cats[0]});
     });
+    if(conflictos.length)await mostrarConflictosSubrubroAcopio(conflictos);
     if(!propuestos.length){
-      var detalle=conflictos.map(function(c,i){
-        return (i+1)+'. '+c.nombre+' (ID '+c.id+')\n   Subrubros encontrados: '+c.categorias.join(' / ');
-      }).join('\n\n');
-      alert('Comparación terminada: no hay cambios inequívocos para aplicar. '+
-        (ambiguos?ambiguos+' materiales presentan categorías contradictorias en Acopio.\n\n'+detalle:'No quedan discrepancias claras.'));
+      if(!conflictos.length)alert('Comparación terminada: no hay cambios inequívocos para aplicar. No quedan discrepancias claras.');
       return true;
     }
     var lista=propuestos.slice(0,14).map(function(p){return '• '+p.m.mat+': '+p.actual+' → '+p.cat;}).join('\n');
