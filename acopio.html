@@ -3959,6 +3959,11 @@ body.cq-acopio-cargando{overflow:hidden!important}
 </div>
 
 <div class="main" id="view-acopio" style="display:none">
+  <div id="cq-pedido-sync-status" role="status" aria-live="polite" hidden>
+    <span id="cq-pedido-sync-spin" aria-hidden="true"></span>
+    <span id="cq-pedido-sync-info"></span>
+    <button type="button" id="cq-pedido-sync-retry" hidden onclick="cqReintentarPedidoAcopio()">Reintentar vínculos</button>
+  </div>
 
   <div id="view-materiales">
     <div class="kpi-row" id="kpi-row"></div>
@@ -4293,6 +4298,15 @@ var FIRESTORE_COLLECTION='acopio_cq';
 var FIRESTORE_DOC_ID='acopio_cq_compartido_v3';
 var firebaseSaving=false;
 var cqBajaFuenteBloqueada=false;
+var cqPedidoVinculosEnCurso=false,cqPedidoVinculosReservados=new Set();
+async function cqTomarBloqueoFuente(maxMs){
+  var inicio=Date.now();
+  while(cqBajaFuenteBloqueada){
+    if(Date.now()-inicio>(maxMs||15000))throw new Error('Acopio está confirmando otra operación.');
+    await new Promise(resolve=>setTimeout(resolve,80));
+  }
+  cqBajaFuenteBloqueada=true;
+}
 var saveTimer=null;
 // CQ 23/08/2026 — protección de cuota: backoff progresivo ante errores Firebase.
 var cqFirebaseRetryMs=1000;
@@ -5961,6 +5975,8 @@ function makeMatsFromTemplate(){
 
 var curAcopioId=null;
 function getAcopio(){return DB.acopios.find(function(a){return a.id===curAcopioId;});}
+function cqAcopioPorId(id){return (DB.acopios||[]).find(a=>String(a.id)===String(id));}
+function cqMatDeAcopio(a,id){return (a?.mats||[]).find(m=>m&&String(m.id)===String(id));}
 function getAllMats(){var a=getAcopio();return a?a.mats:[];}
 function getObrasGastosAllObjects(){
   return gastosConfigAcopio&&Array.isArray(gastosConfigAcopio.obras)
@@ -6423,13 +6439,13 @@ function puntoGastosRetiro(r){
   var t=String(e.txt||'').replace(/"/g,'&quot;');
   return '<span class="gasto-sync-dot '+e.cls+'" title="'+t+'" aria-label="'+t+'"></span>';
 }
-function valorRetiroAcopio(r){
-  var m=getMat(r.matId);
+function valorRetiroAcopio(r,acopioContexto){
+  var m=acopioContexto?cqMatDeAcopio(acopioContexto,r.matId):getMat(r.matId);
   return Number(r.qty||0)*Number(m&&m.precioAcord||0);
 }
-function payloadGastoAcopio(r,obraId){
-  var a=getAcopio();
-  var m=getMat(r.matId);
+function payloadGastoAcopio(r,obraId,acopioContexto){
+  var a=acopioContexto||getAcopio();
+  var m=cqMatDeAcopio(a,r.matId);
 
   // En Gastos, debajo del subrubro, mostrar siempre qué material se retiró
   // y qué cantidad. El comentario del retiro se agrega después si existe.
@@ -6456,7 +6472,7 @@ function payloadGastoAcopio(r,obraId){
     cat:'mat',
     subrubro:r.subrubro||'',
     moneda:'ars',
-    monto:valorRetiroAcopio(r),
+    monto:valorRetiroAcopio(r,a),
     tc:cqTCRetiro(a,r,m),
     nota:notaGasto,
     detalleMaterial:detalleMaterial,
@@ -6488,7 +6504,9 @@ async function upsertGastoAcopio(obraId,payload,removeOnly){
     tx.set(ref,data);
   });
 }
-async function sincronizarRetiroConGastos(retiro,activo,obraIdAnterior){
+async function sincronizarRetiroConGastos(retiro,activo,obraIdAnterior,acopioContexto){
+  var a=acopioContexto||getAcopio();
+  if(!a)throw new Error('Acopio no encontrado');
   if(!retiro)throw new Error('Retiro no encontrado');
   if(!window._cqFirebaseReady||!window._cqFirebase)throw new Error('Firebase no disponible');
 
@@ -6506,7 +6524,7 @@ async function sincronizarRetiroConGastos(retiro,activo,obraIdAnterior){
     var nombreHistorico=String(retiro.obraHistorica||'').trim();
     if(!nombreHistorico){
       try{
-        var acHist=getAcopio();
+        var acHist=a;
         var obrasLegacy=acHist&&Array.isArray(acHist.obras)?acHist.obras:[];
         nombreHistorico=String(obrasLegacy[Number(retiro.obraIdx)]||'').trim();
       }catch(_e){}
@@ -6522,12 +6540,12 @@ async function sincronizarRetiroConGastos(retiro,activo,obraIdAnterior){
   if(obraIdAnterior&&String(obraIdAnterior)!==obraId){
     await upsertGastoAcopio(
       String(obraIdAnterior),
-      payloadGastoAcopio(retiro,String(obraIdAnterior)),
+      payloadGastoAcopio(retiro,String(obraIdAnterior),a),
       true
     );
   }
 
-  var payload=payloadGastoAcopio(retiro,obraId);
+  var payload=payloadGastoAcopio(retiro,obraId,a);
   await upsertGastoAcopio(obraId,payload,activo===false);
 
   // Guardar siempre el vínculo exacto usado para escritura/verificación/borrado.
@@ -6549,11 +6567,11 @@ async function sincronizarRetiroConGastos(retiro,activo,obraIdAnterior){
   retiro.gastosSyncError='';
   retiro.gastosSyncAt=ahoraGastos;
   try{
-    var acActualGastos=getAcopio();
+    var acActualGastos=cqAcopioPorId(a.id);
     var rActualGastos=acActualGastos&&Array.isArray(acActualGastos.retiros)
       ?acActualGastos.retiros.find(function(x){return String(x&&x.id)===String(retiro.id);})
       :null;
-    if(rActualGastos){
+    if(rActualGastos&&(!retiro.cqPedidoOrigen||cqFirmaVinculoPedido(rActualGastos)===cqFirmaVinculoPedido(retiro))){
       rActualGastos.gastosSyncEstado=estadoGastos;
       rActualGastos.gastosSyncError='';
       rActualGastos.gastosSyncAt=ahoraGastos;
@@ -6563,7 +6581,9 @@ async function sincronizarRetiroConGastos(retiro,activo,obraIdAnterior){
 
   // No bloquear Gastos por un eventual problema de localStorage:
   // persist() ya maneja la sincronización general.
-  persist();
+  // El worker de Solicitudes confirma los estados del lote por ID al final.
+  // Evitar publicar toda la DB por cada vínculo individual.
+  if(!(acopioContexto&&retiro.cqPedidoOrigen))persist();
   try{renderRetirarHistorial();}catch(_e){}
   return true;
 }
@@ -8219,7 +8239,7 @@ function materialAcopioConfirmadoReciente(iid){
 // una espera de Firebase puede reemplazar DB y dejar `retiro` apuntando a un objeto viejo.
 // Actualizamos también el retiro ACTUAL por ID para que el punto de Materiales no quede rojo
 // aunque la carga haya sido aceptada correctamente.
-function cqSetEstadoMaterialesRetiroActual(retiro,activo,error){
+function cqSetEstadoMaterialesRetiroActual(retiro,activo,error,acopioId){
   if(!retiro)return;
   var estado=error?'error':(activo===false?'omitido':'ok');
   var ahora=new Date().toISOString();
@@ -8227,11 +8247,11 @@ function cqSetEstadoMaterialesRetiroActual(retiro,activo,error){
   retiro.materialesSyncError=error?String(error):'';
   retiro.materialesSyncAt=ahora;
   try{
-    var ac=getAcopio();
+    var ac=acopioId!=null?cqAcopioPorId(acopioId):getAcopio();
     var actual=ac&&Array.isArray(ac.retiros)
       ?ac.retiros.find(function(x){return String(x&&x.id)===String(retiro.id);})
       :null;
-    if(actual){
+    if(actual&&(!retiro.cqPedidoOrigen||cqFirmaVinculoPedido(actual)===cqFirmaVinculoPedido(retiro))){
       actual.materialesSyncEstado=estado;
       actual.materialesSyncError=error?String(error):'';
       actual.materialesSyncAt=ahora;
@@ -8445,7 +8465,7 @@ function cqProgramarAutoReparacionMaterialesAcopio(){
 // Es un upsert por integrationId: no vuelve a descontar stock ni duplica retiros.
 async function cqAutoRepararMaterialesFaltantesActual(){
   if(!window.__cqAcopioInicialConfirmado)return;
-  if(cqAutoReparandoMaterialesAcopio||cqBajaEnCurso)return;
+  if(cqAutoReparandoMaterialesAcopio||cqBajaEnCurso||cqPedidoVinculosEnCurso)return;
   if(!window._cqFirebaseReady||!window._cqFirebase)return;
   if(materialesIntegradosAcopio===null||materialesVerificacionErrorAcopio)return;
 
@@ -8812,11 +8832,11 @@ async function cqPanolGuardarDevolucion(acopioId,retiro,precio,tc,activo,verific
   return true;
 }
 
-async function sincronizarRetiroConPanol(retiro,activo,confirmarExistente){
+async function sincronizarRetiroConPanol(retiro,activo,confirmarExistente,acopioContexto){
   if(!window._cqFirebaseReady||!window._cqFirebase)throw new Error('Firebase no disponible');
-  var a=getAcopio();
+  var a=acopioContexto||getAcopio();
   if(!a||!retiro)throw new Error('Retiro no encontrado');
-  var m=getMat(retiro.matId);
+  var m=cqMatDeAcopio(a,retiro.matId);
   if(!m && !retiro.materialName)throw new Error('Material no encontrado');
 
   var codigo=String(retiro.materialCode!=null?retiro.materialCode:(m&&m.cod)||'').trim();
@@ -8839,8 +8859,8 @@ async function sincronizarRetiroConPanol(retiro,activo,confirmarExistente){
   if(cantidad<0){
     await cqPanolGuardarDevolucion(a.id,retiro,precio,tc,activo,false);
     retiro.panolSyncEstado=activo===false?'omitido':'ok';retiro.panolSyncError='';retiro.panolSyncAt=new Date().toISOString();
-    var actual=(getAcopio()&&getAcopio().retiros||[]).find(function(r){return String(r.id)===String(retiro.id);});
-    if(actual){actual.panolSyncEstado=retiro.panolSyncEstado;actual.panolSyncError='';actual.panolSyncAt=retiro.panolSyncAt;}
+    var actual=(cqAcopioPorId(a.id)?.retiros||[]).find(function(r){return String(r.id)===String(retiro.id);});
+    if(actual&&(!retiro.cqPedidoOrigen||cqFirmaVinculoPedido(actual)===cqFirmaVinculoPedido(retiro))){actual.panolSyncEstado=retiro.panolSyncEstado;actual.panolSyncError='';actual.panolSyncAt=retiro.panolSyncAt;}
     persist();try{renderRetirarHistorial();}catch(_e){}return true;
   }
 
@@ -9071,17 +9091,17 @@ async function sincronizarRetiroConPanol(retiro,activo,confirmarExistente){
   retiro.panolSyncError='';
   retiro.panolSyncAt=ahora;
   try{
-    var acActual=getAcopio();
+    var acActual=cqAcopioPorId(a.id);
     var rActual=acActual&&Array.isArray(acActual.retiros)
       ?acActual.retiros.find(function(x){return String(x&&x.id)===String(retiro.id);})
       :null;
-    if(rActual){
+    if(rActual&&(!retiro.cqPedidoOrigen||cqFirmaVinculoPedido(rActual)===cqFirmaVinculoPedido(retiro))){
       rActual.panolSyncEstado='ok';
       rActual.panolSyncError='';
       rActual.panolSyncAt=ahora;
     }
   }catch(_e){}
-  persist();
+  if(!(acopioContexto&&retiro.cqPedidoOrigen))persist();
   try{renderRetirarHistorial();}catch(_e){}
   return true;
 }
@@ -9606,9 +9626,9 @@ function cqCodigoMaterialSeguro(v){
   return raw;
 }
 
-async function sincronizarRetiroConMateriales(retiro,activo){
+async function sincronizarRetiroConMateriales(retiro,activo,acopioContexto){
   if(!window._cqFirebaseReady||!window._cqFirebase)throw new Error('Firebase no disponible');
-  var a=getAcopio();
+  var a=acopioContexto||getAcopio();
   if(!a||!retiro)throw new Error('Retiro no encontrado');
   if(activo!==false && !cqRetiroDebeIrAMateriales(retiro,a)){
     // El sistema viejo no tenía vínculo con Materiales. No crear integraciones
@@ -9618,7 +9638,7 @@ async function sincronizarRetiroConMateriales(retiro,activo){
     return true;
   }
 
-  var m=getMat(retiro.matId);
+  var m=cqMatDeAcopio(a,retiro.matId);
   var obraObj=retiro.gastosObraId
     ?getObrasGastosAllObjects().find(function(o){return String(o.id)===String(retiro.gastosObraId);})
     :null;
@@ -9685,7 +9705,7 @@ async function sincronizarRetiroConMateriales(retiro,activo){
   await auditoria;
 
   confirmarMaterialesAcopio(iid,payload.active);
-  cqSetEstadoMaterialesRetiroActual(retiro,activo,'');
+  cqSetEstadoMaterialesRetiroActual(retiro,activo,'',a.id);
   try{renderRetirarHistorial();}catch(_e){}
   return true;
 }
@@ -9878,7 +9898,11 @@ async function cqConfirmarFuenteConSyncOriginal(acopioId,retiro,activo){
     try{
       // Si había una escritura anterior, esperar que termine en vez de competir
       // con otra transacción sobre el mismo documento.
+      var esperaFuente=Date.now();
+      while(cqBajaFuenteBloqueada&&Date.now()-esperaFuente<12000)await new Promise(resolve=>setTimeout(resolve,80));
+      if(cqBajaFuenteBloqueada)throw new Error('Acopio está confirmando otra operación.');
       await cqEsperarFirebaseAcopioLibre(6000);
+      if(cqBajaFuenteBloqueada)throw new Error('Acopio está confirmando otra operación.');
 
       clearTimeout(saveTimer);
       saveTimer=null;
@@ -9945,6 +9969,7 @@ async function cqCompletarRetiroEnSegundoPlano(acopioId,retiro){
     }
 
     if(cqIntegracionesRetiroCanceladas.has(key))return;
+    var origen=cqAcopioPorId(acopioId);if(!origen)throw new Error('Acopio de origen no encontrado');
 
     // Destinos: recién después de que el retiro existe realmente en Acopio.
     var tareas=[];
@@ -9952,7 +9977,7 @@ async function cqCompletarRetiroEnSegundoPlano(acopioId,retiro){
     if(cargarMateriales){
       tareas.push(
         cqSincronizarDestinoConReintento('Materiales',function(){
-          return sincronizarRetiroConMateriales(retiro,true);
+          return sincronizarRetiroConMateriales(retiro,true,origen);
         },retiro,key).then(function(){
           resultados.mat=true;
           retiro.materialesSyncEstado='ok';
@@ -9968,7 +9993,7 @@ async function cqCompletarRetiroEnSegundoPlano(acopioId,retiro){
     if(cargarGastos){
       tareas.push(
         cqSincronizarDestinoConReintento('Gastos',function(){
-          return sincronizarRetiroConGastos(retiro,true);
+          return sincronizarRetiroConGastos(retiro,true,null,origen);
         },retiro,key).then(function(){
           resultados.gas=true;
           retiro.gastosSyncEstado='ok';
@@ -9984,7 +10009,7 @@ async function cqCompletarRetiroEnSegundoPlano(acopioId,retiro){
     if(cargarPanol){
       tareas.push(
         cqSincronizarDestinoConReintento('Pañol',function(){
-          return sincronizarRetiroConPanol(retiro,true);
+          return sincronizarRetiroConPanol(retiro,true,false,origen);
         },retiro,key).then(function(){
           resultados.panol=true;
           retiro.panolSyncEstado='ok';
@@ -10199,7 +10224,7 @@ var cqReconciliandoIntegraciones=false;
 var cqUltimoReintentoIntegracion={};
 async function cqReconciliarIntegracionesRecientes(){
   if(!window.__cqAcopioInicialConfirmado)return;
-  if(cqReconciliandoIntegraciones||cqBajaEnCurso||!window._cqFirebaseReady||!window._cqFirebase)return;
+  if(cqReconciliandoIntegraciones||cqBajaEnCurso||cqPedidoVinculosEnCurso||!window._cqFirebaseReady||!window._cqFirebase)return;
   var a=getAcopio();if(!a)return;
   cqReconciliandoIntegraciones=true;
   try{
@@ -11446,8 +11471,9 @@ async function cqDiagnosticarProductoRetiro(){
 }
 
 async function openEditRetiro(id){
-  editRetiroId=id;
   var a=getAcopio();
+  if(a&&cqPedidoVinculosReservados.has(String(a.id)+'::'+String(id))){toast('Este retiro se está vinculando. Podés seguir usando el acopio y editarlo al terminar.','err');return;}
+  editRetiroId=id;
   var r=(a.retiros||[]).find(function(r){return String(r.id)===String(id);});
   if(!r)return;
 
@@ -11901,6 +11927,8 @@ window.cqRepararBajasAntiguasPanol=cqRepararBajasAntiguasPanol;
 
 
 async function guardarEditRetiro(){
+  var aEdit=getAcopio();
+  if(aEdit&&cqPedidoVinculosReservados.has(String(aEdit.id)+'::'+String(editRetiroId))){toast('Este retiro todavía se está vinculando. Reintentá en unos segundos.','err');return;}
   var matSeleccionId=(document.getElementById('retiro-material').value||'').trim();
   var qty=parseFloat(document.getElementById('retiro-qty').value);
   var fecha=document.getElementById('retiro-fecha').value;
@@ -12776,7 +12804,7 @@ async function cqBorrarFuenteRetirosLote(acopioId,retiros){
  var f=window._cqFirebase;if(!f||!window._cqFirebaseReady)throw new Error('Firebase no disponible');
  var ids=new Set(retiros.map(r=>String(r.id))),ref=f.doc(f.db,FIRESTORE_COLLECTION,FIRESTORE_DOC_ID);
  var eliminadosTotales=0;
- cqBajaFuenteBloqueada=true;
+ await cqTomarBloqueoFuente(15000);
  try{
    if(saveTimer){clearTimeout(saveTimer);saveTimer=null;saveRequested=true;}
    if(!await cqEsperarFirebaseAcopioLibre(12000))throw new Error('Acopio todavía tiene una escritura en curso. Reintentá.');
@@ -17943,25 +17971,25 @@ document.addEventListener('cq-acopio-datos-confirmados',function(){
 })();</script>
 
 <style>
-#cq-pedido-sync-overlay{position:fixed;inset:0;background:#18372b99;z-index:99999;display:none;align-items:center;justify-content:center;padding:18px}
-#cq-pedido-sync-overlay.open{display:flex}
-#cq-pedido-sync-overlay>div{background:white;color:#20392e;width:min(440px,100%);border-radius:15px;padding:20px;box-shadow:0 10px 35px #13282255}
-#cq-pedido-sync-overlay strong{display:block;font-size:17px;margin-bottom:10px}
-#cq-pedido-sync-overlay p{font-size:13px;line-height:1.4}
-#cq-pedido-sync-spin{display:inline-block;border:3px solid #dcece5;border-top-color:#147966;border-radius:50%;width:18px;height:18px;vertical-align:middle;margin-right:8px;animation:cq-pedido-sync-spin .8s linear infinite}
+#cq-pedido-sync-status[hidden],#cq-pedido-sync-retry[hidden],#cq-pedido-sync-spin[hidden]{display:none!important}
+#cq-pedido-sync-status{display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:9px 11px;margin:0 0 9px;border:1px solid #dbe9e1;border-radius:9px;background:#eef6f2;color:#315b4c;font-size:12px;line-height:1.35}
+#cq-pedido-sync-status.error{background:#fff4ef;border-color:#e6c6bd;color:#8a3d2f}
+#cq-pedido-sync-info{flex:1;min-width:100px}
+#cq-pedido-sync-spin{display:inline-block;border:2px solid #dcece5;border-top-color:#147966;border-radius:50%;width:14px;height:14px;flex:none;animation:cq-pedido-sync-spin .8s linear infinite}
 @keyframes cq-pedido-sync-spin{to{transform:rotate(360deg)}}
-#cq-pedido-sync-overlay button{margin-top:10px;border:0;border-radius:8px;padding:9px 12px;color:white;background:#13796c;font-weight:800}
+#cq-pedido-sync-retry{border:0;border-radius:7px;padding:7px 10px;color:white;background:#13796c;font-size:12px;font-weight:750}
 </style>
-<div id="cq-pedido-sync-overlay" role="dialog" aria-modal="true"><div><strong><span id="cq-pedido-sync-spin"></span>Vínculos de Solicitud de Pedidos</strong><p id="cq-pedido-sync-info" aria-live="polite"></p><button id="cq-pedido-sync-retry" style="display:none" onclick="cqReintentarPedidoAcopio()">Reintentar vínculos</button> <button id="cq-pedido-sync-close" style="display:none" onclick="document.getElementById('cq-pedido-sync-overlay').classList.remove('open')">Continuar en Acopio</button> <button id="cq-pedido-sync-back" style="display:none" onclick="location.href='solicitud_de_pedidos.html'">Volver a Solicitudes</button></div></div>
 <script id="cq-pedido-acopio-auto-sync">
 (function(){
  var query=new URLSearchParams(location.search),procesando=false,requested=query.get('cqPedidoAcopio'),ultimos=new Map();
+ var cola=new Map(),avisos=new Map(),reintentos=new Map(),timer=null;
  var loteInicial=(query.get('cqPedidoRetiros')||'').split(',').filter(Boolean);
  var idsPedido=loteInicial.length?new Set(loteInicial):null,acPedido=requested;
  var el=id=>document.getElementById(id);
  function falta(r){return (r.cargarMateriales===true&&r.materialesSyncEstado!=='ok')||(r.cargarGastos!==false&&r.gastosSyncEstado!=='ok')||(r.cargarPanol===true&&r.panolSyncEstado!=='ok');}
  function pendientes(a){return (a.retiros||[]).filter(r=>r.cqPedidoOrigen&&falta(r));}
- function limpiarEnvioURL(){
+ function limpiarEnvioURL(acId){
+   if(String(acPedido)!==String(acId))return;
    idsPedido=null;acPedido=null;
    try{var u=new URL(location.href);u.searchParams.delete('cqPedidoAcopio');u.searchParams.delete('cqPedidoRetiros');history.replaceState(history.state,'',u.href);}catch(e){}
  }
@@ -18031,7 +18059,7 @@ document.addEventListener('cq-acopio-datos-confirmados',function(){
    var f=window._cqFirebase,ref=f.doc(f.db,FIRESTORE_COLLECTION,FIRESTORE_DOC_ID);
    // No publicar la DB local completa para actualizar sólo unos indicadores.
    // Coordinar con autosave y preservar ediciones menores de otros usuarios.
-   cqBajaFuenteBloqueada=true;
+   await cqTomarBloqueoFuente(15000);
    try{
      if(saveTimer){clearTimeout(saveTimer);saveTimer=null;saveRequested=true;}
      if(!await cqEsperarFirebaseAcopioLibre(12000))throw new Error('Acopio todavía está guardando otro cambio.');
@@ -18056,8 +18084,8 @@ document.addEventListener('cq-acopio-datos-confirmados',function(){
        if(cambios.length){datos.updatedAt=new Date().toISOString();datos.updatedBy='Solicitud de Pedidos';tx.set(ref,datos);}
        return {cambios,fallos,eliminados,ok};
      });
-     var local=getAcopio();
-     if(local&&String(local.id)===acId){
+     var local=cqAcopioPorId(acId);
+     if(local){
        var porId=new Map(res.cambios.map(v=>[v.id,v]));
        (local.retiros||[]).forEach(r=>{
          var v=porId.get(String(r.id));
@@ -18071,99 +18099,139 @@ document.addEventListener('cq-acopio-datos-confirmados',function(){
      if(localDirty||saveRequested)scheduleFirebaseSave();
    }
  }
- async function completar(forzar){
-   if(procesando||!window.__cqAcopioInicialConfirmado||!window._cqFirebaseReady||!getAcopio()||cqBajaEnCurso)return;
-   var a=getAcopio(),acId=String(a.id);
-   var seleccion=idsPedido&&String(acPedido)===acId?idsPedido:null;
-   var lista=(forzar===true||seleccion?(a.retiros||[]).filter(r=>r.cqPedidoOrigen):pendientes(a)).filter(r=>(!seleccion||seleccion.has(String(r.id)))&&(forzar===true||Date.now()-(ultimos.get(String(r.id))||0)>10000));
-   if(!lista.length){if(seleccion)limpiarEnvioURL();return;}
-   if(cqReconciliandoIntegraciones||cqAutoReparandoMaterialesAcopio){setTimeout(completar,300);return;}
-   procesando=true;cqReconciliandoIntegraciones=true; // No superponer reparaciones antiguas.
-   el('cq-pedido-sync-overlay').classList.add('open');
-   el('cq-pedido-sync-spin').style.display='inline-block';
-   el('cq-pedido-sync-close').style.display='none';el('cq-pedido-sync-back').style.display='none';el('cq-pedido-sync-retry').style.display='none';
-   el('cq-pedido-sync-info').textContent='Confirmando '+lista.length+' retiro(s)…';
-   var estadosLote=new Map(),bloqueados=[],fallos=0,ultimo=null;
-   function aplicarEstados(){
-     var actual=getAcopio();if(!actual||String(actual.id)!==acId)return;
-     (actual.retiros||[]).forEach(r=>{if(estadosLote.has(String(r.id)))Object.assign(r,estadosLote.get(String(r.id)));});
+ function actualizarAviso(){
+   var a=getAcopio(),v=a&&avisos.get(String(a.id));
+   var box=el('cq-pedido-sync-status');if(!box)return;
+   box.hidden=!v;
+   if(!v)return;
+   box.classList.toggle('error',!!v.error);
+   el('cq-pedido-sync-info').textContent=v.texto;
+   el('cq-pedido-sync-spin').hidden=!v.activo;
+   el('cq-pedido-sync-retry').hidden=!v.error;
+ }
+ function aviso(acId,texto,activo,error){
+   if(texto)avisos.set(acId,{texto,activo,error});else avisos.delete(acId);
+   actualizarAviso();
+ }
+ function programar(ms){
+   if(timer!=null||procesando||!cola.size)return;
+   timer=setTimeout(drenar,ms||0);
+ }
+ function encolar(acId,forzar){
+   if(acId==null)return;
+   var id=String(acId);
+   cola.set(id,forzar===true||cola.get(id)===true);
+   programar(0);
+ }
+ async function drenar(){
+   timer=null;
+   if(procesando||!cola.size)return;
+   if(!window.__cqAcopioInicialConfirmado||!window._cqFirebaseReady||cqBajaEnCurso||cqReconciliandoIntegraciones||cqAutoReparandoMaterialesAcopio){programar(350);return;}
+   var [id,forzar]=cola.entries().next().value;cola.delete(id);
+   await completar(id,forzar);
+   programar(0);
+ }
+ async function esperarBaja(){
+   while(cqBajaEnCurso)await new Promise(resolve=>setTimeout(resolve,120));
+ }
+ async function completar(acId,forzar){
+   var a=cqAcopioPorId(acId);if(!a)return;
+   var seleccion=forzar&&reintentos.has(acId)?reintentos.get(acId):(idsPedido&&String(acPedido)===acId?idsPedido:null);
+   var lista=(forzar===true||seleccion?(a.retiros||[]).filter(r=>r.cqPedidoOrigen):pendientes(a)).filter(r=>(!seleccion||seleccion.has(String(r.id)))&&!cqIntegracionesRetiroCanceladas.has(acId+'::'+String(r.id))&&(forzar===true||Date.now()-(ultimos.get(acId+'::'+String(r.id))||0)>10000));
+   if(!lista.length){
+     if(seleccion&&!(a.retiros||[]).some(r=>seleccion.has(String(r.id)))){limpiarEnvioURL(acId);reintentos.delete(acId);aviso(acId,'',false,false);}
+     return;
    }
+   procesando=true;cqPedidoVinculosEnCurso=true;
+   var ids=new Set(lista.map(r=>String(r.id))),reservados=[...ids].map(id=>acId+'::'+id),fallos=0,detalle='';
+   reservados.forEach(k=>cqPedidoVinculosReservados.add(k));
+   aviso(acId,'Vinculando '+lista.length+' retiro(s) en segundo plano…',true,false);
    try{
-     // La solicitud ya confirmó todas las altas en una sola transacción.
-     // Una lectura de la fuente verifica el lote entero.
      var [remoto]=await Promise.all([leerFuente(acId),cargarConfigGastosAcopio()]);
-     var remotos=new Map((remoto.retiros||[]).map(r=>[String(r.id),r]));
-     var previo=forzar===true?await verificarDestinos(remoto,new Set(lista.map(r=>String(r.id)))):null;
+     var previo=forzar===true?await verificarDestinos(remoto,ids):null;
      for(var i=0;i<lista.length;i++){
-       var rid=String(lista[i].id);
-       // En una carga larga, otro dispositivo podría haber eliminado/editado
-       // un retiro. Confirmar cada siguiente fuente antes de crear destinos.
-       if(i>0){var actualizado=await leerFuente(acId);remotos=new Map((actualizado.retiros||[]).map(x=>[String(x.id),x]));}
-       var r=(getAcopio()?.retiros||[]).find(x=>String(x.id)===rid),rr=remotos.get(rid);
-       if(!r||!rr||!rr.cqPedidoOrigen){fallos++;continue;}
-       if(cqFirmaVinculoPedido(r)!==cqFirmaVinculoPedido(rr))throw new Error('Un retiro cambió durante el envío. Volvé a abrir el acopio antes de reintentar.');
-       if(String(getAcopio()?.id)!==acId)throw new Error('El acopio cambió durante la sincronización.');
-       ultimos.set(rid,Date.now());
-       el('cq-pedido-sync-info').textContent='Completando vínculos '+(i+1)+' de '+lista.length+' · '+r.materialName;
-       var key=acId+'::'+rid;
+       await esperarBaja();
+       var rid=String(lista[i].id),key=acId+'::'+rid;
+       if(cqIntegracionesRetiroCanceladas.has(key))continue;
+       if(i>0)remoto=await leerFuente(acId);
+       // Los datos y precios se toman del acopio de ORIGEN, no de la pantalla.
+       var origen=remoto,rr=(origen.retiros||[]).find(x=>String(x.id)===rid);
+       var vigente=(cqAcopioPorId(acId)?.retiros||[]).find(x=>String(x.id)===rid);
+       if(!rr||!rr.cqPedidoOrigen||!vigente||cqIntegracionesRetiroCanceladas.has(key))continue;
+       if(cqFirmaVinculoPedido(vigente)!==cqFirmaVinculoPedido(rr)){detalle='Un retiro cambió durante el envío.';continue;}
+       ultimos.set(key,Date.now());
+       aviso(acId,'Vinculando '+(i+1)+' de '+lista.length+' · '+rr.materialName,true,false);
        if(cqIntegracionesRetiroPromesas.has(key))await cqIntegracionesRetiroPromesas.get(key);
-       if(cqIntegracionesRetiroEnCurso.has(key)||cqIntegracionesRetiroCanceladas.has(key)){fallos++;continue;}
-       cqIntegracionesRetiroEnCurso.add(key);bloqueados.push(key);
-       // El estado confirmado en remoto prevalece sobre una copia local vieja.
-       var estados={acopioSyncEstado:'ok',acopioSyncError:''};
-       var tareas=[];
-       for(let destino of ['materiales','gastos','panol']){
-         if(destino==='materiales'&&r.cargarMateriales!==true)continue;
-         if(destino==='gastos'&&r.cargarGastos===false)continue;
-         if(destino==='panol'&&r.cargarPanol!==true)continue;
-         let estadoKey=destino+'SyncEstado',errorKey=destino+'SyncError',atKey=destino+'SyncAt';
-         if(previo?previo.get(rid)?.estados[estadoKey]==='ok':rr[estadoKey]==='ok'){estados[estadoKey]='ok';estados[errorKey]='';if(rr[atKey])estados[atKey]=rr[atKey];continue;}
-         tareas.push((async()=>{
-           try{
-             if(destino==='materiales'&&!obraGastosPermiteMaterialesAcopio(r.gastosObraId))throw new Error('Materiales deshabilitado para esta obra');
-             if(destino==='panol'&&!obraGastosPermitePanolAcopio(r.gastosObraId))throw new Error('Pañol deshabilitado para esta obra');
-             if(destino==='materiales')await cqSincronizarDestinoConReintento('Materiales',()=>sincronizarRetiroConMateriales(r,true),r,key);
-             else if(destino==='gastos')await cqSincronizarDestinoConReintento('Gastos',()=>sincronizarRetiroConGastos(r,true),r,key);
-             else await cqSincronizarDestinoConReintento('Pañol',()=>sincronizarRetiroConPanol(r,true,true),r,key);
-             estados[estadoKey]='ok';estados[errorKey]='';estados[atKey]=new Date().toISOString();
-           }catch(e){estados[estadoKey]='error';estados[errorKey]=String(e.message||e);}
-         })());
+       if(cqIntegracionesRetiroEnCurso.has(key)||cqIntegracionesRetiroCanceladas.has(key))continue;
+       cqIntegracionesRetiroEnCurso.add(key);
+       // Registrar la tarea exacta para que una baja posterior pueda esperar
+       // sólo esta escritura y limpiar después los vínculos sin resurrecciones.
+       var tarea=(async(r,ctx,k)=>{
+         var estados={acopioSyncEstado:'ok',acopioSyncError:''},tareas=[];
+         for(let destino of ['materiales','gastos','panol']){
+           if(destino==='materiales'&&r.cargarMateriales!==true)continue;
+           if(destino==='gastos'&&r.cargarGastos===false)continue;
+           if(destino==='panol'&&r.cargarPanol!==true)continue;
+           let estadoKey=destino+'SyncEstado',errorKey=destino+'SyncError',atKey=destino+'SyncAt';
+           if(previo?previo.get(String(r.id))?.estados[estadoKey]==='ok':r[estadoKey]==='ok'){estados[estadoKey]='ok';estados[errorKey]='';if(r[atKey])estados[atKey]=r[atKey];continue;}
+           tareas.push((async()=>{
+             try{
+               if(destino==='materiales'&&!obraGastosPermiteMaterialesAcopio(r.gastosObraId))throw new Error('Materiales deshabilitado para esta obra');
+               if(destino==='panol'&&!obraGastosPermitePanolAcopio(r.gastosObraId))throw new Error('Pañol deshabilitado para esta obra');
+               if(destino==='materiales')await cqSincronizarDestinoConReintento('Materiales',()=>sincronizarRetiroConMateriales(r,true,ctx),r,k);
+               else if(destino==='gastos')await cqSincronizarDestinoConReintento('Gastos',()=>sincronizarRetiroConGastos(r,true,null,ctx),r,k);
+               else await cqSincronizarDestinoConReintento('Pañol',()=>sincronizarRetiroConPanol(r,true,true,ctx),r,k);
+               estados[estadoKey]='ok';estados[errorKey]='';estados[atKey]=new Date().toISOString();
+             }catch(e){estados[estadoKey]='error';estados[errorKey]=String(e.message||e);}
+           })());
+         }
+         await Promise.all(tareas);
+         var actual=(cqAcopioPorId(acId)?.retiros||[]).find(x=>String(x.id)===String(r.id));
+         if(actual&&!cqIntegracionesRetiroCanceladas.has(k)&&cqFirmaVinculoPedido(actual)===cqFirmaVinculoPedido(r))Object.assign(actual,estados);
+       })(rr,origen,key);
+       cqIntegracionesRetiroPromesas.set(key,tarea);
+       try{await tarea;}finally{
+         cqIntegracionesRetiroEnCurso.delete(key);
+         if(cqIntegracionesRetiroPromesas.get(key)===tarea)cqIntegracionesRetiroPromesas.delete(key);
        }
-       // Los módulos de un retiro usan documentos diferentes; se ejecutan juntos.
-       // Los retiros pasan de a uno para no competir sobre Materiales o stock_v1.
-       await Promise.all(tareas);
-       estadosLote.set(rid,estados);
-       aplicarEstados();
-       ultimo=r;
+       if(String(getAcopio()?.id)===acId)try{renderRetirarHistorial();}catch(e){}
      }
-     el('cq-pedido-sync-info').textContent='Verificando los vínculos reales en Firebase…';
-     var ids=seleccion?new Set(seleccion):new Set(lista.map(r=>String(r.id)));
-     var confirmado=await leerFuente(acId);
-     var reales=await verificarDestinos(confirmado,ids);
-     var res=await confirmarEstados(acId,ids,reales);
-     fallos=res.fallos;
-     var detalle=[...reales.values()].flatMap(v=>['materiales','gastos','panol'].filter(k=>v.estados[k+'SyncEstado']==='error').map(k=>v.estados[k+'SyncError'])).filter(Boolean);
-     el('cq-pedido-sync-info').textContent=fallos?'Los retiros ya están registrados. '+fallos+' retiro(s) con vínculos pendientes. '+(detalle.length?[...new Set(detalle)].slice(0,2).join(' ')+' ':'')+'No vuelvas a cargar la solicitud.':'✓ '+res.ok+' retiro(s) vinculados y verificados correctamente.'+(res.eliminados?' '+res.eliminados+' retiro(s) ya eliminados.':'');
-     if(!fallos)limpiarEnvioURL();
-   }catch(e){
-     fallos++;
-     el('cq-pedido-sync-info').textContent='Los retiros ya fueron enviados a Acopio. No se completaron todos los vínculos: '+(e.message||e)+'. No repitas la carga.';
-   }finally{
-     bloqueados.forEach(key=>cqIntegracionesRetiroEnCurso.delete(key));
-     cqReconciliandoIntegraciones=false;procesando=false;
-     el('cq-pedido-sync-spin').style.display='none';
-     el('cq-pedido-sync-close').style.display='inline-block';el('cq-pedido-sync-back').style.display='inline-block';
-     if(fallos&&!seleccion){idsPedido=new Set(lista.map(r=>String(r.id)));acPedido=acId;}
-     el('cq-pedido-sync-retry').style.display=fallos?'inline-block':'none';
-     try{renderRetirarHistorial();}catch(e){}
+     await esperarBaja();
+     // No confirmar un registro eliminado localmente durante la carga.
+     var verificarIds=new Set([...ids].filter(id=>!cqIntegracionesRetiroCanceladas.has(acId+'::'+id)));
+     if(verificarIds.size){
+       aviso(acId,'Verificando los vínculos en segundo plano…',true,false);
+       var confirmado=await leerFuente(acId);
+       var reales=await verificarDestinos(confirmado,verificarIds);
+       await esperarBaja();
+       verificarIds=new Set([...verificarIds].filter(id=>!cqIntegracionesRetiroCanceladas.has(acId+'::'+id)));
+       var res=await confirmarEstados(acId,verificarIds,reales);
+       fallos=res.fallos;
+       detalle=[...reales.values()].flatMap(v=>['materiales','gastos','panol'].filter(k=>v.estados[k+'SyncEstado']==='error').map(k=>v.estados[k+'SyncError'])).filter(Boolean).slice(0,1).join(' ')||detalle;
+       if(!fallos&&res.ok)toast('✓ '+res.ok+' retiro(s) vinculados');
+     }
+     if(!fallos){limpiarEnvioURL(acId);reintentos.delete(acId);aviso(acId,'',false,false);}
+   }catch(e){fallos++;detalle=String(e.message||e);console.warn('Vínculos de Solicitudes',e);}
+   finally{
+     reservados.forEach(key=>cqPedidoVinculosReservados.delete(key));
+     cqPedidoVinculosEnCurso=false;procesando=false;
+     if(fallos){
+       reintentos.set(acId,ids);
+       aviso(acId,'Quedaron vínculos pendientes. '+detalle+' No vuelvas a enviar la solicitud.',false,true);
+       toast('Vínculos pendientes en '+(a.nombre||'Acopio')+' · revisá los puntos','err');
+     }
+     if(String(getAcopio()?.id)===acId)try{renderRetirarHistorial();}catch(e){}
    }
  }
- window.cqReintentarPedidoAcopio=function(){ultimos.clear();completar(true);};
+ window.cqReintentarPedidoAcopio=function(){
+   var a=getAcopio();if(!a)return;
+   encolar(a.id,true);
+ };
  var abrirPrev=window.abrirAcopio;
- window.abrirAcopio=function(id){var val=abrirPrev.apply(this,arguments);if(!procesando)setTimeout(completar,0);return val;};
+ window.abrirAcopio=function(id){var val=abrirPrev.apply(this,arguments);actualizarAviso();encolar(id,false);return val;};
  function entrada(){
    if(!requested||!window.__cqAcopioInicialConfirmado)return;
-   var a=(DB.acopios||[]).find(x=>String(x.id)===String(requested));
+   var a=cqAcopioPorId(requested);
    requested=null;if(a)window.abrirAcopio(a.id);
  }
  document.addEventListener('cq-acopio-datos-confirmados',entrada,{once:true});
