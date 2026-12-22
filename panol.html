@@ -4342,9 +4342,6 @@ async function loadFromFirebase(){
     // Tareas auxiliares, sin bloquear el acceso una vez confirmado el stock.
     cqPanolCacheInicialEnCurso.then(function(){
       cqPanolMigrarCopiasViejas().catch(function(e){console.warn(e);});
-      // Corre sólo cuando hay registros históricos pendientes de limpieza.
-      // No se ejecuta durante la sincronización inicial.
-      cqLimpiarTechiCau29_77Panol().catch(function(e){console.warn(e);});
     });
     panolGuardarBackupFirebase(copiaConfirmada,'carga válida desde Firebase').catch(function(e){console.warn(e);});
     return true;
@@ -4414,7 +4411,6 @@ function startFirebase(){
       var copiaSnapshot=panolClonarEstado(state);
       var cachéActualizado=await cqPanolGuardarLocalSeguro(DB_KEY,JSON.stringify(copiaSnapshot));
       await panolGuardarBackupLocal(copiaSnapshot,'snapshot Firebase');
-      cqLimpiarTechiCau29_77Panol().catch(function(e){console.warn(e);});
       if(!window.__cqPanolUltimoErrorGuardado)
         setSyncStatus(cachéActualizado?'Actualizado':'Firebase ON · memoria local llena','ok');
       renderActive();
@@ -6521,19 +6517,22 @@ var cqMaterialesDocCacheAtPanol=0;
 // CQ 14/09/2026 — si una salida que DEBE estar en Materiales desaparece del
 // documento principal, Pañol la vuelve a materializar. El Set evita bucles.
 var cqReparandoMaterialesPanol=new Set();
+var cqPanolColaReparacionMateriales=Promise.resolve();
+var cqPanolUltimoIntentoMateriales=new Map();
 
 function cqProgramarReparacionMaterialesPanol(mov){
   if(!mov||mov.tipo!=='salida'||mov.materialesAgregar===false)return;
   if(cqPanolBorrandoConsumos.has(String(mov.id)))return;
   if(!movimientoVisiblePanol(mov) || (mov.gastosObraId&&!obraPermiteMaterialesPanol(mov.gastosObraId)))return;
   var iid=integracionConsumoId(mov.id);
-  if(cqReparandoMaterialesPanol.has(String(iid)))return;
+  if(cqReparandoMaterialesPanol.has(String(iid))||Date.now()-(cqPanolUltimoIntentoMateriales.get(iid)||0)<60000)return;
 
   cqReparandoMaterialesPanol.add(String(iid));
   mov.materialesSyncEstado='pendiente';
   mov.materialesSyncError='Reconciliando automáticamente con Materiales…';
 
-  setTimeout(async function(){
+  cqPanolColaReparacionMateriales=cqPanolColaReparacionMateriales.catch(function(){}).then(async function(){
+    cqPanolUltimoIntentoMateriales.set(iid,Date.now());
     try{
       var actual=state.movimientos.find(function(x){
         return x && String(x.id)===String(mov.id) && x.tipo==='salida';
@@ -6550,7 +6549,8 @@ function cqProgramarReparacionMaterialesPanol(mov){
         nombre:actual.materialName||''
       };
 
-      await sincronizarConsumoConMateriales(actual,true,prod);
+      var confirmado=await sincronizarConsumoConMateriales(actual,true,prod,{reparacionAutomatica:true});
+      if(confirmado!==true)return;
       actual.materialesSyncEstado='ok';
       actual.materialesSyncError='';
       // El listener de Materiales determina el punto verde; no publicar stock
@@ -6569,7 +6569,8 @@ function cqProgramarReparacionMaterialesPanol(mov){
       cqReparandoMaterialesPanol.delete(String(iid));
       try{if(curTab==='obras')renderObrasTab();}catch(_e){}
     }
-  },250);
+  });
+  return true;
 }
 function estadoMaterialesConsumo(mov){
   if(!mov)return {cls:'err',txt:'No se pudo verificar Materiales'};
@@ -6647,11 +6648,9 @@ function iniciarVerificacionMaterialesPanol(){
         }
       }else{
         if(!cqReparandoMaterialesPanol.has(String(iid)) &&
-           !(typeof cqSyncIdsEnColaPanol!=='undefined'&&cqSyncIdsEnColaPanol&&cqSyncIdsEnColaPanol.has(String(m.id)))){
-          m.materialesSyncEstado='pendiente';
-          m.materialesSyncError='La carga faltaba en Materiales · reparación automática en curso';
+           !(typeof cqSyncIdsEnColaPanol!=='undefined'&&cqSyncIdsEnColaPanol&&cqSyncIdsEnColaPanol.has(String(m.id)))&&
+           cqProgramarReparacionMaterialesPanol(m)===true){
           cambioEstado=true;
-          cqProgramarReparacionMaterialesPanol(m);
         }
       }
     });
@@ -6972,6 +6971,36 @@ async function cqMaterializarEnMaterialesDirecto(ev,ctx){
   var resultado=await runTx(db,async function(tx){
     var snap=await tx.get(ref);
     var data=snap.exists()?(snap.data()||{}):{};
+    if(ctx.reparacionAutomatica){
+      if(!snap.exists())throw new Error('No se confirmó la planilla de Materiales');
+      var origen=await tx.get(docFn(db,DOC_COL,DOC_ID));
+      var raw=origen.exists()?origen.data()||{}:{};
+      var fuente=raw.db||raw;
+      var movs=(Array.isArray(fuente.movimientos)?fuente.movimientos:[]).filter(function(m){
+        return m&&String(m.id)===String(ev.sourceMovementId);
+      });
+      var m=movs.length===1?movs[0]:null;
+      var cant=m?Number(m.materialesCantidad!=null?m.materialesCantidad:m.cantidad):NaN;
+      var fecha=m&&m.ts?new Date(m.ts).toISOString().slice(0,10):'';
+      if(!m||m.tipo!=='salida'||m.materialesAgregar===false||!m.ts||fecha!==ev.fecha||
+         !Number.isFinite(cant)||Math.abs(cant-Number(ev.qty))>0.000001||
+         (ctx.obraId&&String(m.gastosObraId||'')!==String(ctx.obraId)))
+        return {ok:false,motivo:'La salida ya no coincide con el origen confirmado; revisar antes de reparar'};
+
+      var bajas=await tx.get(docFn(db,'materiales','tombstones_cargas_v2'));
+      var bad=bajas.exists()?bajas.data()||{}:{};
+      var id=String(ev.integrationId);
+      var normObra=cqMatNormDirecto(ev.obraName);
+      var key='src:panol|mov:'+String(ev.sourceMovementId)+'|obra:'+normObra;
+      var list=function(xs){return Array.isArray(xs)?xs.map(String):[];};
+      var restaurado=list(data.restoredIntegrationIds).includes(id);
+      if(!restaurado&&(list(data.ignoredIntegrationIds).concat(list(bad.ids),list(bad.ignoredIntegrationIds)).includes(id)||
+          list(data.ignoredIntegrationKeys).concat(list(bad.keys),list(bad.ignoredIntegrationKeys)).includes(key)))
+        return {ok:false,motivo:'Carga dada de baja expresamente en Materiales; no se recreó'};
+      // No tocar una carga existente, incluso si la pestaña se quedó con una copia vieja.
+      if((data.cargas||[]).some(function(c){return c&&c.activo!==false&&String(c.integracionId||'')===id;}))
+        return {ok:true,cambio:false};
+    }
     try{delete data.updatedAt;}catch(_e){}
 
     var r=cqMatAplicarEventoDirecto(data,ev);
@@ -7006,56 +7035,23 @@ async function cqMaterializarEnMaterialesDirecto(ev,ctx){
 // Una salida a obra genera/actualiza un único movimiento automático.
 // ═══════════════════════════════════════════
 
-function cqNormTechi(v){
-  return String(v||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]/g,'');
-}
-function cqEsTechiCau29_77(mov,prod){
-  var nombre=String((prod&&prod.nombre)||mov.materialName||'');
-  var obra=String(nombreObraMovPanol(mov)||mov.obra||'');
-  return cqNormTechi(nombre).includes('techicau') && claveLoteMzPanol(obra)==='29/77';
-}
-async function cqLimpiarTechiCau29_77Panol(){
-  if(!window._dbReady)return false;
-  var afectados=state.movimientos.filter(function(m){
-    if(m.tipo!=='salida')return false;
-    var prod=state.productos.find(function(p){return p.id===m.prodId;})||null;
-    return cqEsTechiCau29_77(m,prod)
-      && String(m.gastosSyncError||'')!=='Limpieza forzada Techi Cau 29/77';
-  });
-  if(!afectados.length)return false;
-
-  var cambio=false;
-  for(var i=0;i<afectados.length;i++){
-    var mov=afectados[i];
-    var prod=state.productos.find(function(p){return p.id===mov.prodId;})||{
-      codigo:mov.materialCode||'',nombre:mov.materialName||'Techi Cau'
-    };
-    try{await sincronizarConsumoConMateriales(mov,false,prod);cambio=true;}catch(e){console.warn(e);}
-    try{
-      if(mov.gastosObraId){await upsertGastoPanol(mov.gastosObraId,gastoPayloadPanol(mov),true);cambio=true;}
-    }catch(e){console.warn(e);}
-    mov.gastosSyncEstado='error';
-    mov.gastosSyncError='Limpieza forzada Techi Cau 29/77';
-  }
-  if(cambio)await persist();
-  return cambio;
-}
-
 function integracionConsumoId(movId){ return 'panol_'+String(movId); }
 async function cqVerificarCargaMaterialesReal(iid,payload){
   if(!window._getDoc||!window._doc||!window._db){
     throw new Error('Firebase no permite verificar Materiales');
   }
-  var snap=await window._getDoc(
+  var snap=await (window._getDocFromServer||window._getDoc)(
     window._doc(window._db,'materiales','data_planilla_exacta_v4')
   );
-  if(!snap.exists())return false;
+  if(!snap.exists()||(snap.metadata&&(snap.metadata.fromCache||snap.metadata.hasPendingWrites)))return false;
 
   var d=snap.data()||{};
   var cargas=Array.isArray(d.cargas)?d.cargas:[];
-  var c=cargas.find(function(x){
-    return String(x&&x.integracionId||'')===String(iid);
-  })||null;
+  var coincidencias=cargas.filter(function(x){
+    return x&&x.activo!==false&&String(x.integracionId||'')===String(iid);
+  });
+  if(coincidencias.length>1)return false;
+  var c=coincidencias[0]||null;
 
   if(payload&&payload.active===false)return !c;
   if(!c)return false;
@@ -7066,7 +7062,7 @@ async function cqVerificarCargaMaterialesReal(iid,payload){
   var obraReal=cqMatClaveObraDirecto(c.obraNameOrigen||c.obraName||'');
   var obraOk=!obraEsperada||!obraReal||obraEsperada===obraReal;
 
-  return qtyOk&&obraOk;
+  return qtyOk&&obraOk&&String(c.fecha||'').slice(0,10)===String(payload.fecha||'').slice(0,10);
 }
 
 async function sincronizarConsumoConMateriales(mov,activo,prodFallback,opciones){
@@ -7133,15 +7129,16 @@ async function sincronizarConsumoConMateriales(mov,activo,prodFallback,opciones)
 
   if(payload.active && !payload.obraName) throw new Error('Obra no encontrada');
 
-  // 1) Mantener la integración como auditoría y respaldo.
-  await window._setDoc(window._doc(window._db,'materiales_integraciones',iid),payload);
+  var reparacionAutomatica=!!(payload.active&&opciones&&opciones.reparacionAutomatica);
+  var contextoMat={db:window._db,doc:window._doc,runTransaction:window._runTransaction,
+    reparacionAutomatica:reparacionAutomatica,obraId:mov.gastosObraId||''};
+  // En una reparación automática no señalar un alta en auditoría antes de
+  // comprobar que el origen sigue vigente y que no hubo una baja expresa.
+  if(!reparacionAutomatica)
+    await window._setDoc(window._doc(window._db,'materiales_integraciones',iid),payload);
 
   // 2) Aplicarla inmediatamente al documento principal de Materiales.
-  await cqMaterializarEnMaterialesDirecto(payload,{
-    db:window._db,
-    doc:window._doc,
-    runTransaction:window._runTransaction
-  });
+  await cqMaterializarEnMaterialesDirecto(payload,contextoMat);
 
   // 3) Verificación REAL. Una transacción exitosa no alcanza si otro cliente
   //    pisa el documento inmediatamente después. Leemos Materiales y confirmamos.
@@ -7150,11 +7147,7 @@ async function sincronizarConsumoConMateriales(mov,activo,prodFallback,opciones)
   // Reintento automático una vez ante una carrera de sincronización.
   if(!confirmado){
     await new Promise(function(resolve){setTimeout(resolve,180);});
-    await cqMaterializarEnMaterialesDirecto(payload,{
-      db:window._db,
-      doc:window._doc,
-      runTransaction:window._runTransaction
-    });
+    await cqMaterializarEnMaterialesDirecto(payload,contextoMat);
     confirmado=await cqVerificarCargaMaterialesReal(iid,payload);
   }
 
@@ -7169,6 +7162,7 @@ async function sincronizarConsumoConMateriales(mov,activo,prodFallback,opciones)
     throw new Error(mov.materialesSyncError);
   }
 
+  if(reparacionAutomatica)await window._setDoc(window._doc(window._db,'materiales_integraciones',iid),payload);
   if(!(materialesIntegradosPanol instanceof Set))materialesIntegradosPanol=new Set();
   if(payload.active){
     materialesIntegradosPanol.add(String(iid));
