@@ -2208,7 +2208,7 @@ function obraChipClass(o){return isOficinaObra(o.id)?'obra-oficina':(isAcopioObr
 function categoriasCargaObra(id=curObra){
   if(isOficinaObra(id))return ['ofi'];
   const base=Object.keys(DEFAULT_CAT_LABELS).filter(c=>c!=='ofi'&&(!isAcopioObra(id)||(c!=='mo'&&c!=='ext')));
-  const extra=(config.categoriasExtra||[]).filter(c=>c&&c.activa!==false).map(c=>String(c.id));
+  const extra=(config.categoriasExtra||[]).filter(c=>c&&c.activa!==false&&c.eliminada!==true).map(c=>String(c.id));
   return [...base,...extra];
 }
 function categoriasPermitidasObra(id=curObra){
@@ -2277,7 +2277,7 @@ async function cqMigrarArchivoCompartido(data){
   }catch(e){console.warn('No se pudo migrar el archivo exclusivo de Gastos',e);}
   finally{cqMigracionArchivoEnCurso=false;}
 }
-function normalizeConfig(c){c=c||{};c.obras=Array.isArray(c.obras)?c.obras:DEFAULT_OBRAS.map(o=>({...o}));c.obras=cqMigrarArchivoGastos(c.obras);c.subrubros=c.subrubros||{};c.categoryLabels=(c.categoryLabels&&typeof c.categoryLabels==='object')?c.categoryLabels:{};Object.keys(DEFAULT_CAT_LABELS).forEach(cat=>{const v=String(c.categoryLabels[cat]||'').trim();c.categoryLabels[cat]=v||DEFAULT_CAT_LABELS[cat];});c.categoriasExtra=Array.isArray(c.categoriasExtra)?c.categoriasExtra.filter(x=>x&&typeof x.id==='string'&&/^cqcat_[a-z0-9_]+$/.test(x.id)).map(x=>({id:x.id,label:String(c.categoryLabels[x.id]||x.label||x.id).trim().slice(0,100),activa:x.activa!==false})):[];
+function normalizeConfig(c){c=c||{};c.obras=Array.isArray(c.obras)?c.obras:DEFAULT_OBRAS.map(o=>({...o}));c.obras=cqMigrarArchivoGastos(c.obras);c.subrubros=c.subrubros||{};c.categoryLabels=(c.categoryLabels&&typeof c.categoryLabels==='object')?c.categoryLabels:{};Object.keys(DEFAULT_CAT_LABELS).forEach(cat=>{const v=String(c.categoryLabels[cat]||'').trim();c.categoryLabels[cat]=v||DEFAULT_CAT_LABELS[cat];});c.categoriasExtra=Array.isArray(c.categoriasExtra)?c.categoriasExtra.filter(x=>x&&typeof x.id==='string'&&/^cqcat_[a-z0-9_]+$/.test(x.id)).map(x=>({id:x.id,label:String(c.categoryLabels[x.id]||x.label||x.id).trim().slice(0,100),activa:x.eliminada!==true&&x.activa!==false,eliminada:x.eliminada===true})):[];
 for(const x of c.categoriasExtra){c.categoryLabels[x.id]=x.label;if(!Array.isArray(c.subrubros[x.id]))c.subrubros[x.id]=[];}
 Object.assign(CAT_LABELS,DEFAULT_CAT_LABELS,c.categoryLabels);
 for(const x of c.categoriasExtra){CAT_SHORT[x.id]=x.label;CAT_COLORS[x.id]='cat-mat';TAG_COLORS[x.id]='tag-mat';}
@@ -3424,6 +3424,7 @@ async function saveGastoMasivo(){
   if(cqGastosMasivoGuardando)return;
   const fecha=document.getElementById('gm-fecha').value;
   const cat=document.getElementById('gm-cat').value;
+  if((config.categoriasExtra||[]).some(c=>c.id===cat&&c.eliminada===true)){alert('Esta categoría fue eliminada de Config. Elegí otra categoría para la carga masiva.');return;}
   const subrubroEscrito=(document.getElementById('gm-subrubro-search').value||'').trim();
   const subrubroSeleccionado=document.getElementById('gm-subrubro').value;
   const subrubro=subrubroEscrito||subrubroSeleccionado;
@@ -3483,7 +3484,7 @@ async function saveGastoMasivo(){
   }finally{cqGastosMasivoGuardando=false;}
 }
 
-async function saveGasto(){if(cqGastosGuardandoSinCopia)return;const fecha=document.getElementById('g-fecha').value,cat=document.getElementById('g-cat').value,subrubro=document.getElementById('g-subrubro-sel').value,moneda=document.getElementById('g-moneda').value,montoIngresado=parseFloat(document.getElementById('g-monto').value),tc=parseFloat(document.getElementById('g-tc').value)||getDefaultTC(),nota=document.getElementById('g-nota').value.trim(),editId=document.getElementById('gasto-edit-id')?.value||'',esIngreso=document.getElementById('gasto-tipo')?.value==='ingreso';const usuarioActual=ensureUserName();if(!usuarioActual){openUserSelector();alert('Primero elegí quién está usando la app.');return;}const permiteNegativo=permiteMontoNegativo(cat,subrubro);if(!fecha||!subrubro||isNaN(montoIngresado)||montoIngresado===0||(esIngreso&&montoIngresado<0)||(!esIngreso&&!permiteNegativo&&montoIngresado<0)){alert(esIngreso?'Completá fecha, subrubro y un monto positivo. El sistema lo guardará automáticamente en negativo.':(permiteNegativo?'Completá fecha, subrubro y un monto distinto de cero. En Materiales podés usar negativo para que sume como crédito/devolución.':'Completá fecha, subrubro y monto positivo'));return}const monto=esIngreso?-Math.abs(montoIngresado):montoIngresado;setDefaultTC(tc);const nowISO=new Date().toISOString();const finTipo=document.getElementById('g-fin-tipo')?.value||'',finUnidad=finTipo?(document.getElementById('g-fin-unidad')?.value||''):'';
+async function saveGasto(){if(cqGastosGuardandoSinCopia)return;const fecha=document.getElementById('g-fecha').value,cat=document.getElementById('g-cat').value,subrubro=document.getElementById('g-subrubro-sel').value,moneda=document.getElementById('g-moneda').value,montoIngresado=parseFloat(document.getElementById('g-monto').value),tc=parseFloat(document.getElementById('g-tc').value)||getDefaultTC(),nota=document.getElementById('g-nota').value.trim(),editId=document.getElementById('gasto-edit-id')?.value||'',esIngreso=document.getElementById('gasto-tipo')?.value==='ingreso';const categoriaEliminada=(config.categoriasExtra||[]).some(c=>c.id===cat&&c.eliminada===true);if(categoriaEliminada&&(!editId||!getS().gastos.some(g=>String(g.id)===String(editId)&&g.cat===cat))){alert('Esta categoría fue eliminada de Config. Elegí otra categoría para la nueva carga.');return;}const usuarioActual=ensureUserName();if(!usuarioActual){openUserSelector();alert('Primero elegí quién está usando la app.');return;}const permiteNegativo=permiteMontoNegativo(cat,subrubro);if(!fecha||!subrubro||isNaN(montoIngresado)||montoIngresado===0||(esIngreso&&montoIngresado<0)||(!esIngreso&&!permiteNegativo&&montoIngresado<0)){alert(esIngreso?'Completá fecha, subrubro y un monto positivo. El sistema lo guardará automáticamente en negativo.':(permiteNegativo?'Completá fecha, subrubro y un monto distinto de cero. En Materiales podés usar negativo para que sume como crédito/devolución.':'Completá fecha, subrubro y monto positivo'));return}const monto=esIngreso?-Math.abs(montoIngresado):montoIngresado;setDefaultTC(tc);const nowISO=new Date().toISOString();const finTipo=document.getElementById('g-fin-tipo')?.value||'',finUnidad=finTipo?(document.getElementById('g-fin-unidad')?.value||''):'';
 if(finTipo&&isObraSimple(curObra)){alert('Los cobros y comisiones por venta deben asignarse a una obra, no a Oficina ni Acopio.');return;}
 if(finTipo&&!finUnidad){alert('Seleccioná la Unidad A o B correspondiente al cobro o comisión.');return;}
 if(finTipo==='comision'&&esIngreso){alert('La comisión debe cargarse como gasto (salida), no como ingreso.');return;}
@@ -4255,7 +4256,7 @@ startFirebaseSync=async function(){
       if(conf.exists()){
         const data=conf.data();
         if(data.obras&&data.subrubros){
-          config=normalizeConfig({obras:data.obras,subrubros:data.subrubros,categoryLabels:data.categoryLabels,defaultTC:data.defaultTC});
+          config=normalizeConfig({obras:data.obras,subrubros:data.subrubros,categoryLabels:data.categoryLabels,categoriasExtra:data.categoriasExtra,defaultTC:data.defaultTC});
           cqGastosLocalSet('gastos_config',JSON.stringify(config));
           if(!config.obras.find(o=>o.id===curObra))curObra=config.obras[0]?.id||curObra;
           config.obras.forEach(o=>{if(!state[o.id])state[o.id]=emptyState();});
@@ -11779,6 +11780,13 @@ function cqFinGastoUI(){
 #cq-nuevas-categorias button{background:#00CE7C;color:#071E42;border:0;border-radius:9px;padding:8px 12px;font-weight:900;cursor:pointer;font-family:inherit}
 .cq-extra-off{opacity:.64}.cq-extra-tag{margin-left:6px;padding:2px 6px;border-radius:5px;background:#D9EDE4;color:#34604C;font-size:9px;font-weight:800}
 .cq-extra-btn{border:1px solid #CDDAD1;background:#fff;border-radius:7px;padding:5px 8px;font-size:10px;font-weight:850;color:#314F42;cursor:pointer}
+#subrubros-config .cq-extra-actions{flex-wrap:wrap;justify-content:flex-end}
+#subrubros-config .cq-extra-delete{border-color:#E5C3C7!important;background:#FFF6F6!important;color:#9B464D!important}
+#subrubros-config .cq-extra-delete:hover{background:#FBE7E8!important}
+#cq-nuevas-categorias .cq-categorias-eliminadas{margin-top:10px;padding:8px 10px;background:#fff;border:1px solid #E1E8E3;border-radius:9px}
+#cq-nuevas-categorias .cq-categorias-eliminadas summary{font-size:11px;font-weight:800;color:#6F7C76;cursor:pointer}
+#cq-nuevas-categorias .cq-cat-eliminada-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 0;border-top:1px solid #E8EDE9;margin-top:5px;font-size:11px;color:#6F7C76;overflow-wrap:anywhere}
+#cq-nuevas-categorias .cq-cat-eliminada-row button{flex:0 0 auto;background:#fff;color:#34604C;border:1px solid #CDE4D8;border-radius:7px;padding:5px 8px;font-size:10px}
 </style>
 <script id="cq-categorias-generales-v1">
 (function(){
@@ -11789,22 +11797,52 @@ function cqFinGastoUI(){
     if(raw===null)return;
     const nombre=String(raw).trim().slice(0,100);
     if(!nombre){alert('Ingresá un nombre.');return;}
-    const nombres=Object.values(CAT_LABELS).map(x=>String(x).toLocaleLowerCase('es'));
-    if(nombres.includes(nombre.toLocaleLowerCase('es'))){alert('Ya existe una categoría con ese nombre.');return;}
+    const normal=nombre.toLocaleLowerCase('es');
+    const existentes=(config.categoriasExtra||[]);
+    const nombres=Object.entries(CAT_LABELS).filter(([id])=>!existentes.some(c=>c.id===id&&c.eliminada===true)).map(([,v])=>String(v).toLocaleLowerCase('es'));
+    if(nombres.includes(normal)){alert('Ya existe una categoría con ese nombre.');return;}
+    const eliminada=existentes.find(c=>c.eliminada===true&&String(c.label).toLocaleLowerCase('es')===normal);
+    if(eliminada){window.cqRestaurarCategoriaGeneral(eliminada.id);return;}
     const base=nombre.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,35)||'nueva';
     const id='cqcat_'+base+'_'+Date.now().toString(36);
     config.categoriasExtra=Array.isArray(config.categoriasExtra)?config.categoriasExtra:[];
-    config.categoriasExtra.push({id,label:nombre,activa:true});
+    config.categoriasExtra.push({id,label:nombre,activa:true,eliminada:false});
     if(!config.categoryLabels)config.categoryLabels={};config.categoryLabels[id]=nombre;
     config.subrubros[id]=[];CAT_LABELS[id]=nombre;CAT_SHORT[id]=nombre;CAT_COLORS[id]='cat-mat';TAG_COLORS[id]='tag-mat';
     persistConfig();renderAll();renderConfig();
     alert('Categoría creada. Ahora agregá sus subrubros desde Config.');
   };
   window.cqActivarCategoriaGeneral=function(id){
-    const cat=(config.categoriasExtra||[]).find(x=>x.id===id);if(!cat)return;
+    const cat=(config.categoriasExtra||[]).find(x=>x.id===id);if(!cat||cat.eliminada===true)return;
     const estado=cat.activa!==false;
     if(estado&&!confirm('¿Desactivar esta categoría para nuevas cargas?\nLos gastos existentes no se borran ni reclasifican.'))return;
     cat.activa=!estado;
+    persistConfig();renderAll();renderConfig();
+  };
+  window.cqEliminarCategoriaGeneral=function(id){
+    // Las categorías de sistema tienen IDs fijos usados por los vínculos, presupuestos y reportes.
+    const cat=(config.categoriasExtra||[]).find(x=>x.id===id);
+    if(!cat||!/^cqcat_[a-z0-9_]+$/.test(String(id))||Object.prototype.hasOwnProperty.call(DEFAULT_CAT_LABELS,id)){
+      alert('Las categorías base del sistema no se pueden eliminar.');return;
+    }
+    if(cat.eliminada===true)return;
+    if(!confirm('¿Eliminar la categoría "'+cat.label+'"?\n\nSe quitará de Config y de las nuevas cargas en los módulos vinculados. Los gastos, subrubros e importes históricos se conservan.'))return;
+    // Baja lógica: no eliminar referencias ni reescribir gastos de ninguna obra.
+    // activa=false es el permiso que ya respetan las apps conectadas.
+    cat.activa=false;
+    cat.eliminada=true;
+    persistConfig();renderAll();renderConfig();
+  };
+  window.cqRestaurarCategoriaGeneral=function(id){
+    const cat=(config.categoriasExtra||[]).find(x=>x.id===id&&x.eliminada===true);
+    if(!cat)return;
+    const nombre=String(cat.label||'').toLocaleLowerCase('es');
+    const otros=(config.categoriasExtra||[]);
+    if(Object.entries(CAT_LABELS).some(([k,v])=>k!==id&&String(v).toLocaleLowerCase('es')===nombre&&!otros.some(x=>x.id===k&&x.eliminada===true))){
+      alert('Ya hay otra categoría con ese nombre. Modificá su nombre antes de restaurar esta categoría.');return;
+    }
+    if(!confirm('¿Restaurar la categoría "'+cat.label+'"? Volverá a estar disponible para nuevas cargas.'))return;
+    cat.eliminada=false;cat.activa=true;
     persistConfig();renderAll();renderConfig();
   };
   const old=window.renderConfig;
@@ -11814,19 +11852,36 @@ function cqFinGastoUI(){
     const list=document.getElementById('subrubros-config');if(!list)return result;
     let intro=document.getElementById('cq-nuevas-categorias');
     if(!intro){intro=document.createElement('section');intro.id='cq-nuevas-categorias';list.parentElement.insertBefore(intro,list);}
-    intro.innerHTML='<div class="cq-head"><div><strong>Categorías principales compartidas</strong><small>Creá categorías generales con subrubros. Se sincronizan con Caja Gerencia, Caja Chica y Pañol mediante Firebase. Los gastos ya registrados no cambian.</small></div><button type="button" onclick="cqCrearCategoriaGeneral()">＋ Nueva categoría</button></div>';
+    const estabaAbierto=!!intro.querySelector('.cq-categorias-eliminadas')?.open;
+    intro.innerHTML='<div class="cq-head"><div><strong>Categorías principales compartidas</strong><small>Creá categorías generales con subrubros. Se sincronizan con Caja Gerencia, Caja Chica y Pañol mediante Firebase. Los gastos ya registrados no cambian. Las categorías base del sistema no se pueden eliminar.</small></div><button type="button" onclick="cqCrearCategoriaGeneral()">＋ Nueva categoría</button></div>';
+    const eliminadas=(config.categoriasExtra||[]).filter(c=>c.eliminada===true);
+    if(eliminadas.length){
+      const detalles=document.createElement('details');detalles.className='cq-categorias-eliminadas';detalles.open=estabaAbierto;
+      const resumen=document.createElement('summary');resumen.textContent='Categorías eliminadas ('+eliminadas.length+')';detalles.appendChild(resumen);
+      eliminadas.forEach(cat=>{
+        const fila=document.createElement('div');fila.className='cq-cat-eliminada-row';
+        const texto=document.createElement('span');texto.textContent=cat.label;
+        const restaurar=document.createElement('button');restaurar.type='button';restaurar.textContent='Restaurar';restaurar.onclick=()=>window.cqRestaurarCategoriaGeneral(cat.id);
+        fila.append(texto,restaurar);detalles.appendChild(fila);
+      });
+      intro.appendChild(detalles);
+    }
     const cards=list.querySelectorAll(':scope > .card');
     // Mantener el orden original del renderizador de categorías (no se reordena).
     Object.keys(CAT_LABELS).forEach((id,i)=>{
       const cat=(config.categoriasExtra||[]).find(x=>x.id===id),card=cards[i];
       if(!cat||!card)return;
+      if(cat.eliminada===true){card.remove();return;}
       const hd=card.querySelector('.card-hd');if(!hd)return;
-      const actions=hd.querySelector('span:last-child');if(!actions)return;
+      const actions=hd.querySelector(':scope > span:last-child');if(!actions)return;
+      actions.classList.add('cq-extra-actions');
       card.classList.toggle('cq-extra-off',cat.activa===false);
       const note=document.createElement('span');note.className='cq-extra-tag';note.textContent=cat.activa===false?'Desactivada':'Compartida';
       hd.querySelector('span')?.appendChild(note);
       const btn=document.createElement('button');btn.type='button';btn.className='cq-extra-btn';btn.textContent=cat.activa===false?'Activar':'Desactivar';btn.onclick=()=>window.cqActivarCategoriaGeneral(id);
       actions.appendChild(btn);
+      const eliminar=document.createElement('button');eliminar.type='button';eliminar.className='cq-extra-btn cq-extra-delete';eliminar.textContent='Eliminar';eliminar.title='Eliminar categoría para futuras cargas (conserva el historial)';eliminar.onclick=()=>window.cqEliminarCategoriaGeneral(id);
+      actions.appendChild(eliminar);
     });
     return result;
   };
