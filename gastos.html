@@ -3836,14 +3836,21 @@ function renderReporteObrasChips(){
   const sel=getReporteObrasSel();
   el.innerHTML=config.obras.map(o=>`<button class="rep-obra-chip ${sel.includes(o.id)?'active':''} ${obraChipClass(o)}" onclick="toggleReporteObra('${o.id}')">${o.short||o.label}</button>`).join('');
 }
+// Un rubro eliminado deja de ser elegible, pero conserva su etiqueta e importes
+// históricos. No modificar CAT_LABELS ni excluir sus movimientos del reporte general.
+function cqRubrosReporteConfigurados(){
+  const eliminadas=new Set((config.categoriasExtra||[]).filter(c=>c&&c.eliminada===true).map(c=>String(c.id)));
+  return Object.entries(CAT_LABELS||{}).filter(([id])=>!eliminadas.has(String(id)));
+}
 function initReporteFilters(){
   const catSel=document.getElementById('reporte-cat-filter');
   const subSel=document.getElementById('reporte-sub-filter');
   if(!catSel||!subSel)return;
   const curCat=catSel.value||'all';
   const curSub=subSel.value||'all';
-  catSel.innerHTML='<option value="all">Todos los rubros</option>'+Object.entries(CAT_LABELS).map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
-  if(Object.keys(CAT_LABELS).includes(curCat))catSel.value=curCat;else catSel.value='all';
+  const rubros=cqRubrosReporteConfigurados();
+  catSel.innerHTML='<option value="all">Todos los rubros</option>'+rubros.map(([k,v])=>`<option value="${k}">${v}</option>`).join('');
+  if(rubros.some(([id])=>String(id)===String(curCat)))catSel.value=curCat;else catSel.value='all';
   const subs=[];
   // Índice temporal: conserva la primera etiqueta de cada clave, sin volver
   // a normalizar toda la lista por cada movimiento. No persiste datos.
@@ -3856,7 +3863,7 @@ function initReporteFilters(){
     if(!seenSubs.has(key)){seenSubs.add(key);subs.push(sub);}
   };
   if(catSel.value==='all'){
-    Object.values(config.subrubros||{}).forEach(arr=>(arr||[]).forEach(addReporteSub));
+    rubros.forEach(([id])=>(config.subrubros?.[id]||[]).forEach(addReporteSub));
     // also include subrubros actually loaded but not in config
     config.obras.forEach(o=>{const s=repGetState(o.id);(s.gastos||[]).forEach(g=>addReporteSub(g.subrubro||g.concepto||'Sin subrubro'))});
   }else{
@@ -6511,13 +6518,8 @@ onAuthStateChanged(auth,async user=>{
   }
 
   function allCats(){
-    const sel=document.getElementById('reporte-cat-filter');
-    if(sel && sel.options && sel.options.length){
-      return Array.from(sel.options)
-        .map(o=>({value:o.value,label:o.textContent}))
-        .filter(o=>o.value && o.value!=='all');
-    }
-    return Object.keys(CAT_LABELS||{}).map(k=>({value:k,label:CAT_LABELS[k]||k}));
+    // Consultar la config actual, aun si el select oculto se quedó en caché.
+    return cqRubrosReporteConfigurados().map(([k,v])=>({value:String(k),label:v||k}));
   }
 
   function availableSubs(){
@@ -6554,6 +6556,7 @@ onAuthStateChanged(auth,async user=>{
   function sanitize(){
     const cats=allCats().map(o=>String(o.value));
     repCats=repCats.filter(v=>cats.includes(String(v)));
+    if(cats.length&&cats.every(id=>repCats.includes(id)))repCats=[];
     const subs=availableSubs();
     repSubs=repSubs.filter(v=>subs.some(s=>sk(s)===sk(v)));
   }
@@ -6590,9 +6593,11 @@ onAuthStateChanged(auth,async user=>{
     btn.textContent=all?'Desmarcar todos':'Todos';
   }
 
-  window.cqOpenReporteMulti=function(type){
+  window.cqOpenReporteMulti=function(type,selected,currentCats){
     repType=type;
-    repDraft=(type==='cat'?repCats:repSubs).slice();
+    if(Array.isArray(currentCats))repCats=currentCats.map(String);
+    sanitize();
+    repDraft=(Array.isArray(selected)?selected:(type==='cat'?repCats:repSubs)).slice();
     const t=document.getElementById('cq-rep-mf-title');
     if(t)t.textContent=type==='cat'?'Rubros':'Subrubros';
     renderPanel();
@@ -6620,7 +6625,10 @@ onAuthStateChanged(auth,async user=>{
 
   window.cqApplyReporteMulti=function(){
     if(repType==='cat'){
-      repCats=repDraft.slice();
+      const valid=allCats().map(o=>String(o.value));
+      repCats=repDraft.map(String).filter(id=>valid.includes(id));
+      // Todas las opciones visibles = sin filtro de rubro, incluye el histórico.
+      if(valid.length&&valid.every(id=>repCats.includes(id)))repCats=[];
       const avail=availableSubs();
       repSubs=repSubs.filter(v=>avail.some(s=>sk(s)===sk(v)));
     }else{
@@ -12089,7 +12097,7 @@ function cqFinGastoUI(){
   }
   function catMap(){
     const out={};
-    try{Object.entries(CAT_LABELS||{}).forEach(([k,v])=>out[norm(v)]=String(k));}catch(e){}
+    try{cqRubrosReporteConfigurados().forEach(([k,v])=>out[norm(v)]=String(k));}catch(e){}
     return out;
   }
   function selectedLabels(){
@@ -12099,8 +12107,10 @@ function cqFinGastoUI(){
   }
   function sanitize(){
     try{
-      const validCats=new Set(Object.keys(CAT_LABELS||{}).map(String));
-      st.cats=st.cats.filter(x=>validCats.has(String(x)));
+      const validCats=new Set(cqRubrosReporteConfigurados().map(([id])=>String(id)));
+      st.cats=Array.from(new Set(st.cats.map(String).filter(x=>validCats.has(x))));
+      // El botón Todos no debe excluir movimientos de rubros eliminados.
+      if(validCats.size&&st.cats.length===validCats.size)st.cats=[];
       if(st.subs.length){
         const allowed=new Set();
         repSelectedObras().forEach(o=>{
@@ -12149,7 +12159,8 @@ function cqFinGastoUI(){
   if(typeof oldOpen==='function'){
     window.cqOpenReporteMulti=function(type){
       st.type=type==='sub'?'sub':'cat';
-      const r=oldOpen.apply(this,arguments);
+      sanitize();
+      const r=oldOpen.call(this,type,st.type==='cat'?st.cats:st.subs,st.cats);
       /* Hacer que el popup abra marcado según el estado final real. */
       setTimeout(function(){
         try{
