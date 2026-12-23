@@ -1338,11 +1338,15 @@ function obraVisibleEnModuloCC(id,modulo){
   const o=(gastosConfigCC?.obras||[]).find(x=>x&&String(x.id)===String(id));
   // Compatibilidad: si Caja todavía ve una obra que no está en config, no la bloqueamos.
   if(!o)return true;
-  if(o.archived===true)return false;
+  // El archivo de Gastos no deshabilita Caja Chica (incluye el archivo legacy).
+  if(o.archived===true&&modulo!=='cajaChica')return false;
   const raw=(o.modulos&&typeof o.modulos==='object'&&!Array.isArray(o.modulos))?o.modulos:null;
   if(raw&&raw[modulo]!==undefined)return raw[modulo]!==false;
   // Obras existentes sin el nuevo mapa conservan el comportamiento anterior.
   return o.integrarModulos!==false;
+}
+function cqObraArchivadaCC(o){
+  return !!o&&(o.archivedGastos===true||o.archived===true);
 }
 function obraIntegrableCC(id){
   return obraVisibleEnModuloCC(id,'cajaChica');
@@ -1359,10 +1363,14 @@ function fillWorksFromGastos(selected=''){
     if(hist)obras.push(hist);
   }
 
-  el.innerHTML='<option value="">Seleccionar obra</option>'+obras.map(o=>{
+  const opcion=o=>{
     const oculta=!obraVisibleEnModuloCC(o.id,'cajaChica');
     return `<option value="${esc(o.id)}">${esc(o.label||o.short||o.id)}${oculta?' · Oculta en Caja Chica':''}</option>`;
-  }).join('');
+  };
+  const grupo=(nombre,arr)=>arr.length?`<optgroup label="${nombre}">${arr.map(opcion).join('')}</optgroup>`:'';
+  el.innerHTML='<option value="">Seleccionar obra</option>'+
+    grupo('Obras activas',obras.filter(o=>!cqObraArchivadaCC(o)))+
+    grupo('Obras archivadas',obras.filter(cqObraArchivadaCC));
   if(selected)el.value=selected;
 }
 function fillCategories(selected=''){
@@ -2540,6 +2548,8 @@ function saveMovement(e){
   if(type==='gasto'&&destType==='obra'){
     obraIds=(window.cqObrasSeleccionadasCC||[]).map(String).filter(Boolean);
     if(!obraIds.length)return alert('Seleccioná al menos una obra.');
+    if(obraIds.some(oid=>!obraVisibleEnModuloCC(oid,'cajaChica')&&String(oldItem?.gastosObraId||'')!==String(oid)))
+      return alert('Hay una obra seleccionada que ya no está habilitada en Caja Chica. Elegí otra obra.');
     if(!id&&obraIds.some(oid=>!categoriasPermitidasCC(oid).includes(category)))return alert('La categoría no está habilitada para alguna de las obras seleccionadas.');
 
     if(id&&obraIds.length>1){
@@ -4940,6 +4950,7 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
 (function(){
   window.cqObrasSeleccionadasCC=[];
   window.cqImportesPorObraCC={};
+  let cqArchivoAbiertoCC=false;
 
   function getObrasDisponibles(){
     const cat=document.getElementById('mCategory')?.value||'';
@@ -5002,6 +5013,14 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
     });
 
     document.getElementById('cq-obras-list-cc').addEventListener('click',function(e){
+      const archivo=e.target.closest('[data-cq-archivo-toggle]');
+      if(archivo){
+        e.preventDefault();e.stopPropagation();
+        cqArchivoAbiertoCC=!cqArchivoAbiertoCC;
+        renderObrasLista();
+        if(cqArchivoAbiertoCC)document.getElementById('cq-archivo-obras-cc')?.scrollIntoView({block:'nearest'});
+        return;
+      }
       const b=e.target.closest('[data-cq-obra]');
       if(!b)return;
       e.preventDefault();
@@ -5085,14 +5104,26 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
     const box=document.getElementById('cq-obras-list-cc');
     const arr=getObrasDisponibles();
 
-    box.innerHTML=arr.length?arr.map(o=>{
+    const oldScroll=box.scrollTop;
+    const activas=arr.filter(o=>!cqObraArchivadaCC(o));
+    const archivadas=arr.filter(cqObraArchivadaCC);
+    const boton=o=>{
       const id=String(o.id);
       const on=cqObrasSeleccionadasCC.includes(id);
-      return '<button type="button" class="cq-obra-opt-cc'+(on?' active':'')+'" data-cq-obra="'+esc(id)+'">'+
+      const archived=cqObraArchivadaCC(o);
+      const oculta=!obraVisibleEnModuloCC(id,'cajaChica');
+      return '<button type="button" class="cq-obra-opt-cc'+(on?' active':'')+(archived?' cq-obra-archivada-cc':'')+'" data-cq-obra="'+esc(id)+'" aria-pressed="'+on+'">'+
         '<span class="cq-check-cc">'+(on?'✓':'')+'</span>'+
-        '<span>'+esc(o.label||o.short||o.id)+'</span>'+
+        '<span>'+esc(o.label||o.short||o.id)+(oculta?' · histórica':'')+'</span>'+
       '</button>';
-    }).join(''):'<div class="note" style="padding:12px;text-align:center">No hay obras disponibles para esta categoría.</div>';
+    };
+    const selectedArchived=archivadas.filter(o=>cqObrasSeleccionadasCC.includes(String(o.id))).length;
+    box.innerHTML=arr.length?
+      (activas.length?'<div class="cq-obras-grupo-cc">Obras activas</div>'+activas.map(boton).join(''):'')+
+      (archivadas.length?'<button type="button" class="cq-archivo-toggle-cc" data-cq-archivo-toggle aria-expanded="'+cqArchivoAbiertoCC+'" aria-controls="cq-archivo-obras-cc"><span>📦 Obras archivadas <span class="cq-archivo-cuenta-cc">'+archivadas.length+'</span>'+(selectedArchived?' <small>· '+selectedArchived+' sel.</small>':'')+'</span><span aria-hidden="true">'+(cqArchivoAbiertoCC?'⌃':'⌄')+'</span></button>'+
+        '<div id="cq-archivo-obras-cc" class="cq-archivo-lista-cc"'+(cqArchivoAbiertoCC?'':' hidden')+'>'+archivadas.map(boton).join('')+'</div>':'')
+      :'<div class="note" style="padding:12px;text-align:center">No hay obras disponibles para esta categoría.</div>';
+    box.scrollTop=oldScroll;
 
     document.getElementById('cq-obras-count-cc').textContent=
       cqObrasSeleccionadasCC.length+' seleccionada'+(cqObrasSeleccionadasCC.length===1?'':'s');
@@ -5104,7 +5135,9 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
     if(!cqObrasSeleccionadasCC.length){
       lab.textContent='Seleccionar obras';
     }else if(cqObrasSeleccionadasCC.length===1){
-      lab.textContent=obraLabelCC(cqObrasSeleccionadasCC[0]);
+      const id=cqObrasSeleccionadasCC[0];
+      const obra=(gastosConfigCC?.obras||[]).find(o=>String(o.id)===String(id));
+      lab.textContent=obraLabelCC(id)+(cqObraArchivadaCC(obra)?' · Archivada':'');
     }else{
       lab.textContent=cqObrasSeleccionadasCC.length+' obras seleccionadas';
     }
@@ -5281,8 +5314,10 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
   window.openMovement=async function(type,id=''){
     cqObrasSeleccionadasCC=[];
     cqImportesPorObraCC={};
+    cqArchivoAbiertoCC=false;
     document.getElementById('cq-obras-field-cc')?.classList.remove('show');
     document.getElementById('cq-obras-picker-cc')?.classList.remove('open');
+    const habiaConfig=!!gastosConfigCC;
     const pendiente=oldOpenMovement(type,id);
     const modal=document.getElementById('movementModal');
     const apertura=modal?.dataset.cqApertura;
@@ -5296,10 +5331,22 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
       const oid=String(m.gastosObraId);
       cqObrasSeleccionadasCC=[oid];
       cqImportesPorObraCC[oid]=String(m.amount||'');
+      cqArchivoAbiertoCC=cqObraArchivadaCC((gastosConfigCC?.obras||[]).find(o=>String(o.id)===oid));
       syncLegacyWork();
     }
 
     setTimeout(syncAfterCategoryOrSubrubro,0);
+    // Al abrir una salida con config de sesión, refrescar obras en segundo plano.
+    // Mantener los importes, el rubro y el formulario tal como los editó el usuario.
+    if(type==='gasto'&&habiaConfig){
+      loadGastosConfigCC(true).then(()=>{
+        if(!modal?.classList.contains('open')||modal.dataset.cqApertura!==apertura)return;
+        if(m&&m.gastosObraId&&cqObrasSeleccionadasCC.includes(String(m.gastosObraId))&&
+          cqObraArchivadaCC((gastosConfigCC?.obras||[]).find(o=>String(o.id)===String(m.gastosObraId))))cqArchivoAbiertoCC=true;
+        fillWorksFromGastos(cqObrasSeleccionadasCC[0]||'');
+        renderObrasLista();syncObrasLabel();syncLegacyWork();updateMaterialesButtonCC();
+      }).catch(e=>console.warn('Caja Chica · actualización de obras de Gastos',e));
+    }
   };
 
   // Con varias obras no ofrecer una sola carga automática de material,
@@ -5745,5 +5792,18 @@ document.addEventListener('cq-firebase-server-ready',()=>setTimeout(ensureDaily,
 </script>
 
 <!-- CQ 2026-10-13: permisos individuales de obras por módulo. Caja Chica respeta modulos.cajaChica y Materiales respeta modulos.materiales. -->
+<style id="cq-obras-archivadas-20261223">
+
+.cq-obras-grupo-cc{padding:8px 10px 5px;font-size:10px;font-weight:850;letter-spacing:.04em;color:#71867e;text-transform:uppercase}
+.cq-archivo-toggle-cc{width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:5px;padding:9px 10px;min-height:35px;border:1px solid #dce5e8;border-radius:8px;background:#edf2f5;color:#5c7180;text-align:left;font-family:inherit;font-size:11px;font-weight:800;cursor:pointer}
+.cq-archivo-toggle-cc>span:first-child{min-width:0}
+.cq-archivo-cuenta-cc{display:inline-grid;place-items:center;padding:2px 6px;margin-left:3px;background:#dce5e9;color:#526a79;border-radius:6px;font-size:10px}
+.cq-archivo-toggle-cc small{font-size:10px;font-weight:700}
+.cq-archivo-lista-cc{padding:3px;background:#f5f8f9;border-radius:8px;margin-top:3px}
+.cq-archivo-lista-cc[hidden]{display:none!important}
+.cq-obra-opt-cc.cq-obra-archivada-cc:not(.active){background:#f5f8f9;color:#607585}
+.cq-obra-opt-cc.cq-obra-archivada-cc.active{background:#edf7f1;color:#176247}
+
+</style>
 </body>
 </html>
