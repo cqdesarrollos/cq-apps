@@ -5346,6 +5346,10 @@ async function cq3bRegistrarCajaGerencia(){
   const cajaSnap=await tx.get(cajaRef);
   if(!cajaSnap.exists()||!cajaSnap.data()?.db)throw new Error('Caja Gerencia remota no está disponible.');
   const root=cajaSnap.data(),cdb=JSON.parse(JSON.stringify(root.db)),packs=new Map();
+  const usados=new Set(Object.keys(cdb.bajasMovimientos||{}));
+  ['deudaPesos','deudaUsd','fondoPesosMovs','fondoUsdMovs','santanderMovs','santanderUsdMovs'].forEach(k=>(cdb[k]||[]).forEach(m=>{if(m&&m.id!=null)usados.add(String(m.id));}));
+  function nuevoIdCaja(){let id=cq3bId();while(usados.has(String(id)))id++;usados.add(String(id));return id;}
+
   const needed=new Set();
   rows.forEach(r=>{
    if(r.tipo!=='Egreso'||r.gastos===false||/U\$S/.test(String(r.cuenta||'')))return;
@@ -5361,14 +5365,14 @@ async function cq3bRegistrarCajaGerencia(){
    if(!Array.isArray(cdb[arrName]))cdb[arrName]=[];
    const tc=cq3bNum(cdb.lastTC),usd=/U\$S/.test(String(r.cuenta||''));
    if(r.tipo==='Ingreso'){
-    const m={id:cq3bId(),tipo:'ingreso',monto:cq3bNum(r.importe),desc:String(r.comentario||'').trim(),fecha:r.fecha,creadoPor:user,creadoAt:now};if(tc>0)m.tc=tc;
+    const m={id:nuevoIdCaja(),tipo:'ingreso',monto:cq3bNum(r.importe),desc:String(r.comentario||'').trim(),fecha:r.fecha,creadoPor:user,creadoAt:now};if(tc>0)m.tc=tc;
     cdb[arrName].push(m);creados++;return;
    }
    const os=r.destino==='Oficina'?['oficina']:(Array.isArray(r.obra)?r.obra:(r.obra?[r.obra]:[]));
    os.forEach(oid=>{
     const oc=(cfg.obras||[]).find(o=>String(o.id)===String(oid)),ol=oid==='oficina'?'Oficina':String(oc?.label||oc?.short||oid);
     const sa=cfg.subrubros?.[r.rubro]||[],so=sa.find(x=>String(x.id||x.label||x)===String(r.subrubro)),sl=String(so?.label||so?.id||r.subrubro);
-    const m={id:cq3bId(),tipo:'gasto',monto:cq3bNum(r.importe),desc:String(r.comentario||sl||'Gasto').trim(),fecha:r.fecha,creadoPor:user,creadoAt:now,
+    const m={id:nuevoIdCaja(),tipo:'gasto',monto:cq3bNum(r.importe),desc:String(r.comentario||sl||'Gasto').trim(),fecha:r.fecha,creadoPor:user,creadoAt:now,
      imputaciones:[{obraId:String(oid),obra:ol,monto:cq3bNum(r.importe)}],imputacionRubro:r.rubro,imputacionRubroLabel:rubLabels[r.rubro]||r.rubro,
      imputacionSubrubro:r.subrubro,imputacionSubrubroLabel:sl,imputacionComentario:String(r.comentario||'').trim(),
      imputacionPendienteGastos:r.gastos!==false,gastosSyncEstado:r.gastos===false?'no':'ok',gastosSyncError:'',gastosSyncAt:now,
@@ -5380,13 +5384,14 @@ async function cq3bRegistrarCajaGerencia(){
        nota:String(r.comentario||'').trim(),detalleMaterial:'',materialNombre:'',materialCantidad:0,materialUnidad:'u',
        comentarioCajaGerencia:String(r.comentario||'').trim(),notaSecundaria:String(r.comentario||'').trim(),updatedAt:now,updatedBy:user,
        origen:'cq_caja_gerencia',cajaMovimientoId:String(m.id),cajaGerenciaMovimientoId:String(m.id),cajaCuenta:String(r.cuenta),cajaObraId:String(oid)});
+      p.data.gastosItems={...(p.data.gastosItems||{}),[gid]:{...p.data.gastos[p.data.gastos.length-1],activo:true}};
       p.data.updatedAt=now;gastosCreados++;
      }
     }
    });
   });
   cdb.activity=Array.isArray(cdb.activity)?cdb.activity:[];cdb.activity.unshift({id:Date.now(),text:'IA Gerencia registró '+creados+' movimiento(s) en Caja Gerencia',at:now});cdb.activity=cdb.activity.slice(0,30);
-  tx.set(cajaRef,{...root,db:cdb,updatedAt:now,lastActivity:'IA Gerencia registró '+creados+' movimiento(s) en Caja Gerencia'});
+  tx.set(cajaRef,{...root,db:cdb,updatedAt:now,revision:(Number(root.revision)||0)+1,lastActivity:'IA Gerencia registró '+creados+' movimiento(s) en Caja Gerencia'});
   packs.forEach(p=>tx.set(p.ref,p.data));
  });
  cache.delete('cq_caja/gastos_compartidos_v1');return {creados,gastosCreados};

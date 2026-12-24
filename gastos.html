@@ -2394,16 +2394,58 @@ function inferCatBySubrubro(subrubro,currentCat){
   if(matches.length===1 && matches[0]!==currentCat)return matches[0];
   return currentCat;
 }
+// CQ 24/12/2026 — la baja definitiva de Caja prevalece sobre copias antiguas.
+function cqGastosBajasCaja(data){
+  const ids=new Set(),origenes=new Set();
+  for(const [k,g] of Object.entries(data?.gastosItems||{})){
+    if(!g?.cajaGerenciaBajaDefinitiva)continue;
+    ids.add(String(k));if(g.id!=null)ids.add(String(g.id));
+    const mid=g.cajaGerenciaMovimientoId||g.cajaMovimientoId;
+    if(mid!=null&&String(mid))origenes.add(String(mid));
+  }
+  return {ids,origenes};
+}
+function cqGastosEsBajaCaja(g,k,bajas){
+  if(bajas.ids.has(String(k??''))||bajas.ids.has(String(g?.id??'')))return true;
+  if(g?.origen==='cq_caja_chica'||g?.cajaChicaMovimientoId)return false;
+  return bajas.origenes.has(String(g?.cajaGerenciaMovimientoId||g?.cajaMovimientoId||''));
+}
+function cqGastosTieneOrigenCaja(g){
+  return !!g&&(g.origen==='cq_caja_gerencia'||!!g.cajaGerenciaMovimientoId||
+    (!!g.cajaMovimientoId&&!g.cajaChicaMovimientoId&&g.origen!=='cq_caja_chica'));
+}
+// Restauraciones explícitas pueden recuperar movimientos manuales, pero no
+// revivir los vínculos de Caja cuya baja definitiva ya está confirmada.
+async function cqGastosGuardarSnapshotProtegido(obraId,payload){
+  const ref=window._doc(window._db,'gastos',obraId);
+  let confirmado;
+  await window._runTransaction(window._db,async tx=>{
+    const snap=await tx.get(ref),rem=snap.exists()?snap.data():{};
+    const bajas=cqGastosBajasCaja(rem);
+    const d=JSON.parse(JSON.stringify(payload));
+    d.gastos=(d.gastos||[]).filter(g=>!cqGastosEsBajaCaja(g,g?.id,bajas));
+    d.gastosItems={...(d.gastosItems||{})};
+    for(const [k,g] of Object.entries(d.gastosItems)){
+      if(cqGastosEsBajaCaja(g,k,bajas))delete d.gastosItems[k];
+    }
+    for(const [k,g] of Object.entries(rem.gastosItems||{})){
+      if(g?.cajaGerenciaBajaDefinitiva)d.gastosItems[k]=g;
+    }
+    tx.set(ref,d);confirmado=d;
+  });
+  state[obraId]=migrateState(confirmado);
+  cqGastosLocalSet(dbKey(obraId),JSON.stringify(state[obraId]));
+}
 function migrateState(s){
   s=s||emptyState();
   const legacy=Array.isArray(s.gastos)?s.gastos:[];
   const items=(s.gastosItems&&typeof s.gastosItems==='object')?s.gastosItems:{};
-  const byId=new Map();
-  legacy.forEach(g=>{if(g&&g.id!=null)byId.set(String(g.id),g);});
-  Object.values(items).forEach(g=>{
+  const byId=new Map(),bajasCaja=cqGastosBajasCaja(s);
+  legacy.forEach(g=>{if(g&&g.id!=null&&g.activo!==false&&!g.deletedAt&&!cqGastosEsBajaCaja(g,g.id,bajasCaja))byId.set(String(g.id),g);});
+  Object.entries(items).forEach(([k,g])=>{
     if(!g||g.id==null)return;
     const id=String(g.id);
-    if(g.activo===false)byId.delete(id);
+    if(g.activo===false||g.cajaGerenciaBajaDefinitiva||cqGastosEsBajaCaja(g,k,bajasCaja))byId.delete(id);
     else byId.set(id,g);
   });
   s.gastos=[...byId.values()];
@@ -2483,10 +2525,30 @@ async function cqPersistGastoUpsert(obraId,gasto){
   const ref=window._doc(window._db,'gastos',obraId);
   const limpio=JSON.parse(JSON.stringify({...gasto,activo:true,updatedAt:gasto.updatedAt||new Date().toISOString()}));
   setSyncStatus('Firebase: guardando...');
-  await window._setDoc(ref,{gastosItems:{[id]:limpio},updatedAtIntegraciones:new Date().toISOString()},{merge:true});
+  let rechazado=null;
+  await window._runTransaction(window._db,async tx=>{
+    const snap=await tx.get(ref),data=snap.exists()?snap.data():{gastos:[],gastosItems:{}};
+    const actual=data.gastosItems?.[id];
+    const bajas=cqGastosBajasCaja(data);
+    const legacy=(Array.isArray(data.gastos)?data.gastos:[]).find(g=>String(g?.id)===id);
+    if(cqGastosEsBajaCaja(limpio,id,bajas)||actual?.activo===false||
+       (cqGastosTieneOrigenCaja(limpio)&&(!actual&&!legacy))){
+      rechazado=data;return;
+    }
+    rechazado=null;
+    // Reemplazar el registro completo en la versión remota leída, no la copia de pantalla.
+    tx.set(ref,{...data,gastosItems:{...(data.gastosItems||{}),[id]:limpio},updatedAtIntegraciones:new Date().toISOString()});
+  });
+  if(rechazado){
+    state[obraId]=migrateState(rechazado);
+    cqGastosLocalSet(dbKey(obraId),JSON.stringify(state[obraId]));
+    renderAll();alert('El movimiento fue eliminado o cambió en otro dispositivo. No se volvió a crear.');
+    throw new Error('Movimiento eliminado; actualización cancelada');
+  }
   if(!state[obraId])state[obraId]=emptyState();
   state[obraId].gastosItems=(state[obraId].gastosItems&&typeof state[obraId].gastosItems==='object')?state[obraId].gastosItems:{};
-  state[obraId].gastosItems[id]=limpio;
+  // Un snapshot puede haber confirmado la baja mientras esperábamos la respuesta del alta.
+  if(!cqGastosEsBajaCaja(limpio,id,cqGastosBajasCaja(state[obraId]))&&state[obraId].gastosItems[id]?.activo!==false)state[obraId].gastosItems[id]=limpio;
   state[obraId]=migrateState(state[obraId]);
   cqGastosLocalSet(dbKey(obraId),JSON.stringify(state[obraId]));
   // El await anterior confirmó Firebase; una copia local fallida no cambia ese resultado.
@@ -2801,10 +2863,7 @@ async function restoreBackup(id){
     );
 
     for(const o of config.obras){
-      await window._setDoc(
-        window._doc(window._db,'gastos',o.id),
-        JSON.parse(JSON.stringify({...state[o.id],updatedAt:new Date().toISOString()}))
-      );
+      await cqGastosGuardarSnapshotProtegido(o.id,{...state[o.id],updatedAt:new Date().toISOString()});
     }
 
     closeModal('modal-backups');
@@ -3587,7 +3646,8 @@ if(editId){
   const arr=st.gastos,idx=arr.findIndex(g=>g.id===editId);
   if(idx>=0){arr[idx]={...arr[idx],...gastoData};guardado=arr[idx];}
   else{
-    guardado={id:(cqGastosReintentoId===editId?editId:Date.now().toString()),createdAt:nowISO,createdBy:usuarioActual,...gastoData};
+    if(cqGastosReintentoId!==editId){alert('El movimiento ya no está en esta obra. Cerrá la edición y revisá el listado.');closeModal('modal-gasto');renderAll();return;}
+    guardado={id:editId,createdAt:nowISO,createdBy:usuarioActual,...gastoData};
     arr.push(guardado);
   }
 }else{
@@ -3825,8 +3885,23 @@ async function editSubrubro(cat,name){
       state[obraId]=st;
       if(!cqGastosLocalSet(dbKey(obraId),JSON.stringify(st)))copiasLocalesOk=false;
       if(window._dbReady&&modoFirebase){
-        const payload=JSON.parse(JSON.stringify({...st,updatedAt:new Date().toISOString()}));
-        tareas.push(window._setDoc(window._doc(window._db,'gastos',obraId),payload));
+        const ref=window._doc(window._db,'gastos',obraId);
+        tareas.push(window._runTransaction(window._db,async tx=>{
+          const snap=await tx.get(ref);if(!snap.exists())return;
+          const data=snap.data(),bajas=cqGastosBajasCaja(data);
+          function renombrar(g,k){
+            if(!g||g.activo===false||cqGastosEsBajaCaja(g,k,bajas)||g.cat!==cat||String(g.subrubro||g.concepto||'').trim().toLocaleLowerCase('es')!==oldKey)return g;
+            const next={...g,subrubro:nuevo};if(Object.prototype.hasOwnProperty.call(g,'concepto'))next.concepto=nuevo;return next;
+          }
+          if(Array.isArray(data.gastos))data.gastos=data.gastos.map(g=>renombrar(g,g?.id));
+          if(data.gastosItems)for(const k of Object.keys(data.gastosItems))data.gastosItems[k]=renombrar(data.gastosItems[k],k);
+          const ext=data.financiero?.acuerdosMO?.ext;
+          if(cat==='ext'&&ext){
+            const clave=Object.keys(ext).find(k=>k.trim().toLocaleLowerCase('es')===oldKey);
+            if(clave){if(!Object.prototype.hasOwnProperty.call(ext,nuevo))ext[nuevo]=ext[clave];delete ext[clave];}
+          }
+          data.updatedAt=new Date().toISOString();tx.set(ref,data);
+        }));
       }
     }
   }
@@ -4278,7 +4353,7 @@ async function saveSnapshotFirebase(){
     setSyncStatus('Firebase: restaurando...');
     await window._setDoc(window._doc(window._db,'config','app'),JSON.parse(JSON.stringify({...config,updatedAt:new Date().toISOString()})));
     for(const id of Object.keys(state||{})){
-      await window._setDoc(window._doc(window._db,'gastos',id),JSON.parse(JSON.stringify({...state[id],updatedAt:new Date().toISOString()})));
+      await cqGastosGuardarSnapshotProtegido(id,{...state[id],updatedAt:new Date().toISOString()});
     }
     setSyncStatus('Firebase: guardado','ok');
   }catch(e){console.warn('Firebase restore error',e);setSyncStatus('Firebase: error','err')}
