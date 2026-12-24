@@ -2126,12 +2126,19 @@ html body #cq-startup-splash .cq-splash-dots{display:none!important;}
         <div class="rep-obras-label-row">
           <label>Obras a comparar</label>
           <div class="rep-obras-mini-actions">
-            <button type="button" onclick="selectAllReporteObrasFin()">Todas</button>
+            <button type="button" onclick="selectAllReporteObrasFin()" title="Seleccionar todas las obras activas sin modificar las archivadas seleccionadas">Todas activas</button>
             <button type="button" onclick="clearReporteObrasFin()">Borrar</button>
           </div>
         </div>
         <label class="cq-d-toggle cq-d-report-toggle"><span>Selección de obras</span><input type="checkbox" id="cq-d-fin-obras" aria-label="Ver todas las obras"><span class="cq-d-closed">Ver todas las obras ▾</span><span class="cq-d-open">Mostrar seleccionadas ▴</span></label>
 <div id="reporte-fin-obras-chips" class="rep-obras-chips"></div>
+        <section id="cq-fin-archivadas-wrap" hidden>
+          <button type="button" id="cq-fin-archivadas-toggle" aria-expanded="false" aria-controls="cq-fin-archivadas-list" onclick="cqToggleArchivoFin()">
+            <span id="cq-fin-archivadas-title">Obras archivadas</span>
+            <span id="cq-fin-archivadas-arrow" aria-hidden="true">▾</span>
+          </button>
+          <div id="cq-fin-archivadas-list" class="rep-obras-chips" hidden></div>
+        </section>
       </div>
     </div>
   </div>
@@ -2201,6 +2208,41 @@ const CAT_COLORS={lote:'cat-lote',arq:'cat-arq',mat:'cat-mat',mo:'cat-mo',ext:'c
 const TAG_COLORS={lote:'tag-lote',arq:'tag-arq',mat:'tag-mat',mo:'tag-mo',ext:'tag-ext',ofi:'tag-ofi'};
 function obraById(id){return (config?.obras||[]).find(o=>o.id===id)||{}}
 function obraText(o){return String([o.id,o.label,o.short].filter(Boolean).join(' ')).toLowerCase()}
+// CQ: año efectivo de venta de A y B. Sólo presentación: no guarda ni modifica financieros.
+function cqVentaObraEsc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function cqVentaObraAplica(o){
+  if(!o||!o.id)return false;
+  const t=[o.id,o.label,o.short].filter(Boolean).join(' ').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[_-]+/g,' ').replace(/\s+/g,' ');
+  // No mostrar unidades ficticias para conceptos no inmobiliarios.
+  return !/\b(oficina|acopio|post\s*obra|cq\s*extras)\b/.test(t);
+}
+function cqVentaObraClase(o){return cqVentaObraAplica(o)?'cq-obra-franja-venta':'';}
+function cqVentaObraUnidades(o){
+  // estado ya precargado por la app, incluso para archivadas; sin lecturas extra a Firebase.
+  const u=state[o.id]?.financiero?.unidades||{};
+  return ['A','B'].map(k=>{
+    const unidad=u[k]||{}, etapa=String(unidad.etapa||'').trim(), fecha=String(unidad.fechaVenta||'').trim();
+    // Misma condición de venta de Reporte financiero: etapa de venta y fecha efectiva.
+    const m=fecha.match(/^(\d{4})-(0[1-9]|1[0-2])(?:-(0[1-9]|[12]\d|3[01]))?$/);
+    if(etapa&&m){
+      const year=m[1], palette=((Number(year)-2025)%6+6)%6;
+      return {k,text:year,cl:'cq-venta-y'+palette,desc:'Unidad '+k+': vendida en '+year};
+    }
+    if(etapa||fecha)return {k,text:'?',cl:'cq-venta-unknown',desc:'Unidad '+k+': revisá los datos de venta (etapa y fecha)'};
+    return {k,text:'—',cl:'cq-venta-none',desc:'Unidad '+k+': sin vender'};
+  });
+}
+function cqVentaObraContenido(o,nombre){
+  const label=cqVentaObraEsc(nombre||o.short||o.label||o.id);
+  if(!cqVentaObraAplica(o))return label;
+  const u=cqVentaObraUnidades(o);
+  return `<span class="cq-venta-obra-name">${label}</span><span class="cq-venta-obra-strip">${u.map(x=>`<span class="cq-venta-obra-unit ${x.cl}" title="${cqVentaObraEsc(x.desc)}" aria-label="${cqVentaObraEsc(x.desc)}">${x.text}</span>`).join('')}</span>`;
+}
+function cqVentaObraConfig(o){
+  if(!cqVentaObraAplica(o))return cqVentaObraEsc(o.short||o.label||o.id);
+  return `<span class="cq-venta-config cq-obra-franja-venta ${o.archivedGastos?'cq-venta-config-archivada':o.terminadaGastos===true?'cq-venta-config-terminada':''}">${cqVentaObraContenido(o)}</span>`;
+}
+
 function isOficinaObra(id=curObra){return id==='oficina'||obraText(obraById(id)).includes('oficina')}
 function isAcopioObra(id=curObra){return obraText(obraById(id)).includes('acopio')}
 function isObraSimple(id=curObra){return isOficinaObra(id)||isAcopioObra(id)}
@@ -2832,7 +2874,7 @@ function filteredGastos(useResumen=false){
   });
 }
 function calcTotales(gastos=null){gastos=gastos||filteredGastos(false);let totUSD=0;const byCat=Object.keys(CAT_LABELS).reduce((a,k)=>(a[k]=0,a),{});gastos.forEach(g=>{const usd=toUSD(g.monto,g.moneda,g.tc);totUSD+=usd;byCat[g.cat]=(byCat[g.cat]||0)+usd});return{totUSD,byCat,count:gastos.length}}
-function renderObraBar(){const bar=document.getElementById('obra-bar');bar.innerHTML=config.obras.map(o=>`<button class="obra-chip ${o.id===curObra?'active':''} ${obraChipClass(o)}" onclick="switchObra('${o.id}')" title="${o.label}">${o.short}</button>`).join('')+`<button class="obra-chip obra-add" onclick="openObraModal()">＋ Obra</button>`; if(window.ajustarObrasFijas) setTimeout(window.ajustarObrasFijas,0);}
+function renderObraBar(){const bar=document.getElementById('obra-bar');bar.innerHTML=config.obras.map(o=>`<button class="obra-chip ${cqVentaObraClase(o)} ${o.id===curObra?'active':''} ${obraChipClass(o)}" onclick="switchObra('${o.id}')" title="${o.label}">${cqVentaObraContenido(o)}</button>`).join('')+`<button class="obra-chip obra-add" onclick="openObraModal()">＋ Obra</button>`; if(window.ajustarObrasFijas) setTimeout(window.ajustarObrasFijas,0);}
 function switchObra(id){curObra=id;cqGastosLocalSet('gastos_cur_obra',curObra);renderAll();subscribeObra()}
 function renderFilters(){
   const cats=Object.fromEntries(categoriasPermitidasObra(curObra).map(k=>[k,CAT_LABELS[k]||k]));
@@ -3751,7 +3793,7 @@ async function editSubrubro(cat,name){
 function delSubrubro(cat,name){if(!confirm('¿Eliminar subrubro? Los gastos ya cargados no se modifican.'))return;config.subrubros[cat]=config.subrubros[cat].filter(x=>x!==name);persistConfig();renderConfig();updateSubrubroOptions()}
 
 function moveObra(id,dir){const i=config.obras.findIndex(o=>o.id===id);const j=i+dir;if(i<0||j<0||j>=config.obras.length)return;const tmp=config.obras[i];config.obras[i]=config.obras[j];config.obras[j]=tmp;persistConfig();renderAll()}
-function renderConfig(){document.getElementById('obras-config').innerHTML=`<table class="tbl"><thead><tr><th>Orden</th><th>Obra</th><th>Corto</th><th></th></tr></thead><tbody>${config.obras.map((o,i)=>`<tr><td class="mono"><button class="btn-sm" onclick="moveObra('${o.id}',-1)" ${i===0?'disabled':''}>↑</button> <button class="btn-sm" onclick="moveObra('${o.id}',1)" ${i===config.obras.length-1?'disabled':''}>↓</button></td><td>${o.label}</td><td class="mono">${o.short}</td><td class="r"><button class="btn-sm" onclick="openObraModal('${o.id}')">Editar</button> ${o.id==='oficina'?'':`<button class="btn-del" onclick="deleteObra('${o.id}')">Eliminar</button>`}</td></tr>`).join('')}</tbody></table>`;document.getElementById('subrubros-config').innerHTML=Object.entries(CAT_LABELS).map(([cat,label])=>`<div class="card"><div class="card-hd ${CAT_COLORS[cat]}"><span><span class="tag ${TAG_COLORS[cat]}">${label}</span></span><span style="display:flex;gap:6px;align-items:center"><button class="btn-sm" title="Modificar nombre de categoría" onclick="editCategory('${cat}')">✏️ Categoría</button><button class="btn-sm" onclick="addSubrubro('${cat}')">＋ Agregar</button></span></div><div class="pillbox">${[...(config.subrubros[cat]||[])].sort((a,b)=>String(a).localeCompare(String(b),'es',{sensitivity:'base'})).map(s=>`<span class="pill">${s}<button title="Modificar" onclick="editSubrubro('${cat}',decodeURIComponent('${encodeURIComponent(String(s))}'))">✏️</button><button title="Eliminar" onclick="delSubrubro('${cat}',decodeURIComponent('${encodeURIComponent(String(s))}'))">×</button></span>`).join('')}</div></div>`).join('')}
+function renderConfig(){document.getElementById('obras-config').innerHTML=`<table class="tbl"><thead><tr><th>Orden</th><th>Obra</th><th>Corto</th><th></th></tr></thead><tbody>${config.obras.map((o,i)=>`<tr><td class="mono"><button class="btn-sm" onclick="moveObra('${o.id}',-1)" ${i===0?'disabled':''}>↑</button> <button class="btn-sm" onclick="moveObra('${o.id}',1)" ${i===config.obras.length-1?'disabled':''}>↓</button></td><td>${o.label}</td><td class="mono">${cqVentaObraConfig(o)}</td><td class="r"><button class="btn-sm" onclick="openObraModal('${o.id}')">Editar</button> ${o.id==='oficina'?'':`<button class="btn-del" onclick="deleteObra('${o.id}')">Eliminar</button>`}</td></tr>`).join('')}</tbody></table>`;document.getElementById('subrubros-config').innerHTML=Object.entries(CAT_LABELS).map(([cat,label])=>`<div class="card"><div class="card-hd ${CAT_COLORS[cat]}"><span><span class="tag ${TAG_COLORS[cat]}">${label}</span></span><span style="display:flex;gap:6px;align-items:center"><button class="btn-sm" title="Modificar nombre de categoría" onclick="editCategory('${cat}')">✏️ Categoría</button><button class="btn-sm" onclick="addSubrubro('${cat}')">＋ Agregar</button></span></div><div class="pillbox">${[...(config.subrubros[cat]||[])].sort((a,b)=>String(a).localeCompare(String(b),'es',{sensitivity:'base'})).map(s=>`<span class="pill">${s}<button title="Modificar" onclick="editSubrubro('${cat}',decodeURIComponent('${encodeURIComponent(String(s))}'))">✏️</button><button title="Eliminar" onclick="delSubrubro('${cat}',decodeURIComponent('${encodeURIComponent(String(s))}'))">×</button></span>`).join('')}</div></div>`).join('')}
 
 function toARS(monto,moneda,tc){return moneda==='usd'?monto*(tc||1400):monto}
 function getCatConsolidado(g){return g.cat==='ofi'?'ofi':g.cat}
@@ -3834,7 +3876,7 @@ function toggleReporteObra(id){
 function renderReporteObrasChips(){
   const el=document.getElementById('reporte-obras-chips');if(!el)return;
   const sel=getReporteObrasSel();
-  el.innerHTML=config.obras.map(o=>`<button class="rep-obra-chip ${sel.includes(o.id)?'active':''} ${obraChipClass(o)}" onclick="toggleReporteObra('${o.id}')">${o.short||o.label}</button>`).join('');
+  el.innerHTML=config.obras.map(o=>`<button class="rep-obra-chip ${cqVentaObraClase(o)} ${sel.includes(o.id)?'active':''} ${obraChipClass(o)}" onclick="toggleReporteObra('${o.id}')">${cqVentaObraContenido(o)}</button>`).join('');
 }
 // Un rubro eliminado deja de ser elegible, pero conserva su etiqueta e importes
 // históricos. No modificar CAT_LABELS ni excluir sus movimientos del reporte general.
@@ -9574,7 +9616,7 @@ function renderReporteObrasChips(){
   const sel=getReporteObrasSel();
   ['reporte-obras-chips','reporte-fin-obras-chips'].forEach(id=>{
     const el=document.getElementById(id);if(!el)return;
-    el.innerHTML=config.obras.map(o=>`<button class="rep-obra-chip ${sel.includes(o.id)?'active':''} ${obraChipClass(o)}" onclick="toggleReporteObra('${o.id}')">${o.short||o.label}</button>`).join('');
+    el.innerHTML=config.obras.map(o=>`<button class="rep-obra-chip ${cqVentaObraClase(o)} ${sel.includes(o.id)?'active':''} ${obraChipClass(o)}" onclick="toggleReporteObra('${o.id}')">${cqVentaObraContenido(o)}</button>`).join('');
   });
 }
 function renderReporteFinancieroTab(){
@@ -10774,7 +10816,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     ensureArchivedModal();
     const el=document.getElementById('cq-archived-list'); if(!el)return;
     const arr=archivedObras();
-    el.innerHTML=arr.length?arr.map(o=>`<div class="arch-item"><div><div class="arch-name">${o.short||o.label}${o.terminadaGastos===true?' <span class="obra-archived-tag cq-terminada-tag">Terminada</span>':''}</div><div class="arch-sub">${o.label||o.short}</div></div><div class="arch-actions"><button class="archive-btn" onclick="cqOpenArchivedObra('${o.id}')">Abrir</button><button class="archive-btn restore" onclick="cqRestoreObra('${o.id}')">Restaurar</button></div></div>`).join(''):`<div class="arch-empty">No hay obras archivadas.</div>`;
+    el.innerHTML=arr.length?arr.map(o=>`<div class="arch-item"><div><div class="arch-name">${cqVentaObraConfig(o)}${o.terminadaGastos===true?' <span class="obra-archived-tag cq-terminada-tag">Terminada</span>':''}</div><div class="arch-sub">${o.label||o.short}</div></div><div class="arch-actions"><button class="archive-btn" onclick="cqOpenArchivedObra('${o.id}')">Abrir</button><button class="archive-btn restore" onclick="cqRestoreObra('${o.id}')">Restaurar</button></div></div>`).join(''):`<div class="arch-empty">No hay obras archivadas.</div>`;
   }
   window.cqOpenArchivedModal=function(){renderArchivedList();openModal('cq-archived-modal')};
   window.cqOpenArchivedObra=function(id){closeModal('cq-archived-modal');switchObra(id)};
@@ -10801,7 +10843,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     // Una archivada sólo aparece temporalmente como solapa cuando se abrió desde el archivo.
     const actualArchivada=archived.find(o=>o.id===curObra);
     const visibles=actualArchivada?active.concat([actualArchivada]):active;
-    bar.innerHTML=visibles.map(o=>`<button class="obra-chip ${o.id===curObra?'active':''} ${obraChipClass(o)} ${o.terminadaGastos===true&&o.id!=='oficina'?'obra-terminada':''} ${o.archivedGastos?'obra-archivada-abierta':''}" onclick="switchObra('${o.id}')" title="${o.label}${o.terminadaGastos===true&&o.id!=='oficina'?' · Terminada':''}${o.archivedGastos?' · Archivada':''}" aria-pressed="${o.id===curObra}">${o.short}</button>`).join('')+
+    bar.innerHTML=visibles.map(o=>`<button class="obra-chip ${cqVentaObraClase(o)} ${o.id===curObra?'active':''} ${obraChipClass(o)} ${o.terminadaGastos===true&&o.id!=='oficina'?'obra-terminada':''} ${o.archivedGastos?'obra-archivada-abierta':''}" onclick="switchObra('${o.id}')" title="${o.label}${o.terminadaGastos===true&&o.id!=='oficina'?' · Terminada':''}${o.archivedGastos?' · Archivada':''}" aria-pressed="${o.id===curObra}">${cqVentaObraContenido(o)}</button>`).join('')+
       `<button class="obra-chip obra-add" onclick="openObraModal()">＋ Obra</button>`+
       (archived.length?`<button class="obra-chip obra-archivadas-btn" onclick="cqOpenArchivedModal()" title="Ver obras archivadas">📦 ${archived.length}</button>`:'');
     bar.scrollLeft=previousScrollLeft;
@@ -10813,7 +10855,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
   window.renderConfig=function(){
     const obrasEl=document.getElementById('obras-config');
     if(obrasEl){
-      obrasEl.innerHTML=`<table class="tbl"><thead><tr><th>Orden</th><th>Obra</th><th>Corto</th><th>Estado</th><th>Vínculo</th><th></th></tr></thead><tbody>${(config.obras||[]).map((o,i)=>`<tr class="${o.archivedGastos?'obra-archived-row':''}"><td class="mono"><button class="btn-sm" onclick="moveObra('${o.id}',-1)" ${i===0?'disabled':''}>↑</button> <button class="btn-sm" onclick="moveObra('${o.id}',1)" ${i===config.obras.length-1?'disabled':''}>↓</button></td><td>${o.label}</td><td class="mono">${o.short}</td><td>${o.archivedGastos?'<span class="obra-archived-tag">Archivada en Gastos</span>':(o.terminadaGastos===true&&o.id!=='oficina'?'':'<span class="obra-archived-tag" style="background:#EEF9F2;color:#177452">Activa</span>')}${o.terminadaGastos===true&&o.id!=='oficina'?' <span class="obra-archived-tag cq-terminada-tag">Terminada</span>':''}</td><td>${o.id==='oficina'?'<span class="obra-archived-tag" style="background:#EEF9F2;color:#177452">Sistema</span>':(o.integrarModulos===false?'<span class="obra-archived-tag" style="background:#FFF3D9;color:#94600B">Solo Gastos</span>':'<span class="obra-archived-tag" style="background:#EAF4FF;color:#28659A">Vinculada</span>')}</td><td class="r"><button class="btn-sm" onclick="openObraModal('${o.id}')">Editar</button> ${o.id==='oficina'?'':(o.archivedGastos?`<button class="archive-btn restore" onclick="cqRestoreObra('${o.id}')">Restaurar</button>`:`<button class="archive-btn" onclick="cqArchiveObra('${o.id}')">📦 Archivar</button> <button class="btn-del" onclick="deleteObra('${o.id}')">Eliminar</button>`)}</td></tr>`).join('')}</tbody></table>`;
+      obrasEl.innerHTML=`<table class="tbl"><thead><tr><th>Orden</th><th>Obra</th><th>Corto</th><th>Estado</th><th>Vínculo</th><th></th></tr></thead><tbody>${(config.obras||[]).map((o,i)=>`<tr class="${o.archivedGastos?'obra-archived-row':''}"><td class="mono"><button class="btn-sm" onclick="moveObra('${o.id}',-1)" ${i===0?'disabled':''}>↑</button> <button class="btn-sm" onclick="moveObra('${o.id}',1)" ${i===config.obras.length-1?'disabled':''}>↓</button></td><td>${o.label}</td><td class="mono">${cqVentaObraConfig(o)}</td><td>${o.archivedGastos?'<span class="obra-archived-tag">Archivada en Gastos</span>':(o.terminadaGastos===true&&o.id!=='oficina'?'':'<span class="obra-archived-tag" style="background:#EEF9F2;color:#177452">Activa</span>')}${o.terminadaGastos===true&&o.id!=='oficina'?' <span class="obra-archived-tag cq-terminada-tag">Terminada</span>':''}</td><td>${o.id==='oficina'?'<span class="obra-archived-tag" style="background:#EEF9F2;color:#177452">Sistema</span>':(o.integrarModulos===false?'<span class="obra-archived-tag" style="background:#FFF3D9;color:#94600B">Solo Gastos</span>':'<span class="obra-archived-tag" style="background:#EAF4FF;color:#28659A">Vinculada</span>')}</td><td class="r"><button class="btn-sm" onclick="openObraModal('${o.id}')">Editar</button> ${o.id==='oficina'?'':(o.archivedGastos?`<button class="archive-btn restore" onclick="cqRestoreObra('${o.id}')">Restaurar</button>`:`<button class="archive-btn" onclick="cqArchiveObra('${o.id}')">📦 Archivar</button> <button class="btn-del" onclick="deleteObra('${o.id}')">Eliminar</button>`)}</td></tr>`).join('')}</tbody></table>`;
     }
     const sub=document.getElementById('subrubros-config');
     if(sub){sub.innerHTML=Object.entries(CAT_LABELS).map(([cat,label])=>`<div class="card"><div class="card-hd ${CAT_COLORS[cat]}"><span><span class="tag ${TAG_COLORS[cat]}">${label}</span></span><span style="display:flex;gap:6px;align-items:center"><button class="btn-sm" title="Modificar nombre de categoría" onclick="editCategory('${cat}')">✏️ Categoría</button><button class="btn-sm" onclick="addSubrubro('${cat}')">＋ Agregar</button></span></div><div class="pillbox">${[...(config.subrubros[cat]||[])].sort((a,b)=>String(a).localeCompare(String(b),'es',{sensitivity:'base'})).map(s=>`<span class="pill">${s}<button title="Modificar" onclick="editSubrubro('${cat}',decodeURIComponent('${encodeURIComponent(String(s))}'))">✏️</button><button title="Eliminar" onclick="delSubrubro('${cat}',decodeURIComponent('${encodeURIComponent(String(s))}'))">×</button></span>`).join('')}</div></div>`).join('')}
@@ -10825,7 +10867,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     ['reporte-obras-chips','reporte-fin-obras-chips'].forEach(id=>{
       const el=document.getElementById(id);if(!el)return;
       const list=(config.obras||[]).filter(o=>!o.archivedGastos||window.cqShowArchivedReports);
-      el.innerHTML=list.map(o=>`<button class="rep-obra-chip ${sel.includes(o.id)?'active':''} ${obraChipClass(o)} ${o.archivedGastos?'obra-archived-row':''}" onclick="toggleReporteObra('${o.id}')">${o.archivedGastos?'📦 ':''}${o.short||o.label}</button>`).join('')+
+      el.innerHTML=list.map(o=>`<button class="rep-obra-chip ${cqVentaObraClase(o)} ${sel.includes(o.id)?'active':''} ${obraChipClass(o)} ${o.archivedGastos?'obra-archived-row':''}" onclick="toggleReporteObra('${o.id}')">${cqVentaObraContenido(o,(o.archivedGastos?'📦 ':'')+(o.short||o.label||o.id))}</button>`).join('')+
         (archived.length?`<button class="rep-obra-chip rep-archive-toggle ${window.cqShowArchivedReports?'active':''}" onclick="cqToggleArchivedReports()">${window.cqShowArchivedReports?'Ocultar archivadas':'📦 Archivadas'} (${archived.length})</button>`:'');
     });
   };
@@ -13129,17 +13171,22 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
      ========================================================= */
   const FIN_OBRAS_KEY='gastos_reporte_fin_obras_sel_v6';
   let finObrasSel=null;
+  let finArchivoAbierto=false;
 
-  function activeIds(){
-    try{return (typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos)).map(o=>o.id)}
-    catch(e){return (config.obras||[]).map(o=>o.id)}
+  function finAllObras(){return (config.obras||[]).filter(o=>o&&o.id)}
+  function activeIds(){return finAllObras().filter(o=>!o.archivedGastos).map(o=>o.id)}
+  function allIds(){return finAllObras().map(o=>o.id)}
+  function finEscape(value){
+    return String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   }
   function loadFinSel(){
     if(Array.isArray(finObrasSel))return finObrasSel;
     const ids=activeIds();
     try{
       const saved=JSON.parse(cqGastosLocalGet(FIN_OBRAS_KEY)||'null');
-      if(Array.isArray(saved)) finObrasSel=saved.filter(id=>ids.includes(id));
+      /* Conservar la selección guardada incluso si la configuración remota
+         aún no terminó de cargar. Sólo se calculan obras presentes en config. */
+      if(Array.isArray(saved)) finObrasSel=[...new Set(saved.filter(id=>typeof id==='string'))];
     }catch(e){}
     if(!Array.isArray(finObrasSel)){
       /* Sólo la primera vez copiamos la selección actual como punto de partida;
@@ -13156,21 +13203,39 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
   }
   function finSelectedObras(){
     const sel=loadFinSel();
-    const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos);
-    return list.filter(o=>sel.includes(o.id));
+    return finAllObras().filter(o=>sel.includes(o.id));
   }
-  window.getReporteFinObrasSel=function(){return [...loadFinSel()]};
+  window.getReporteFinObrasSel=function(){return finSelectedObras().map(o=>o.id)};
 
   function renderFinObraChips(){
     const el=document.getElementById('reporte-fin-obras-chips');
     if(!el)return;
     const sel=loadFinSel();
-    const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos);
-    el.innerHTML=list.map(o=>`<button class="rep-obra-chip ${sel.includes(o.id)?'active':''} ${typeof obraChipClass==='function'?obraChipClass(o):''}" onclick="toggleReporteFinObra('${o.id}')">${o.short||o.label}</button>`).join('');
+    const list=finAllObras();
+    const archived=list.filter(o=>!!o.archivedGastos);
+    const chip=o=>`<button type="button" class="rep-obra-chip ${cqVentaObraClase(o)} ${sel.includes(o.id)?'active':''} ${typeof obraChipClass==='function'?finEscape(obraChipClass(o)):''}" data-id="${finEscape(o.id)}" aria-pressed="${sel.includes(o.id)}" onclick="toggleReporteFinObra(this.dataset.id)">${cqVentaObraContenido(o)}</button>`;
+    el.innerHTML=list.filter(o=>!o.archivedGastos).map(chip).join('');
+    const wrap=document.getElementById('cq-fin-archivadas-wrap');
+    const grid=document.getElementById('cq-fin-archivadas-list');
+    const toggle=document.getElementById('cq-fin-archivadas-toggle');
+    const title=document.getElementById('cq-fin-archivadas-title');
+    const arrow=document.getElementById('cq-fin-archivadas-arrow');
+    if(!wrap||!grid||!toggle||!title||!arrow)return;
+    wrap.hidden=!archived.length;
+    grid.hidden=!finArchivoAbierto;
+    toggle.setAttribute('aria-expanded',String(finArchivoAbierto));
+    const n=archived.filter(o=>sel.includes(o.id)).length;
+    title.textContent='Obras archivadas ('+archived.length+')'+(n?' · '+n+' sel.':'');
+    arrow.textContent=finArchivoAbierto?'▴':'▾';
+    grid.innerHTML=archived.map(chip).join('');
   }
+  window.cqToggleArchivoFin=function(){
+    finArchivoAbierto=!finArchivoAbierto;
+    renderFinObraChips();
+  };
 
   window.toggleReporteFinObra=function(id){
-    const ids=activeIds();
+    const ids=allIds();
     loadFinSel();
     if(finObrasSel.includes(id)) finObrasSel=finObrasSel.filter(x=>x!==id);
     else if(ids.includes(id)) finObrasSel.push(id);
@@ -13179,7 +13244,10 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     requestAnimationFrame(()=>{try{window.renderReporteFinancieroComparativo&&window.renderReporteFinancieroComparativo()}catch(e){console.warn(e)}});
   };
   window.selectAllReporteObrasFin=function(){
-    finObrasSel=activeIds();saveFinSel();renderFinObraChips();
+    const selected=loadFinSel();
+    // "Todas activas" no activa ni desactiva las archivadas elegidas a mano.
+    finObrasSel=[...new Set([...activeIds(),...finAllObras().filter(o=>o.archivedGastos&&selected.includes(o.id)).map(o=>o.id)])];
+    saveFinSel();renderFinObraChips();
     requestAnimationFrame(()=>{try{window.renderReporteFinancieroComparativo&&window.renderReporteFinancieroComparativo()}catch(e){}});
   };
   window.clearReporteObrasFin=function(){
@@ -13196,7 +13264,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
       if(rg){
         const sel=typeof getReporteObrasSel==='function'?getReporteObrasSel():[];
         const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos);
-        rg.innerHTML=list.map(o=>`<button class="rep-obra-chip ${sel.includes(o.id)?'active':''} ${typeof obraChipClass==='function'?obraChipClass(o):''}" onclick="toggleReporteObra('${o.id}')">${o.short||o.label}</button>`).join('');
+        rg.innerHTML=list.map(o=>`<button class="rep-obra-chip ${cqVentaObraClase(o)} ${sel.includes(o.id)?'active':''} ${typeof obraChipClass==='function'?obraChipClass(o):''}" onclick="toggleReporteObra('${o.id}')">${cqVentaObraContenido(o)}</button>`).join('');
       }
       renderFinObraChips();
     }catch(e){
@@ -15776,7 +15844,8 @@ body:not(.sin-obras-top):has(#cq-d-all-works:checked) #obra-bar .obra-chip.activ
 .cq-d-report-toggle{border:1px solid #cfdde9;background:#eaf1f8;color:#173b61;border-radius:9px;padding:10px 11px;margin:5px 0 8px}
 .cq-d-report-toggle:focus-within{outline:2px solid #2062a4}
 #view-reporte:not(:has(#cq-d-report-obras:checked)) #reporte-obras-chips .rep-obra-chip:not(.active):not(.cq-fast-selected),#view-reporte-financiero:not(:has(#cq-d-fin-obras:checked)) #reporte-fin-obras-chips .rep-obra-chip:not(.active){display:none!important}
-#view-reporte #reporte-obras-chips:not(:has(.rep-obra-chip.active,.rep-obra-chip.cq-fast-selected))::after,#view-reporte-financiero #reporte-fin-obras-chips:not(:has(.rep-obra-chip.active))::after{content:'Sin obras seleccionadas';grid-column:1/-1;font-size:12px;color:#64748b;padding:5px}
+#view-reporte #reporte-obras-chips:not(:has(.rep-obra-chip.active,.rep-obra-chip.cq-fast-selected))::after{content:'Sin obras seleccionadas';grid-column:1/-1;font-size:12px;color:#64748b;padding:5px}
+#view-reporte-financiero:not(:has(#cq-d-fin-obras:checked)) #reporte-fin-obras-chips:not(:has(.rep-obra-chip.active))::after{content:'Sin obras activas seleccionadas';grid-column:1/-1;font-size:12px;color:#64748b;padding:5px}
 #view-reporte-financiero .rep-fin-metric-tabs{gap:5px!important}
 #view-reporte-financiero .rep-fin-metric-tabs .rep-fin-metric-btn{border-radius:9px!important;box-shadow:none!important}
 #view-reporte-financiero .rep-fin-metric-tabs .rep-fin-metric-btn.active{background:#087e55!important;border-color:#087e55!important;color:#fff!important}
@@ -16684,4 +16753,69 @@ body #obra-bar .obra-chip.obra-archivada-abierta:not(.obra-terminada){border-sty
 #modal-obra .cq-obra-terminada-opt small{display:block;color:#7e6a6e;font-size:10px;line-height:1.35;margin-top:3px;font-weight:500}
 #modal-obra .cq-obra-terminada-opt:has(input:disabled){opacity:.55;cursor:default}
 
+</style>
+
+<style id="cq-fin-archivadas-estilo-v1">
+#view-reporte-financiero #cq-fin-archivadas-wrap{margin-top:10px}
+#view-reporte-financiero #cq-fin-archivadas-wrap[hidden],
+#view-reporte-financiero #cq-fin-archivadas-list[hidden]{display:none!important}
+#view-reporte-financiero #cq-fin-archivadas-toggle{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:39px;padding:9px 11px;border:1px solid #E6DED1;border-radius:9px;background:#F8F4ED;color:#786B58;font:inherit;font-size:12px;font-weight:800;text-align:left;cursor:pointer}
+#view-reporte-financiero #cq-fin-archivadas-toggle:focus-visible{outline:2px solid #786B58;outline-offset:2px}
+#view-reporte-financiero #cq-fin-archivadas-arrow{font-size:14px}
+#view-reporte-financiero #cq-fin-archivadas-list{margin-top:7px}
+#view-reporte-financiero #cq-fin-archivadas-list .rep-obra-chip:not(.active){background:#F8F4ED!important;border-color:#E6DED1!important;color:#786B58!important}
+#view-reporte-financiero #cq-fin-archivadas-list .rep-obra-chip.active{background:#087e55!important;border-color:#087e55!important;color:#fff!important}
+</style>
+
+<style id="cq-obra-anio-venta-v1">
+/* Dos mitades fijas: A a la izquierda, B a la derecha. Los colores de selección,
+   obra terminada y archivada siguen perteneciendo al fondo de cada botón. */
+body #obra-bar .obra-chip.cq-obra-franja-venta,
+#view-reporte #reporte-obras-chips .rep-obra-chip.cq-obra-franja-venta,
+#view-reporte-financiero .rep-obras-chips .rep-obra-chip.cq-obra-franja-venta,
+.cq-venta-config.cq-obra-franja-venta{
+  display:grid!important;grid-template-rows:minmax(24px,1fr) 20px!important;
+  align-items:stretch!important;justify-items:stretch!important;justify-content:stretch!important;
+  gap:0!important;padding:0!important;overflow:hidden!important;
+  min-height:45px!important;height:auto!important;max-height:none!important;
+  text-align:center!important;line-height:1.15!important;box-sizing:border-box!important;
+}
+body #obra-bar .obra-chip.cq-obra-franja-venta{height:auto!important;min-height:46px!important}
+body:not(.sin-obras-top) #obra-bar .obra-chip.cq-obra-franja-venta{height:auto!important;min-height:46px!important}
+.cq-venta-obra-name{
+  display:flex;align-items:center;justify-content:center;min-width:0;
+  padding:4px 4px;white-space:normal;overflow-wrap:anywhere;
+  text-align:center;font-weight:inherit;line-height:1.12;
+}
+.cq-venta-obra-strip{
+  display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;
+  width:100%;min-width:0;gap:1px;align-items:stretch;
+  background:#ffffff50;
+}
+.cq-venta-obra-unit{
+  display:flex!important;justify-content:center;align-items:center;min-width:0;
+  padding:2px 0;line-height:1;font-size:10px!important;letter-spacing:0!important;
+  font-family:inherit;font-weight:800!important;font-variant-numeric:tabular-nums;
+  white-space:nowrap;text-decoration:none;text-transform:none!important;
+}
+.cq-venta-y0{background:#DCE9F8!important;color:#315B89!important}
+.cq-venta-y1{background:#DDF1E5!important;color:#28704D!important}
+.cq-venta-y2{background:#EDE5F7!important;color:#694F8F!important}
+.cq-venta-y3{background:#F7EAD4!important;color:#8B6934!important}
+.cq-venta-y4{background:#F3E1E6!important;color:#8D5269!important}
+.cq-venta-y5{background:#DBF0F1!important;color:#356C73!important}
+.cq-venta-none{background:#F5F7F9!important;color:#7C8794!important}
+.cq-venta-unknown{background:#FFF3D9!important;color:#94600B!important}
+#obras-config .cq-venta-config,#cq-archived-modal .cq-venta-config{
+  display:inline-grid!important;min-width:76px;max-width:136px;vertical-align:middle;
+  border:1px solid #D7E2ED;border-radius:9px;background:#EEF3F9;color:#213C58;
+  font-size:11px;font-weight:800;font-family:inherit;
+}
+#obras-config .cq-venta-config-terminada,#cq-archived-modal .cq-venta-config-terminada{background:#F5E4E6;border-color:#E2BFC3;color:#8E4449}
+#obras-config .cq-venta-config-archivada,#cq-archived-modal .cq-venta-config-archivada{background:#F8F4ED;border-color:#E6DED1;color:#786B58}
+@media(min-width:700px){
+  body:not(.sin-obras-top) #obra-bar .obra-chip.cq-obra-franja-venta{height:auto!important;min-height:50px!important}
+  .cq-obra-franja-venta{grid-template-rows:minmax(26px,1fr) 22px!important}
+  .cq-venta-obra-unit{font-size:11px!important}
+}
 </style>
