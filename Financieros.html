@@ -2367,12 +2367,8 @@ function repairSaleMonthsConsistency(){
   });
   Object.keys(firstSales).forEach(casaKey=>{
     const e=firstSales[casaKey];
-    const obraId=String(casaKey).split('_')[0];
-    const origen=e.status==='vendida_terminada'
-      ? getObraFinalizadaOrigin(obraId,e.y,e.m)
-      : getObraInicioConstruccionOrigin(obraId,e.y,e.m);
-    if(!origen)return;
-    const wanted=Math.max(0,e.ord-origen.ord);
+    const wanted=calcMesesVentaEnFecha(casaKey,e.y,e.m,e.status);
+    if(wanted==='')return;
     if(Number(e.raw.meses)!==wanted || e.raw.meses==='' || e.raw.meses===null || e.raw.meses===undefined){e.raw.meses=wanted;changed=true;}
   });
   return changed;
@@ -2562,6 +2558,9 @@ function getObraEffectiveStatus(obraId, year, month){
 function setObraStatus(obraId,status){
   ensureObraEstadoSlot();
   state.obraEstados[state.year][state.month][obraId] = {status:normalizeObraStatus(status)};
+  // Si se completa/corrige la fecha constructiva después de cargar la venta,
+  // actualizar también el plazo guardado en el mes original de venta.
+  repairSaleMonthsConsistency();
   saveState();
   renderAll();
 }
@@ -3283,9 +3282,11 @@ function getCasaEffectiveState(casaKey, year, month){
     if(n.saleStatus && !saleStatus){
       saleStatus = n.saleStatus;
       saleOrigin = {year:e.year, month:e.month, ord:e.ord};
+      // El plazo de venta pertenece exclusivamente al registro original.
+      meses = n.meses ?? '';
+    } else if(!saleStatus && n.meses!==undefined && !n._saleInherited){
+      meses = n.meses;
     }
-
-    if(n.meses!==undefined && !n._saleInherited) meses = n.meses;
     lastOrd = e.ord;
   });
 
@@ -3329,39 +3330,39 @@ function statusClassVenta(v){
 
 
 function getObraInicioConstruccionOrigin(obraId, year, month){
-  const targetOrd = ordOf(year,month);
-  const entries = getObraEntriesUntil(obraId, targetOrd);
-  const first = entries.find(e=>e.status==='construccion' || e.status==='terminada');
-  if(first) return {year:first.year, month:first.month, ord:first.ord};
-
-  const e = getObraEffectiveStatus(obraId, year, month);
-  return e && e.origin ? e.origin : null;
+  const entries = getObraEntriesUntil(obraId, ordOf(year,month));
+  // Finalizar no equivale a iniciar: no inventar el inicio si falta el dato.
+  const first = entries.find(e=>e.status==='construccion');
+  return first ? {year:first.year, month:first.month, ord:first.ord} : null;
 }
 function getObraFinalizadaOrigin(obraId, year, month){
-  const targetOrd = ordOf(year,month);
-  const entries = getObraEntriesUntil(obraId, targetOrd);
+  const entries = getObraEntriesUntil(obraId, ordOf(year,month));
   const fin = entries.find(e=>e.status==='terminada');
-  if(fin) return {year:fin.year, month:fin.month, ord:fin.ord};
-
-  const e = getObraEffectiveStatus(obraId, year, month);
-  return e && e.status==='terminada' && e.origin ? e.origin : null;
+  return fin ? {year:fin.year, month:fin.month, ord:fin.ord} : null;
+}
+function calcMesesVentaEnFecha(casaKey, year, month, saleStatus){
+  // Las obras históricas pueden tener IDs con guiones bajos (hist_5_94).
+  // Buscar la clave completa de la unidad, nunca cortar por el primer '_'.
+  const ob = state.obras.find(o=>obraCasas(o).some(letra=>String(o.id)+'_'+letra===String(casaKey)));
+  if(!ob)return '';
+  let origen=null;
+  if(saleStatus==='vendida_terminada'){
+    origen=getObraFinalizadaOrigin(ob.id,year,month);
+  }else if(saleStatus==='vendida_pozo'){
+    origen=getObraInicioConstruccionOrigin(ob.id,year,month);
+    // Preventa: si el inicio fue posterior y ya está registrado, el plazo es 0.
+    if(!origen)origen=getObraInicioConstruccionOrigin(ob.id,
+      Math.floor((realNowOrd()-1)/12), (realNowOrd()-1)%12+1);
+  }
+  // Sin una fecha constructiva válida, conservar el ingreso manual si existe.
+  if(!origen)return '';
+  return Math.max(0,ordOf(year,month)-origen.ord);
 }
 function calcMesesVentaAuto(casaKey, year, month, saleStatusOverride){
-  const obraId = String(casaKey).split('_')[0];
-  const ob = state.obras.find(o=>o.id===obraId);
-
   const venta = getCasaEffectiveState(casaKey, year, month);
-  const ventaOrigin = venta && venta.saleOrigin ? venta.saleOrigin : {year:year, month:month, ord:ordOf(year,month)};
+  const ventaOrigin = venta && venta.saleOrigin ? venta.saleOrigin : {year,month};
   const saleStatus = saleStatusOverride || (venta && venta.saleStatus) || '';
-
-  // Vendida terminada: contar desde el mes en que la obra quedó Finalizada.
-  // Vendida en pozo: mantener el criterio histórico, desde el inicio de construcción.
-  const origen = saleStatus==='vendida_terminada'
-    ? getObraFinalizadaOrigin(obraId, ventaOrigin.year, ventaOrigin.month)
-    : getObraInicioConstruccionOrigin(obraId, ventaOrigin.year, ventaOrigin.month);
-
-  if(!origen) return '';
-  return Math.max(0, ventaOrigin.ord - origen.ord);
+  return calcMesesVentaEnFecha(casaKey,ventaOrigin.year,ventaOrigin.month,saleStatus);
 }
 function pdfEscape(s){
   return String(s==null?'':s).replace(/[\\()]/g,'\\$&').replace(/[^\x20-\x7E]/g,function(ch){
@@ -3489,20 +3490,19 @@ function ensureCasaSlot(){
 }
 function setCasaStatus(casaKey,status,kind){
   ensureCasaSlot();
-  const existing = state.casas[state.year][state.month][casaKey];
-  const eff = existing ? normalizeCasa(existing) : getCasaEffectiveState(casaKey, state.year, state.month);
-  const cur = {obraStatus: eff.obraStatus, saleStatus: eff.saleStatus, meses: eff.meses};
-  cur.saleStatus = status || '';
-
-  if(cur.saleStatus && !eff.saleStatus){
-    cur.meses = calcMesesVentaAuto(casaKey,state.year,state.month,cur.saleStatus);
-  }
-  if(!cur.saleStatus){
+  const eff = getCasaEffectiveState(casaKey, state.year, state.month);
+  const cur = {obraStatus: eff.obraStatus, saleStatus: status || '', meses: eff.meses};
+  if(cur.saleStatus){
+    if(eff.saleOrigin && eff.saleOrigin.ord < ordOf(state.year,state.month)){
+      // Una venta anterior no cambia de fecha ni vuelve a computarse.
+      cur._saleInherited = true;
+    }else{
+      // Recalcular incluso si se vuelve a seleccionar la venta o se cambia su tipo.
+      const auto=calcMesesVentaEnFecha(casaKey,state.year,state.month,cur.saleStatus);
+      if(auto!=='' || cur.saleStatus!==eff.saleStatus)cur.meses=auto;
+    }
+  }else{
     cur.meses = '';
-    delete cur._saleInherited;
-  }
-  if(cur.saleStatus && eff.saleStatus===cur.saleStatus && eff.saleOrigin && eff.saleOrigin.ord < ordOf(state.year,state.month)){
-    cur._saleInherited = true;
   }
   state.casas[state.year][state.month][casaKey]=cur;
   saveState(); renderAll();
