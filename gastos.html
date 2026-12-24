@@ -2035,12 +2035,19 @@ html body #cq-startup-splash .cq-splash-dots{display:none!important;}
         <div class="rep-obras-label-row">
           <label>Obras a comparar</label>
           <div class="rep-obras-mini-actions">
-            <button type="button" onclick="selectAllReporteObras()">Todas</button>
+            <button type="button" onclick="selectAllReporteObras()" title="Seleccionar todas las obras activas sin modificar las archivadas seleccionadas">Todas activas</button>
             <button type="button" onclick="clearReporteObras()">Borrar</button>
           </div>
         </div>
         <label class="cq-d-toggle cq-d-report-toggle"><span>Selección de obras</span><input type="checkbox" id="cq-d-report-obras" aria-label="Ver todas las obras"><span class="cq-d-closed">Ver todas las obras ▾</span><span class="cq-d-open">Mostrar seleccionadas ▴</span></label>
 <div id="reporte-obras-chips" class="rep-obras-chips"></div>
+        <section id="cq-rep-archivadas-wrap" hidden>
+          <button type="button" id="cq-rep-archivadas-toggle" aria-expanded="false" aria-controls="cq-rep-archivadas-list" onclick="cqToggleArchivoReporte()">
+            <span id="cq-rep-archivadas-title">Obras archivadas</span>
+            <span id="cq-rep-archivadas-arrow" aria-hidden="true">▾</span>
+          </button>
+          <div id="cq-rep-archivadas-list" class="rep-obras-chips" hidden></div>
+        </section>
       </div>
     </div>
   </div>
@@ -3851,15 +3858,15 @@ function reporteSubrubroKey(sub){
   return normReporteKey(reporteSubrubroVisible(sub));
 }
 
-let reporteObrasSel=[];
+let reporteObrasSel=null;
 function getReporteObrasSel(){
-  const ids=config.obras.map(o=>o.id);
+  const ids=new Set((config.obras||[]).map(o=>o.id));
   if(!Array.isArray(reporteObrasSel)){
     try{reporteObrasSel=JSON.parse(cqGastosLocalGet('gastos_reporte_obras_sel')||'null')}catch(e){reporteObrasSel=null}
   }
-  if(!Array.isArray(reporteObrasSel))reporteObrasSel=[...ids];
-  reporteObrasSel=reporteObrasSel.filter(id=>ids.includes(id));
-  return reporteObrasSel;
+  if(!Array.isArray(reporteObrasSel))reporteObrasSel=[];
+  // No perder IDs de archivadas antes de que llegue la configuración remota.
+  return [...new Set(reporteObrasSel.filter(id=>ids.has(id)))];
 }
 function saveReporteObrasSel(){
   cqGastosLocalSet('gastos_reporte_obras_sel',JSON.stringify(reporteObrasSel));
@@ -10099,8 +10106,32 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
   function availableYears(tab){if(tab==='gastos'||tab==='resumen')return collectYearsGastosCurrent();if(tab==='reporte')return collectYearsAllGastos();return collectYearsFin()}
   function periodMatches(dateValue,tab){const st=tabState(tab);const raw=String(dateValue||'');const y=raw.slice(0,4),m=raw.slice(5,7);if(st.years.length&&!st.years.includes(y))return false;if(st.months.length&&!st.months.includes(m))return false;return true}
   window.cqPeriodMatches=periodMatches;
-  function finYearsSelected(){const st=tabState('reporte-financiero');const fallback=document.getElementById('reporte-fin-anio')?.value||currentYear();return st.years.length?st.years:[fallback]}
-  function finMonthsSelected(){return tabState('reporte-financiero').months}
+  function finCurrentSelection(){
+    const p=window.CQ_MULTI_MONTH_V31?.['reporte-financiero'];
+    if(!Array.isArray(p))return null; // compatibility until the current picker has been installed
+    return [...new Set(p.map(String).filter(v=>/^\d{4}-(0[1-9]|1[0-2])$/.test(v)))].sort();
+  }
+  function finYearsSelected(){
+    const p=finCurrentSelection();
+    if(p!==null)return p.length?[...new Set(p.map(x=>x.slice(0,4)))]:collectYearsFin().sort();
+    const st=tabState('reporte-financiero'),fallback=document.getElementById('reporte-fin-anio')?.value||currentYear();
+    return st.years.length?st.years:[fallback];
+  }
+  function finMonthsSelected(){
+    const p=finCurrentSelection();
+    if(p===null)return tabState('reporte-financiero').months;
+    if(!p.length||p.length===new Set(p.map(x=>x.slice(0,4))).size*12)return [];
+    return [...new Set(p.map(x=>x.slice(5,7)))].sort();
+  }
+  function finPeriodLabels(){
+    const p=finCurrentSelection(),years=finYearsSelected(),months=finMonthsSelected();
+    const yearsTxt=p!==null&&!p.length?'Todos los años':years.join(', ');
+    let monthsTxt=months.length?months.map(monthLabel).join(', '):'Todos los meses';
+    // Con meses diferentes por año no mostrar una combinación que no fue elegida.
+    if(p&&years.length>1&&months.length&&p.length!==years.length*months.length)monthsTxt=p.length+' meses seleccionados';
+    const detail=p?.length?p.map(x=>monthLabel(x.slice(5,7))+' '+x.slice(0,4)).join(', '):'Todos los meses';
+    return {yearsTxt,monthsTxt,detail};
+  }
   function syncNativeInputs(){
     const repFinY=document.getElementById('reporte-fin-anio'); if(repFinY&&tabState('reporte-financiero').years[0]) repFinY.value=tabState('reporte-financiero').years[0];
     const repFinM=document.getElementById('reporte-fin-mes'); if(repFinM) repFinM.value=tabState('reporte-financiero').months[0]||'';
@@ -10199,7 +10230,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
   function cqSoldUnitsInPeriod(fin,years,months){const u=cqFinUnits?cqFinUnits(fin):unidadesFin(fin);return ['A','B'].filter(k=>{const d=String(u[k]?.fechaVenta||'');if(!u[k]?.etapa||!d)return false;const y=d.slice(0,4),m=d.slice(5,7);if(years.length&&!years.includes(y))return false;if(months.length&&!months.includes(m))return false;return true;}).length}
   repFinRowsData=function(){const years=finYearsSelected(),months=finMonthsSelected(),fixed=officeFixedCostInfo();const obras=repSelectedObras().filter(o=>!isObraSimple(o.id));return obras.map(o=>{const s=repGetState(o.id),fin=s.financiero||{},has=tieneVentasCargadas(fin),soldYear=cqSoldUnitsInPeriod(fin,years,[]),soldPeriod=cqSoldUnitsInPeriod(fin,years,months);if(has&&months.length&&soldPeriod===0)return null;if(has&&!months.length&&soldYear===0)return null;const share=fixed.units?soldYear/fixed.units:0;const fixedCost=fixed.total*share;const direct=calcularMetricasFinancieras(fin,s.gastos||[]);const adjusted=calcularMetricasFinancieras(fin,[...(s.gastos||[]),...allocatedFixedGastos(years[0]||currentYear(),share)]);const net=direct.margen-fixedCost;const margenPct=direct.totalIngresos?direct.margen/direct.totalIngresos:null;return{o,s,fin,direct,adjusted,fixedCost,net,margenPct,soldYear,soldPeriod,legacy:!has}}).filter(Boolean)};
   repFinPivot=function(rows){const sum=a=>a.reduce((x,v)=>x+(Number(v)||0),0);const fmtMoney=v=>fmt(v,'usd');const row=(label,vals,totalTxt,totalCls='')=>`<tr><th>${label}</th>${vals.map(v=>`<td class="${typeof v==='number'?(Number(v)<0?'bad':Number(v)>0?'good':''):''}">${typeof v==='object'&&v?.html?v.html:v}</td>`).join('')}<td class="rep-total-col ${totalCls}">${totalTxt}</td></tr>`;const cols=rows.length+2;const g=t=>`<tr class="rep-fin-group-row"><th colspan="${cols}">${t}</th></tr>`;const ingreso=rows.map(r=>r.direct.totalIngresos),com=rows.map(r=>r.direct.comision),cost=rows.map(r=>r.direct.costoTotal),gan=rows.map(r=>r.direct.margen),fix=rows.map(r=>r.fixedCost),net=rows.map(r=>r.net),cap=rows.map(r=>r.adjusted.capitalMax),margPct=rows.map(r=>r.margenPct),roe=rows.map(r=>r.adjusted.roe),tirm=rows.map(r=>r.adjusted.tirMensual),tira=rows.map(r=>r.adjusted.tirAnual),pb=rows.map(r=>r.adjusted.payback),cc=rows.map(r=>r.adjusted.capitalCosto),units=rows.map(r=>r.soldYear);const moneyArr=a=>a.map(v=>fmtMoney(v));const pctArr=a=>a.map(v=>fmtPctFin(v));const pbArr=a=>a.map(v=>fmtPaybackFin(v));return `<div class="rep-fin-pivot-wrap"><table class="rep-fin-pivot"><thead><tr><th>Indicador</th>${rows.map(r=>`<th>${r.o.short||r.o.label}</th>`).join('')}<th class="rep-total-col">TOTAL / PROM.</th></tr></thead><tbody>${g('Ventas y costos')}${row('Unidades vendidas',units.map(v=>String(v)),String(sum(units))+' un.')}${row('Ingreso total',moneyArr(ingreso),fmtMoney(sum(ingreso)))}${row('Comisión total',moneyArr(com),fmtMoney(sum(com)))}${row('Costo total',moneyArr(cost),fmtMoney(sum(cost)))}${row('Ganancia proyectos',moneyArr(gan),fmtMoney(sum(gan)),sum(gan)>=0?'good':'bad')}${row('Margen %',pctArr(margPct),fmtPctFin(finAvg(margPct)),'avg')}${g('Costos fijos y resultado neto')}${row('Costos fijos prorrateados',moneyArr(fix),fmtMoney(sum(fix)))}${row('Resultado neto',moneyArr(net),fmtMoney(sum(net)),sum(net)>=0?'good':'bad')}${g('Capital y retorno')}${row('Capital máximo',moneyArr(cap),fmtMoney(sum(cap)))}${row('ROE',pctArr(roe),fmtPctFin(finAvg(roe)),'avg')}${row('TIR mensual',pctArr(tirm),fmtPctFin(finAvg(tirm)),'avg')}${row('TIR anual',pctArr(tira),fmtPctFin(finAvg(tira)),'avg')}${row('Payback',pbArr(pb),fmtPaybackFin(finAvg(pb)),'avg')}${row('Capital/Costo',pctArr(cc),fmtPctFin(finAvg(cc)),'avg')}</tbody></table></div><div class="rep-fin-scroll-note">En el teléfono se ve la primera columna y podés deslizar hacia la derecha para ver las obras.</div>`};
-  renderReporteFinancieroComparativo=function(){const el=document.getElementById('reporte-financiero');if(!el)return;const years=finYearsSelected(),months=finMonthsSelected(),fixed=officeFixedCostInfo(),rows=repFinRowsData();if(!rows.length){el.innerHTML='<div class="rep-empty">No hay obras seleccionadas con ventas compatibles con el período.</div>';return}const yearsTxt=years.join(', ');const monthsTxt=months.length?months.map(monthLabel).join(', '):'Todos los meses';const note=`<div class="rep-fin-fixed-note"><strong>Costos fijos OFICINA ${yearsTxt}:</strong> ${fmt(fixed.total,'usd')} · <strong>Unidades vendidas en el período anual:</strong> ${fixed.units} · <strong>Prorrateo:</strong> ${fixed.units?fmt(fixed.perUnit,'usd')+' por unidad':'sin unidades con fecha de venta'} · <strong>Filtro visible:</strong> ${monthsTxt}. El prorrateo usa los años seleccionados completos.</div>`;const chips=`<span class="rep-fin-group-chip">Años: ${yearsTxt}</span><span class="rep-fin-group-chip">Meses: ${monthsTxt}</span>`;el.innerHTML=renderRepFinChart(rows)+note+repFinPivot(rows)+`<div class="rep-mini-note">Capital máximo, ROE, TIR, Payback y Capital/Costo del reporte incluyen el costo fijo prorrateado. Ganancia proyectos se muestra antes de costos fijos; Resultado neto los descuenta.</div>`;document.querySelector('#view-reporte-financiero .rep-card-actions').innerHTML=`<span class="consol-small">Todo el proyecto · obras seleccionadas</span>${chips}`};
+  renderReporteFinancieroComparativo=function(){const el=document.getElementById('reporte-financiero');if(!el)return;const {yearsTxt,monthsTxt,detail}=finPeriodLabels();const actions=document.querySelector('#view-reporte-financiero .rep-card-actions');if(actions)actions.innerHTML=`<span class="consol-small">Todo el proyecto · obras seleccionadas</span><span class="rep-fin-group-chip">Años: ${yearsTxt}</span><span class="rep-fin-group-chip" title="${detail}">Meses: ${monthsTxt}</span>`;const fixed=officeFixedCostInfo(),rows=repFinRowsData();if(!rows.length){el.innerHTML='<div class="rep-empty">No hay obras seleccionadas con ventas compatibles con el período.</div>';return}const note=`<div class="rep-fin-fixed-note"><strong>Costos fijos OFICINA ${yearsTxt}:</strong> ${fmt(fixed.total,'usd')} · <strong>Unidades vendidas en el período anual:</strong> ${fixed.units} · <strong>Prorrateo:</strong> ${fixed.units?fmt(fixed.perUnit,'usd')+' por unidad':'sin unidades con fecha de venta'} · <strong>Filtro visible:</strong> ${monthsTxt}. El prorrateo usa los años seleccionados completos.</div>`;el.innerHTML=renderRepFinChart(rows)+note+repFinPivot(rows)+`<div class="rep-mini-note">Capital máximo, ROE, TIR, Payback y Capital/Costo del reporte incluyen el costo fijo prorrateado. Ganancia proyectos se muestra antes de costos fijos; Resultado neto los descuenta.</div>`};
   renderReporteFinancieroTab=function(){initReporteFinPeriodo();renderReporteObrasChips();updatePeriodButtons();renderReporteFinancieroComparativo()};
 
   /* Inicialización */
@@ -13172,6 +13203,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
   const FIN_OBRAS_KEY='gastos_reporte_fin_obras_sel_v6';
   let finObrasSel=null;
   let finArchivoAbierto=false;
+  let repArchivoAbierto=false;
 
   function finAllObras(){return (config.obras||[]).filter(o=>o&&o.id)}
   function activeIds(){return finAllObras().filter(o=>!o.archivedGastos).map(o=>o.id)}
@@ -13255,17 +13287,41 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     requestAnimationFrame(()=>{try{window.renderReporteFinancieroComparativo&&window.renderReporteFinancieroComparativo()}catch(e){}});
   };
 
-  /* Reporte gastos conserva SU selección; Reporte financiero pinta la suya. */
+  /* Reporte gastos: activas y archivadas separadas, selección propia. */
+  function updateRepArchivoHeader(){
+    const wrap=document.getElementById('cq-rep-archivadas-wrap');
+    const grid=document.getElementById('cq-rep-archivadas-list');
+    const toggle=document.getElementById('cq-rep-archivadas-toggle');
+    const title=document.getElementById('cq-rep-archivadas-title');
+    const arrow=document.getElementById('cq-rep-archivadas-arrow');
+    if(!wrap||!grid||!toggle||!title||!arrow)return;
+    const archived=finAllObras().filter(o=>!!o.archivedGastos),sel=getReporteObrasSel();
+    const n=archived.filter(o=>sel.includes(o.id)).length;
+    wrap.hidden=!archived.length;
+    grid.hidden=!repArchivoAbierto;
+    toggle.setAttribute('aria-expanded',String(repArchivoAbierto));
+    title.textContent='Obras archivadas ('+archived.length+')'+(n?' · '+n+' sel.':'');
+    arrow.textContent=repArchivoAbierto?'▴':'▾';
+  }
+  window.cqUpdateReporteArchivoCount=updateRepArchivoHeader;
+  function renderGastosObraChips(){
+    const rg=document.getElementById('reporte-obras-chips');
+    if(!rg)return;
+    const sel=getReporteObrasSel(),list=finAllObras();
+    const chip=o=>`<button type="button" class="rep-obra-chip ${cqVentaObraClase(o)} ${sel.includes(o.id)?'active':''} ${typeof obraChipClass==='function'?finEscape(obraChipClass(o)):''}" data-id="${finEscape(o.id)}" aria-pressed="${sel.includes(o.id)}" onclick="toggleReporteObra(this.dataset.id)">${cqVentaObraContenido(o)}</button>`;
+    rg.innerHTML=list.filter(o=>!o.archivedGastos).map(chip).join('');
+    const grid=document.getElementById('cq-rep-archivadas-list');
+    if(grid)grid.innerHTML=list.filter(o=>!!o.archivedGastos).map(chip).join('');
+    updateRepArchivoHeader();
+  }
+  window.cqToggleArchivoReporte=function(){
+    repArchivoAbierto=!repArchivoAbierto;
+    renderGastosObraChips();
+  };
   const rawRenderObrasChips=window.renderReporteObrasChips;
   window.renderReporteObrasChips=function(){
     try{
-      /* Contenedor de Reporte gastos: comportamiento previo intacto. */
-      const rg=document.getElementById('reporte-obras-chips');
-      if(rg){
-        const sel=typeof getReporteObrasSel==='function'?getReporteObrasSel():[];
-        const list=typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos);
-        rg.innerHTML=list.map(o=>`<button class="rep-obra-chip ${cqVentaObraClase(o)} ${sel.includes(o.id)?'active':''} ${typeof obraChipClass==='function'?obraChipClass(o):''}" onclick="toggleReporteObra('${o.id}')">${cqVentaObraContenido(o)}</button>`).join('');
-      }
+      renderGastosObraChips();
       renderFinObraChips();
     }catch(e){
       if(typeof rawRenderObrasChips==='function')return rawRenderObrasChips.apply(this,arguments);
@@ -14921,20 +14977,21 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
   }
 
   function validObras(){
-    try{return typeof activeObras==='function'?activeObras():(config.obras||[]).filter(o=>!o.archivedGastos);}
+    try{return (config.obras||[]).filter(o=>o&&o.id);}
     catch(e){return [];}
   }
   function paintSelectionNow(){
     const selected=new Set(Array.isArray(reporteObrasSel)?reporteObrasSel:[]);
-    document.querySelectorAll('#reporte-obras-chips .rep-obra-chip').forEach(btn=>{
-      // Identidad explícita del control original, nunca por índice visual.
-      const match=(btn.getAttribute('onclick')||'').match(/^\s*toggleReporteObra\(['"]([^'"]+)['"]\)/);
-      if(!match)return;
-      const on=selected.has(match[1]);
+    document.querySelectorAll('#reporte-obras-chips .rep-obra-chip,#cq-rep-archivadas-list .rep-obra-chip').forEach(btn=>{
+      // Identidad explícita, sin indexar por posición ni mezclar ambas selecciones.
+      const id=btn.dataset.id||(btn.getAttribute('onclick')||'').match(/^\s*toggleReporteObra\(['"]([^'"]+)['"]\)/)?.[1];
+      if(!id)return;
+      const on=selected.has(id);
       btn.classList.toggle('active',on);
       btn.classList.remove('cq-fast-selected','cq-click-pending');
       btn.setAttribute('aria-pressed',String(on));
     });
+    window.cqUpdateReporteArchivoCount?.();
   }
 
   function scheduleRefresh(){
@@ -14977,7 +15034,10 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     }catch(e){console.warn('Selección de obra:',e);}
   };
   window.selectAllReporteObras=function(){
-    try{commit(validObras().map(o=>o.id));}catch(e){console.warn(e);}
+    try{
+      const selected=new Set(getReporteObrasSel());
+      commit(validObras().filter(o=>!o.archivedGastos||selected.has(o.id)).map(o=>o.id));
+    }catch(e){console.warn(e);}
   };
   window.clearReporteObras=function(){
     try{commit([]);}catch(e){console.warn(e);}
@@ -15844,7 +15904,7 @@ body:not(.sin-obras-top):has(#cq-d-all-works:checked) #obra-bar .obra-chip.activ
 .cq-d-report-toggle{border:1px solid #cfdde9;background:#eaf1f8;color:#173b61;border-radius:9px;padding:10px 11px;margin:5px 0 8px}
 .cq-d-report-toggle:focus-within{outline:2px solid #2062a4}
 #view-reporte:not(:has(#cq-d-report-obras:checked)) #reporte-obras-chips .rep-obra-chip:not(.active):not(.cq-fast-selected),#view-reporte-financiero:not(:has(#cq-d-fin-obras:checked)) #reporte-fin-obras-chips .rep-obra-chip:not(.active){display:none!important}
-#view-reporte #reporte-obras-chips:not(:has(.rep-obra-chip.active,.rep-obra-chip.cq-fast-selected))::after{content:'Sin obras seleccionadas';grid-column:1/-1;font-size:12px;color:#64748b;padding:5px}
+#view-reporte:not(:has(#cq-d-report-obras:checked)) #reporte-obras-chips:not(:has(.rep-obra-chip.active,.rep-obra-chip.cq-fast-selected))::after{content:'Sin obras activas seleccionadas';grid-column:1/-1;font-size:12px;color:#64748b;padding:5px}
 #view-reporte-financiero:not(:has(#cq-d-fin-obras:checked)) #reporte-fin-obras-chips:not(:has(.rep-obra-chip.active))::after{content:'Sin obras activas seleccionadas';grid-column:1/-1;font-size:12px;color:#64748b;padding:5px}
 #view-reporte-financiero .rep-fin-metric-tabs{gap:5px!important}
 #view-reporte-financiero .rep-fin-metric-tabs .rep-fin-metric-btn{border-radius:9px!important;box-shadow:none!important}
@@ -16772,9 +16832,10 @@ body #obra-bar .obra-chip.obra-archivada-abierta:not(.obra-terminada){border-sty
    obra terminada y archivada siguen perteneciendo al fondo de cada botón. */
 body #obra-bar .obra-chip.cq-obra-franja-venta,
 #view-reporte #reporte-obras-chips .rep-obra-chip.cq-obra-franja-venta,
+#view-reporte #cq-rep-archivadas-list .rep-obra-chip.cq-obra-franja-venta,
 #view-reporte-financiero .rep-obras-chips .rep-obra-chip.cq-obra-franja-venta,
 .cq-venta-config.cq-obra-franja-venta{
-  display:grid!important;grid-template-rows:minmax(24px,1fr) 20px!important;
+  display:grid!important;grid-template-rows:minmax(30px,1fr) 14px!important;
   align-items:stretch!important;justify-items:stretch!important;justify-content:stretch!important;
   gap:0!important;padding:0!important;overflow:hidden!important;
   min-height:45px!important;height:auto!important;max-height:none!important;
@@ -16785,7 +16846,7 @@ body:not(.sin-obras-top) #obra-bar .obra-chip.cq-obra-franja-venta{height:auto!i
 .cq-venta-obra-name{
   display:flex;align-items:center;justify-content:center;min-width:0;
   padding:4px 4px;white-space:normal;overflow-wrap:anywhere;
-  text-align:center;font-weight:inherit;line-height:1.12;
+  text-align:center;font-weight:900!important;font-size:14px!important;line-height:1.12;
 }
 .cq-venta-obra-strip{
   display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr)!important;
@@ -16794,7 +16855,7 @@ body:not(.sin-obras-top) #obra-bar .obra-chip.cq-obra-franja-venta{height:auto!i
 }
 .cq-venta-obra-unit{
   display:flex!important;justify-content:center;align-items:center;min-width:0;
-  padding:2px 0;line-height:1;font-size:10px!important;letter-spacing:0!important;
+  padding:1px 0;line-height:1;font-size:8.5px!important;letter-spacing:0!important;
   font-family:inherit;font-weight:800!important;font-variant-numeric:tabular-nums;
   white-space:nowrap;text-decoration:none;text-transform:none!important;
 }
@@ -16815,7 +16876,28 @@ body:not(.sin-obras-top) #obra-bar .obra-chip.cq-obra-franja-venta{height:auto!i
 #obras-config .cq-venta-config-archivada,#cq-archived-modal .cq-venta-config-archivada{background:#F8F4ED;border-color:#E6DED1;color:#786B58}
 @media(min-width:700px){
   body:not(.sin-obras-top) #obra-bar .obra-chip.cq-obra-franja-venta{height:auto!important;min-height:50px!important}
-  .cq-obra-franja-venta{grid-template-rows:minmax(26px,1fr) 22px!important}
-  .cq-venta-obra-unit{font-size:11px!important}
+  .cq-obra-franja-venta{grid-template-rows:minmax(32px,1fr) 15px!important}
+  .cq-venta-obra-name{font-size:15px!important}
+  .cq-venta-obra-unit{font-size:9px!important}
+}
+</style>
+
+<style id="cq-reporte-archivadas-estilo-v1">
+#view-reporte #cq-rep-archivadas-wrap{margin-top:10px}
+#view-reporte #cq-rep-archivadas-wrap[hidden],#view-reporte #cq-rep-archivadas-list[hidden]{display:none!important}
+#view-reporte #cq-rep-archivadas-toggle,
+#view-reporte-financiero #cq-fin-archivadas-toggle{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:39px;padding:9px 11px;border:1px solid #E6DED1!important;border-radius:9px;background:#F8F4ED!important;color:#786B58!important;font:inherit;font-size:12px;font-weight:800;text-align:left;cursor:pointer}
+#view-reporte #cq-rep-archivadas-toggle:focus-visible{outline:2px solid #786B58;outline-offset:2px}
+#view-reporte #cq-rep-archivadas-arrow{font-size:14px}
+#view-reporte #cq-rep-archivadas-list{margin-top:7px}
+#view-reporte #cq-rep-archivadas-list .rep-obra-chip:not(.active){background:#F8F4ED!important;border-color:#E6DED1!important;color:#786B58!important}
+#view-reporte #cq-rep-archivadas-list .rep-obra-chip.active{background:#087e55!important;border-color:#087e55!important;color:#fff!important}
+/* En tablet priorizar el nombre y mantener la franja de venta secundaria. */
+@media(min-width:700px){
+ body #obra-bar .obra-chip.cq-obra-franja-venta,
+ #view-reporte #reporte-obras-chips .rep-obra-chip.cq-obra-franja-venta,
+ #view-reporte #cq-rep-archivadas-list .rep-obra-chip.cq-obra-franja-venta,
+ #view-reporte-financiero .rep-obras-chips .rep-obra-chip.cq-obra-franja-venta,
+ .cq-venta-config.cq-obra-franja-venta{grid-template-rows:minmax(32px,1fr) 15px!important}
 }
 </style>
