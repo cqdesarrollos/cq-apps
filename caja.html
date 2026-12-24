@@ -681,6 +681,8 @@ nav.tabs>.tab:focus-visible{outline:2px solid #C2EADB;outline-offset:2px}
  border-radius:9px;font:700 11px/1.4 system-ui,sans-serif}
 #cq-caja-config-msg[hidden]{display:none!important}
 #cq-caja-config-msg.error{border-color:#f0c8c1;background:#fff5f3;color:#9d3229}
+.cq-config-retry-cc{margin-left:5px;padding:5px 10px;border:1px solid #daaaa0;border-radius:6px;background:#fff;color:#9d3229;font:inherit;cursor:pointer}
+.cq-config-retry-cc:hover{background:#fae7e2}
 </style>
 <div id="cq-caja-save-feedback" role="status" aria-live="polite"></div>
 <script id="cq-guardar-movimientos-feedback">
@@ -1278,11 +1280,17 @@ const CAT_LABELS_CC={
 const CQ_GASTOS_CONFIG_SESSION_CC='cq_caja_gastos_config_ui_v2';
 let gastosConfigCC=null;
 let gastosConfigEnCursoCC=null;
+let gastosConfigConfirmadaEnCC=0;
+function cqConfigValidaCC(d){
+  return !!d&&Array.isArray(d.obras)&&!!d.subrubros&&typeof d.subrubros==='object'&&!Array.isArray(d.subrubros)&&
+    Object.values(d.subrubros).some(v=>Array.isArray(v)&&v.length>0);
+}
 try{
   const anterior=JSON.parse(sessionStorage.getItem(CQ_GASTOS_CONFIG_SESSION_CC)||'null');
-  if(anterior&&Array.isArray(anterior.obras)&&anterior.subrubros&&typeof anterior.subrubros==='object'){
+  if(cqConfigValidaCC(anterior)){
     gastosConfigCC=anterior;
     (anterior.categoriasExtra||[]).forEach(x=>{if(x?.id)CAT_LABELS_CC[x.id]=String(anterior.categoryLabels?.[x.id]||x.label||x.id);});
+    Object.keys(anterior.categoryLabels||{}).forEach(id=>{if(CAT_LABELS_CC[id])CAT_LABELS_CC[id]=anterior.categoryLabels[id];});
   }
 }catch(e){}
 
@@ -1297,37 +1305,102 @@ function categoriasPermitidasCC(id){
   const base=['lote','arq','mat','mo','ext'].filter(c=>!isAcopioCC(id)||(c!=='mo'&&c!=='ext'));
   return [...base,...cqCategoriasExtraActivasCC()];
 }
+// Leer sólo los campos que Caja Chica utiliza. Compartir la lectura entre
+// el formulario, la precarga y las reparaciones, sin multiplicar consultas.
+async function cqLeerConfigGastosCC(){
+  if(navigator.onLine===false)throw new Error('Sin conexión a Internet');
+  if(!window._cqGastosBridge){
+    await new Promise((resolve,reject)=>{
+      let intervalo=null;
+      const limpiar=()=>{clearInterval(intervalo);clearTimeout(limite);};
+      const limite=setTimeout(()=>{limpiar();reject(new Error('El módulo de Gastos todavía no inició la conexión.'));},8000);
+      intervalo=setInterval(()=>{if(window._cqGastosBridge){limpiar();resolve();}},100);
+    });
+  }
+  const f=window._cqGastosBridge;
+  let timer;
+  // El límite incluye la obtención de la sesión/token y la respuesta HTTPS.
+  const snap=await Promise.race([
+    f.getDoc(f.doc(f.db,'config','app'),['obras','subrubros','categoryLabels','categoriasExtra','defaultTC']),
+    new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('Configuración de Gastos · tiempo agotado')),22000);})
+  ]).finally(()=>clearTimeout(timer));
+  if(!snap.exists())throw new Error('No existe la configuración de Gastos en Firebase.');
+  const d=snap.data()||{};
+  if(!cqConfigValidaCC(d))throw new Error('La configuración de Gastos está incompleta.');
+  return {obras:d.obras,subrubros:d.subrubros,categoryLabels:d.categoryLabels||{},categoriasExtra:Array.isArray(d.categoriasExtra)?d.categoriasExtra:[],defaultTC:Number(d.defaultTC)||0};
+}
 async function loadGastosConfigCC(forzarActualizacion=false){
-  // Reutilizar configuración cargada y no volver a esperar un GET por cada salida.
-  if(gastosConfigCC&&!forzarActualizacion)return gastosConfigCC;
+  if(gastosConfigCC&&(!forzarActualizacion||Date.now()-gastosConfigConfirmadaEnCC<10000))return gastosConfigCC;
   if(gastosConfigEnCursoCC)return gastosConfigEnCursoCC;
   gastosConfigEnCursoCC=(async()=>{
-    // El módulo de Gastos puede terminar de inicializar después del de Caja.
-    // Esperarlo sólo para los campos del formulario, sin retrasar su apertura.
-    if(!window._cqGastosBridge){
-      await new Promise((resolve,reject)=>{
-        let intervalo=null;
-        const limpiar=()=>{clearInterval(intervalo);clearTimeout(limite);};
-        const limite=setTimeout(()=>{limpiar();reject(new Error('El módulo de Gastos no inició la conexión.'));},12000);
-        intervalo=setInterval(()=>{if(window._cqGastosBridge){limpiar();resolve();}},100);
-      });
+    // Dos reintentos acotados ante demoras de conexión o autenticación inicial.
+    // Si Firebase niega permisos, no insistir en bucle.
+    let actual,ultimoError;
+    for(let intento=0;intento<3;intento++){
+      try{actual=await cqLeerConfigGastosCC();break;}
+      catch(e){
+        ultimoError=e;
+        if(e?.status===403||e?.code==='permission-denied'||navigator.onLine===false||intento===2)throw e;
+        await new Promise(r=>setTimeout(r,intento===0?500:1500));
+      }
     }
-    const f=window._cqGastosBridge;
-    const snap=await f.getDoc(f.doc(f.db,'config','app'));
-    if(!snap.exists())throw new Error('No existe la configuración de Gastos en Firebase.');
-    const d=snap.data()||{};
-    if(!Array.isArray(d.obras)||!d.subrubros||typeof d.subrubros!=='object')
-      throw new Error('La configuración de Gastos está incompleta.');
-    const actual={obras:d.obras,subrubros:d.subrubros,categoryLabels:d.categoryLabels||{},categoriasExtra:Array.isArray(d.categoriasExtra)?d.categoriasExtra:[],defaultTC:Number(d.defaultTC)||0};
+    if(!actual)throw ultimoError||new Error('No se pudo leer Gastos.');
     actual.categoriasExtra.forEach(x=>{if(x?.id)CAT_LABELS_CC[x.id]=String(actual.categoryLabels[x.id]||x.label||x.id);});
     Object.keys(actual.categoryLabels).forEach(id=>{if(CAT_LABELS_CC[id])CAT_LABELS_CC[id]=actual.categoryLabels[id];});
     gastosConfigCC=actual;
+    gastosConfigConfirmadaEnCC=Date.now();
     try{sessionStorage.setItem(CQ_GASTOS_CONFIG_SESSION_CC,JSON.stringify(actual));}catch(e){}
-    // El TC continúa tomando exclusivamente Caja Gerencia.
+    document.dispatchEvent(new Event('cq-gastos-config-ready'));
     return actual;
   })();
   try{return await gastosConfigEnCursoCC;}
   finally{gastosConfigEnCursoCC=null;}
+}
+// El formulario conserva fecha, importe, TC, moneda y comentario durante
+// las recuperaciones de red. Sólo se bloquean destino/rubros y Guardar.
+async function cqEsperarConfigFormularioCC(modal,apertura,aviso){
+  const vigente=()=>modal.dataset.cqApertura===apertura&&modal.classList.contains('open');
+  while(vigente()&&!gastosConfigCC){
+    if(aviso){
+      aviso.hidden=false;
+      aviso.classList.remove('error');
+      aviso.textContent='Cargando obras, rubros y subrubros… Podés completar el resto mientras tanto.';
+    }
+    try{await loadGastosConfigCC();}
+    catch(e){
+      if(!vigente())return false;
+      if(gastosConfigCC)break;
+      console.warn('Caja Chica · configuración de Gastos',e);
+      // Esperar una recuperación de conexión o un toque en Reintentar.
+      // No cerrar ni volver a inicializar el formulario.
+      await new Promise(resolve=>{
+        const btn=document.createElement('button');
+        btn.type='button';btn.className='cq-config-retry-cc';btn.textContent='Reintentar';
+        const eventos=['cq-gastos-config-ready','cq-gastos-bridge-ready','cq-firebase-server-ready','cq-auth-ready'];
+        let finalizado=false;
+        const observador=new MutationObserver(()=>{if(!vigente())terminar();});
+        function terminar(){
+          if(finalizado)return;
+          finalizado=true;observador.disconnect();
+          eventos.forEach(ev=>document.removeEventListener(ev,terminar));
+          window.removeEventListener('online',terminar);
+          btn.removeEventListener('click',terminar);
+          resolve();
+        }
+        if(aviso){
+          aviso.hidden=false;aviso.classList.add('error');
+          aviso.textContent='No se pudieron cargar los rubros y subrubros. Reintentá sin cerrar el formulario. ';
+          aviso.appendChild(btn);
+          btn.addEventListener('click',terminar,{once:true});
+        }
+        eventos.forEach(ev=>document.addEventListener(ev,terminar));
+        window.addEventListener('online',terminar);
+        observador.observe(modal,{attributes:true,attributeFilter:['class','data-cq-apertura']});
+        if(gastosConfigCC||!vigente())terminar();
+      });
+    }
+  }
+  return vigente()&&!!gastosConfigCC;
 }
 function selectedObraIdCC(){
   const dest=document.getElementById('mDestType').value;
@@ -1370,7 +1443,7 @@ function fillWorksFromGastos(selected=''){
   const grupo=(nombre,arr)=>arr.length?`<optgroup label="${nombre}">${arr.map(opcion).join('')}</optgroup>`:'';
   el.innerHTML='<option value="">Seleccionar obra</option>'+
     grupo('Obras activas',obras.filter(o=>!cqObraArchivadaCC(o)))+
-    grupo('Obras archivadas',obras.filter(cqObraArchivadaCC));
+    grupo('Obras archivadas',obras.filter(cqObraArchivadaCC).reverse());
   if(selected)el.value=selected;
 }
 function fillCategories(selected=''){
@@ -2469,20 +2542,8 @@ async function openMovement(type,id=''){
     avisoConfig.textContent=faltaConfig?'Preparando obras y subrubros…':'';
   }
   if(btnGuardar)btnGuardar.disabled=!!faltaConfig;
-  try{
-    if(isGasto&&!gastosConfigCC)await loadGastosConfigCC();
-  }catch(e){
-    if(modal.dataset.cqApertura!==apertura||!modal.classList.contains('open'))return;
-    if(!gastosConfigCC){
-      console.warn('Caja Chica · configuración de Gastos',e);
-      if(avisoConfig){
-        avisoConfig.hidden=false;
-        avisoConfig.classList.add('error');
-        avisoConfig.textContent='No se pudieron cargar obras y subrubros. Cerrá el formulario y volvé a abrirlo para reintentar.';
-      }
-      if(btnGuardar)btnGuardar.disabled=true;
-      return;
-    }
+  if(faltaConfig){
+    if(!await cqEsperarConfigFormularioCC(modal,apertura,avisoConfig))return;
   }
   // Si se cerró o se abrió otro movimiento mientras llegaba la respuesta,
   // no sobrescribir la selección del formulario nuevo.
@@ -2502,7 +2563,7 @@ async function openMovement(type,id=''){
   ['destinationField','categoryField','subrubroField'].forEach(id=>document.getElementById(id).style.pointerEvents='');
   modal.dataset.cqPreparando='0';
   ['mCategory','mSubrubroSearch','mWork'].forEach(id=>document.getElementById(id).disabled=false);
-  if(avisoConfig){avisoConfig.hidden=true;avisoConfig.classList.remove('error');}
+  if(avisoConfig){avisoConfig.hidden=true;avisoConfig.classList.remove('error');avisoConfig.textContent='';}
   if(btnGuardar)btnGuardar.disabled=false;
 }
 function selectDestination(v){
@@ -2520,6 +2581,9 @@ function fillConcepts(){}
 let cqGuardandoFormularioMovimientoCC=false;
 function saveMovement(e){
   e.preventDefault();
+  // También protege el envío con Enter mientras aún faltan los rubros.
+  if(document.getElementById('movementType').value==='gasto'&&
+     (!gastosConfigCC||document.getElementById('movementModal').dataset.cqPreparando==='1'))return;
   if(cqGuardandoFormularioMovimientoCC ||
      document.getElementById('movementForm')?.dataset.ccGuardadoEnEstaApertura==='1')return;
   cqGuardandoFormularioMovimientoCC=true;
@@ -3376,7 +3440,7 @@ function cqCajaLiberarSiListaCC(){
 }
 window.__cqFirebaseServerReadyCC=false;
 window.__cqFirebaseLastErrorCC='';
-window.__cqCajaBuild='2026-11-24-caja-vinculos-y-sync';
+window.__cqCajaBuild='2026-12-24-caja-config-reintentos';
 
 function cqTimeoutCC(promise,ms,label='Firebase'){
   let t;
@@ -4338,6 +4402,15 @@ async function waitReady(timeoutMs=12000){
   return true;
 }
 window._cqGastosBridge={db,doc,getDoc,getDocFromServer,setDoc,runTransaction,waitReady,auth,transport:'https'};
+// Configurar el formulario desde que hay sesión: no esperar a que se termine
+// de descargar/sincronizar todo el historial de Caja Chica.
+function prepararConfigGastos(){
+  if(!auth.currentUser)return;
+  window.loadGastosConfigCC?.(true).catch(e=>console.warn('Config Gastos Caja Chica',e));
+}
+document.addEventListener('cq-auth-ready',prepararConfigGastos);
+window.addEventListener('online',prepararConfigGastos);
+prepararConfigGastos();
 async function announce(){
   try{
     await waitReady();
@@ -5106,7 +5179,7 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
 
     const oldScroll=box.scrollTop;
     const activas=arr.filter(o=>!cqObraArchivadaCC(o));
-    const archivadas=arr.filter(cqObraArchivadaCC);
+    const archivadas=arr.filter(cqObraArchivadaCC).reverse();
     const boton=o=>{
       const id=String(o.id);
       const on=cqObrasSeleccionadasCC.includes(id);
@@ -5344,6 +5417,10 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
         if(m&&m.gastosObraId&&cqObrasSeleccionadasCC.includes(String(m.gastosObraId))&&
           cqObraArchivadaCC((gastosConfigCC?.obras||[]).find(o=>String(o.id)===String(m.gastosObraId))))cqArchivoAbiertoCC=true;
         fillWorksFromGastos(cqObrasSeleccionadasCC[0]||'');
+        // Refrescar también rubros/subrubros, sin borrar la selección ni el
+        // texto de búsqueda mientras siga habilitada la categoría elegida.
+        const categoriaActual=document.getElementById('mCategory').value||'';
+        fillCategories(categoriaActual);
         renderObrasLista();syncObrasLabel();syncLegacyWork();updateMaterialesButtonCC();
       }).catch(e=>console.warn('Caja Chica · actualización de obras de Gastos',e));
     }
