@@ -17608,6 +17608,50 @@ body .hdr>.app-tabs #tb-proyeccion.active{background:#386476!important;color:whi
  #view-proyeccion .pc-group-label .pc-icon{width:22px;height:22px}
  #view-proyeccion .pc-group-label .pc-icon svg{width:14px;height:14px}
 }
+
+/* TC editable en memoria y estados visuales de costos. */
+#view-proyeccion{--pc-spent:#28678f;--pc-pending:#936018;--pc-neutral:#647783;--pc-red:#b73532;--pc-green:#20734d}
+#view-proyeccion .pc-blue{color:var(--pc-spent)!important}
+#view-proyeccion .pc-amber{color:var(--pc-pending)!important}
+#view-proyeccion .pc-neutral{color:var(--pc-neutral)!important}
+#view-proyeccion .pc-tc-line{justify-content:flex-start;gap:10px 12px;margin-top:12px;padding:10px 11px;background:#ffffff10;border:1px solid #ffffff24;border-radius:9px;align-items:center}
+#view-proyeccion .pc-tc-edit{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+#view-proyeccion .pc-tc-edit label{color:#fff;font-size:11px;line-height:1.3}
+#view-proyeccion #pc-tc{width:112px;min-height:36px;font-size:15px;font-weight:800;font-variant-numeric:tabular-nums;padding:7px 9px}
+#view-proyeccion .pc-tc-reference{display:flex;flex-wrap:wrap;align-items:center;gap:5px 8px;color:#e1edf0}
+#view-proyeccion #pc-tc-reset{background:#ffffff12;border:1px solid #ffffff55;color:#fff;min-height:33px;padding:6px 9px}
+#view-proyeccion #pc-tc-mode{font-size:10px;color:#f8e3a9;font-weight:700}
+#view-proyeccion .pc-direction{display:inline-block;font-weight:900;line-height:1;white-space:nowrap;margin-right:.18em}
+#view-proyeccion .pc-value{font-weight:750;font-variant-numeric:tabular-nums;white-space:normal}
+#view-proyeccion .pc-kpi.pc-kpi-spent{border-top:3px solid #7faecc}
+#view-proyeccion .pc-kpi.pc-kpi-pending{border-top:3px solid #d8b36c}
+#view-proyeccion .pc-icon-spent{color:#28678f;background:#e5f0f8}
+#view-proyeccion .pc-kpi.pc-kpi-over{border-top:3px solid #d78077;background:#fff9f8}
+#view-proyeccion .pc-kpi.pc-kpi-under{border-top:3px solid #8ebea9;background:#f7fcf9}
+#view-proyeccion .pc-kpi.pc-kpi-neutral{border-top:3px solid #a4b6bf}
+#view-proyeccion .pc-state-legend{display:flex;gap:5px 14px;flex-wrap:wrap;padding:8px 12px;border-bottom:1px solid var(--pc-line);font-size:11px;font-weight:700;background:#fff}
+#view-proyeccion .pc-state-legend span{white-space:nowrap}
+#view-proyeccion .pc-table .pc-value{white-space:normal}
+#view-proyeccion .pc-mobile-fields .pc-field-reference{background:#f1f4f6}
+#view-proyeccion .pc-mobile-fields .pc-field-blue{background:#eaf4fa}
+#view-proyeccion .pc-mobile-fields .pc-field-amber{background:#fff5e4}
+#view-proyeccion .pc-mobile-fields .pc-field-neutral{background:#f1f4f6}
+#view-proyeccion .pc-mobile-fields .pc-field-red{background:#fff0ed}
+#view-proyeccion .pc-mobile-fields .pc-field-green{background:#eaf6ef}
+#view-proyeccion .pc-mobile-fields .pc-field-projected,#view-proyeccion .pc-mobile-fields .pc-field-variance{border:1px solid currentColor}
+#view-proyeccion .pc-mobile-fields .pc-field-variance{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:8px}
+#view-proyeccion .pc-mobile-fields .pc-field-variance strong{margin-top:0}
+#view-proyeccion .pc-mobile-fields .pc-field-variance small,#view-proyeccion .pc-mobile-fields .pc-field-projected small{color:inherit;font-weight:700}
+#view-proyeccion .pc-mobile-fields .pc-field-projected strong,#view-proyeccion .pc-mobile-fields .pc-field-variance strong{font-size:14px;font-weight:850}
+#view-proyeccion .pc-mobile-caption .pc-value{font-size:inherit;font-weight:650}
+@media(max-width:780px){
+ #view-proyeccion .pc-tc-line{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:9px}
+ #view-proyeccion .pc-tc-edit{justify-content:space-between;flex-wrap:nowrap;gap:6px}
+ #view-proyeccion #pc-tc{width:104px;flex:none;font-size:16px;min-height:40px}
+ #view-proyeccion .pc-tc-reference{justify-content:space-between}
+ #view-proyeccion #pc-tc-reset{min-height:36px}
+ #view-proyeccion .pc-state-legend{font-size:10px;gap:5px 10px}
+}
 </style>
 <script id="cq-proyeccion-costos-js">
 (function(){
@@ -17697,8 +17741,19 @@ function canSimulate(){return !!work&&loaded&&!busy&&!!selected}
 const openedByProject=new Map();
 function openGroups(){if(!openedByProject.has(selected))openedByProject.set(selected,new Set());return openedByProject.get(selected)}
 const amount=v=>v==null?'—':Math.round(v).toLocaleString('es-AR');
-const signedAmount=v=>v==null?'—':(v>0?'+':'')+amount(v);
-const deltaClass=v=>v>0?'pc-red':v<0?'pc-green':'';
+const deltaDirection=v=>v==null||Math.round(Math.abs(v))===0?0:v>0?1:-1;
+const signedAmount=v=>v==null?'—':deltaDirection(v)===0?'0':(v>0?'+':'−')+amount(Math.abs(v));
+const deltaClass=v=>deltaDirection(v)>0?'pc-red':deltaDirection(v)<0?'pc-green':'pc-neutral';
+const valueClass=v=>v===0||v==null?'pc-neutral':'pc-blue';
+const spentClass=r=>r.initial!=null&&deltaDirection(r.spent-r.initial)>0?'pc-red':valueClass(r.spent);
+const pendingClass=v=>v>0?'pc-amber':'pc-neutral';
+const comparison=r=>r.initial==null?null:r.projected-r.initial;
+const projectedClass=r=>comparison(r)==null?valueClass(r.projected):deltaClass(comparison(r));
+function arrow(v){if(v==null)return '';const d=deltaDirection(v);return '<span class="pc-direction" aria-label="'+(d>0?'Por encima de la referencia':d<0?'Por debajo de la referencia':'En línea con la referencia')+'">'+(d>0?'↑':d<0?'↓':'=')+'</span>'}
+const deviation=v=>arrow(v)+signedAmount(v);
+const paint=(v,cl)=>'<span class="pc-value '+cl+'">'+v+'</span>';
+const referenceTC=()=>pos(getDefaultTC())||1400;
+const projectionTC=()=>pos(doc.tc)||referenceTC();
 // Íconos gráficos locales: ningún recurso externo ni acceso a datos.
 const pcIconPaths={
  projected:'<path d="M3 3v18h18"/><path d="m7 14 4-4 4 3 5-6"/><path d="M17 7h3v3"/>',
@@ -17725,13 +17780,16 @@ function progress(spent,projected){const width=projected>0?Math.max(0,Math.min(1
 function render(){
  if(!isActive())return;
  const arr=projects(), root=$('pc-content');if(!root)return;
- // La última cotización guardada por Gastos ya se sincroniza en config.defaultTC.
- // Consultar exclusivamente el valor existente, sin llamar a setDefaultTC ni escribirlo.
- tc=pos(getDefaultTC())||1400;
- if(!arr.length){root.innerHTML='<div class="pc-empty">No hay obras disponibles.</div>';return}
+ // TC de referencia de Gastos; el valor manual solo vive en simulaciones.
+ tc=projectionTC();
+ if(!arr.length){$('pc-tc').value=tc;$('pc-tc-reference').textContent='$ '+referenceTC().toLocaleString('es-AR');$('pc-tc').disabled=true;$('pc-tc-reset').disabled=true;root.innerHTML='<div class="pc-empty">No hay obras disponibles.</div>';return}
  $('pc-obra').innerHTML=opts(arr,selected,false);
  $('pc-referencia').innerHTML=opts(refs(selected),reference,'Seleccionar obra terminada');
- $('pc-tc').textContent='$ '+tc.toLocaleString('es-AR',{maximumFractionDigits:2});
+ const manual=pos(doc.tc)>0;
+ if(document.activeElement!==$('pc-tc'))$('pc-tc').value=tc;
+ $('pc-tc-reference').textContent='$ '+referenceTC().toLocaleString('es-AR',{maximumFractionDigits:2});
+ $('pc-tc-mode').textContent=manual?'Manual · Solo sesión':'Automático';
+ $('pc-tc').disabled=busy||!canSimulate();$('pc-tc-reset').disabled=busy||!canSimulate()||!manual;
  $('pc-referencia').disabled=busy||!!doc.baseline;$('pc-obra').disabled=busy;
  $('pc-refresh').disabled=busy;$('pc-freeze').disabled=!canSimulate()||(!doc.baseline&&(!refWork||!reference));
  $('pc-freeze').textContent=doc.baseline?'Liberar referencia':'Fijar para esta sesión';
@@ -17740,25 +17798,25 @@ function render(){
  const b=currentBase(),completed=projects().find(o=>o.id===selected)?.terminadaGastos===true;
  const rows=calculate(work,b,doc.overrides||{},tc,completed,showAll),t=totals(rows),hasBase=!!b,delta=hasBase?t.projected-t.initial:null,deltaPct=hasBase&&t.initial>0?delta/t.initial:null;
  const cards=[
-  {label:'Costo final proyectado',icon:'projected',v:amount(t.projected),sub:'',cl:''},
-  {label:'Gastado real',icon:'spent',v:amount(t.spent),sub:'',cl:''},
-  {label:'Pendiente estimado',icon:'pending',v:amount(t.pending),sub:'',cl:''},
-  {label:'Desvío proyectado',icon:'variance',v:signedAmount(delta),sub:pct(deltaPct),cl:deltaClass(delta),over:delta>0?'pc-kpi-over':delta<0?'pc-kpi-under':''}
+  {label:'Costo final proyectado',icon:'projected',v:amount(t.projected),sub:'',cl:projectedClass({...t,initial:hasBase?t.initial:null}),over:deltaDirection(delta)>0?'pc-kpi-over':deltaDirection(delta)<0?'pc-kpi-under':''},
+  {label:'Gastado real',icon:'spent',v:amount(t.spent),sub:'',cl:spentClass({...t,initial:hasBase?t.initial:null}),over:'pc-kpi-spent'},
+  {label:'Pendiente estimado',icon:'pending',v:amount(t.pending),sub:'',cl:pendingClass(t.pending),over:'pc-kpi-pending'},
+  {label:'Desvío proyectado',icon:'variance',v:deviation(delta),sub:pct(deltaPct),cl:deltaClass(delta),over:deltaDirection(delta)>0?'pc-kpi-over':deltaDirection(delta)<0?'pc-kpi-under':'pc-kpi-neutral'}
  ];
  const cats=[...new Set([...Object.keys(CAT_LABELS),...rows.map(r=>r.cat)])].filter(c=>rows.some(r=>r.cat===c));
  const opened=openGroups();
  let body='',mobile='';
- const cell=r=>'<td>'+amount(r.initial)+'</td><td>'+amount(r.spent)+'</td><td>'+amount(r.pending)+'</td><td><b>'+amount(r.projected)+'</b></td><td class="'+deltaClass(r.initial==null?null:r.projected-r.initial)+'">'+signedAmount(r.initial==null?null:r.projected-r.initial)+'</td>';
+ const cell=r=>'<td>'+paint(amount(r.initial),'pc-neutral')+'</td><td>'+paint(amount(r.spent),spentClass(r))+'</td><td>'+paint(amount(r.pending),pendingClass(r.pending))+'</td><td>'+paint(amount(r.projected),projectedClass(r))+'</td><td>'+paint(deviation(comparison(r)),deltaClass(comparison(r)))+'</td>';
  const groupToggle=(cat,title,isOpen)=>'<button type="button" class="pc-group-toggle" data-cat="'+esc(cat)+'" aria-expanded="'+isOpen+'"><span class="pc-arrow"></span><span class="pc-group-name">'+pcGroupLabel(cat,title)+'</span></button>';
  const detailFields=r=>'<div class="pc-mobile-fields">'+[
-  ['Referencia',amount(r.initial)],['Gastado',amount(r.spent)],['Pendiente',amount(r.pending)],['Proyectado',amount(r.projected)],['Desvío',signedAmount(r.initial==null?null:r.projected-r.initial)]
- ].map(([l,v])=>'<div><small>'+l+'</small><strong>'+v+'</strong></div>').join('')+'</div>';
+  ['Referencia',amount(r.initial),'pc-neutral','reference'],['Gastado',amount(r.spent),spentClass(r),'spent'],['Pendiente',amount(r.pending),pendingClass(r.pending),'pending'],['Proyectado',amount(r.projected),projectedClass(r),'projected'],['Desvío',deviation(comparison(r)),deltaClass(comparison(r)),'variance']
+ ].map(([l,v,cl,role])=>'<div class="pc-field-'+role+' pc-field-'+cl.slice(3)+' '+cl+'"><small>'+l+'</small><strong class="'+cl+'">'+v+'</strong></div>').join('')+'</div>';
  for(const cat of cats){
   const v=rows.filter(r=>r.cat===cat),z=totals(v);if(!hasBase)z.initial=null;
   const d=z.initial==null?null:z.projected-z.initial,isOpen=opened.has(cat),title=CAT_LABELS[cat]||cat;
-  const over=d>0?' pc-over':'';
+  const over=deltaDirection(d)>0?' pc-over':'';
   body+='<tr class="pc-cat'+over+'"><td>'+groupToggle(cat,title,isOpen)+progress(z.spent,z.projected)+'</td>'+cell(z)+'<td></td></tr>';
-  mobile+='<div class="pc-mobile-block'+over+'"><button type="button" class="pc-group-toggle" data-cat="'+esc(cat)+'" aria-expanded="'+isOpen+'"><div><span class="pc-group-name">'+pcGroupLabel(cat,title)+'</span><span class="pc-mobile-caption">Gastado '+amount(z.spent)+' · Pend. '+amount(z.pending)+'</span>'+progress(z.spent,z.projected)+'</div><span class="pc-mobile-amount">'+amount(z.projected)+'<small class="'+deltaClass(d)+'">'+(d==null?'Sin referencia':signedAmount(d))+'</small></span><span class="pc-arrow"></span></button>';
+  mobile+='<div class="pc-mobile-block'+over+'"><button type="button" class="pc-group-toggle" data-cat="'+esc(cat)+'" aria-expanded="'+isOpen+'"><div><span class="pc-group-name">'+pcGroupLabel(cat,title)+'</span><span class="pc-mobile-caption">'+paint('Gastado '+amount(z.spent),spentClass(z))+' · '+paint('Pend. '+amount(z.pending),pendingClass(z.pending))+'</span>'+progress(z.spent,z.projected)+'</div><span class="pc-mobile-amount">'+paint(amount(z.projected),projectedClass(z))+'<small class="'+deltaClass(d)+'">'+(d==null?'Sin referencia':deviation(d))+'</small></span><span class="pc-arrow"></span></button>';
   if(isOpen){
    for(const r of v){
     const i=rows.indexOf(r),status=esc(r.source)+(r.missing?' · completar estimación':''),edit='<button type="button" class="pc-edit" data-index="'+i+'" '+(canSimulate()?'':'disabled')+'>Simular</button>';
@@ -17770,7 +17828,7 @@ function render(){
  }
  const alertText=!hasBase?'Proyección parcial: elegí una obra de referencia.':t.missing?t.missing+' subrubros con gasto sin referencia ni acuerdo; revisá los saldos.':'Importes estimados en U$S. Seleccioná un rubro para desplegar su detalle.';
  const summary=cards.map(c=>'<div class="pc-kpi '+(c.over||'')+'"><div class="pc-kpi-label">'+pcIcon(c.icon)+'<small>'+c.label+'</small></div><strong class="'+c.cl+'"><span class="pc-currency">U$S </span>'+c.v+'</strong>'+(c.sub?'<span class="pc-kpi-sub '+c.cl+'">'+c.sub+'</span>':'')+'</div>').join('');
- root.innerHTML='<div class="pc-grid">'+summary+'</div><div class="pc-reference-strip"><div><span class="pc-reference-label">'+pcIcon('reference')+'<span>Presupuesto de referencia '+(doc.baseline?'fijado':'')+'</span></span><small>'+(reference?esc(label(reference))+(doc.baseline?' · Solo esta sesión':' · Provisorio'):'Elegir obra terminada')+'</small></div><strong>'+money(hasBase?t.initial:null)+'</strong></div><div class="pc-status">'+esc(alertText)+'</div><section class="pc-panel"><div class="pc-title"><span>Control de presupuesto por rubro</span><div class="pc-title-meta"><span class="pc-note">Importes en U$S</span><label><input id="pc-all" type="checkbox" '+(showAll?'checked':'')+'> Todos los subrubros</label></div></div><div class="pc-table-wrap"><table class="pc-table"><thead><tr><th>Rubro / subrubro</th><th>Referencia</th><th>Gastado</th><th>Pendiente</th><th>Proyectado</th><th>Desvío</th><th></th></tr></thead><tbody>'+body+'<tr class="pc-total"><td>Total</td>'+cell({...t,initial:hasBase?t.initial:null})+'<td></td></tr></tbody></table></div><div class="pc-mobile">'+mobile+'<div class="pc-mobile-total"><span>Total proyectado</span><span>'+money(t.projected)+'</span></div></div><details class="pc-explain"><summary>Origen de datos y criterio de cálculo</summary><p>Solo lectura. Obra: '+esc(dataOrigin||'—')+(referenceOrigin?' · Referencia: '+esc(referenceOrigin):'')+'. Todos los rubros imputados a la obra, sin prorratear Oficina ni Acopio. Los cobros de ventas se excluyen y las devoluciones reducen el gasto. Los movimientos conservan su TC histórico; los saldos de acuerdos en pesos se convierten al último TC de Gastos. Las simulaciones duran solo esta sesión.</p></details></section><section class="pc-panel"><div class="pc-title"><span class="pc-section-label">'+pcIcon('chart')+'Evolución del gasto real</span> <span class="pc-note">Movimientos por fecha</span></div>'+chart(work)+'</section>';
+ root.innerHTML='<div class="pc-grid">'+summary+'</div><div class="pc-reference-strip"><div><span class="pc-reference-label">'+pcIcon('reference')+'<span>Presupuesto de referencia '+(doc.baseline?'fijado':'')+'</span></span><small>'+(reference?esc(label(reference))+(doc.baseline?' · Solo esta sesión':' · Provisorio'):'Elegir obra terminada')+'</small></div><strong>'+money(hasBase?t.initial:null)+'</strong></div><div class="pc-status">'+esc(alertText)+'</div><section class="pc-panel"><div class="pc-title"><span>Control de presupuesto por rubro</span><div class="pc-title-meta"><span class="pc-note">Importes en U$S</span><label><input id="pc-all" type="checkbox" '+(showAll?'checked':'')+'> Todos los subrubros</label></div></div><div class="pc-state-legend"><span class="pc-red">↑ Sobre referencia</span><span class="pc-green">↓ Bajo referencia</span><span class="pc-neutral">= En línea</span></div><div class="pc-table-wrap"><table class="pc-table"><thead><tr><th>Rubro / subrubro</th><th>Referencia</th><th>Gastado</th><th>Pendiente</th><th>Proyectado</th><th>Desvío</th><th></th></tr></thead><tbody>'+body+'<tr class="pc-total"><td>Total</td>'+cell({...t,initial:hasBase?t.initial:null})+'<td></td></tr></tbody></table></div><div class="pc-mobile">'+mobile+'<div class="pc-mobile-total"><span>Total proyectado</span><span class="'+projectedClass({...t,initial:hasBase?t.initial:null})+'">'+money(t.projected)+' '+(delta==null?'':arrow(delta))+'</span></div></div><details class="pc-explain"><summary>Origen de datos y criterio de cálculo</summary><p>Solo lectura. Obra: '+esc(dataOrigin||'—')+(referenceOrigin?' · Referencia: '+esc(referenceOrigin):'')+'. Todos los rubros imputados a la obra, sin prorratear Oficina ni Acopio. Los cobros de ventas se excluyen y las devoluciones reducen el gasto. Los movimientos conservan su TC histórico; los saldos de acuerdos en pesos se convierten al TC de proyección (editable; de referencia se toma el valor de Gastos). Las simulaciones duran solo esta sesión.</p></details></section><section class="pc-panel"><div class="pc-title"><span class="pc-section-label">'+pcIcon('chart')+'Evolución del gasto real</span> <span class="pc-note">Movimientos por fecha</span></div>'+chart(work)+'</section>';
  $('pc-all').onchange=e=>{showAll=e.target.checked;render()};
  root.querySelectorAll('.pc-group-toggle').forEach(el=>el.onclick=()=>{const cat=el.dataset.cat;if(opened.has(cat))opened.delete(cat);else opened.add(cat);render();const next=[...root.querySelectorAll('.pc-group-toggle')].find(x=>x.dataset.cat===cat&&x.getClientRects().length);if(next)next.focus({preventScroll:true})});
  root.querySelectorAll('.pc-edit').forEach(el=>el.onclick=()=>adjust(rows[Number(el.dataset.index)]));
@@ -17800,7 +17858,7 @@ function chart(source){
 async function load(id){
  const seq=++loadId;
  selected=id;loaded=false;work=null;refWork=null;busy=true;dataOrigin='';referenceOrigin='';
- doc=simulations.get(id)||{};reference=doc.baseline?.refId||doc.refId||'';tc=pos(getDefaultTC())||1400;notice='Leyendo datos de la obra…';render();
+ doc=simulations.get(id)||{};reference=doc.baseline?.refId||doc.refId||'';tc=projectionTC();notice='Leyendo datos de la obra…';render();
  try{
    const result=await loadWork(id);if(seq!==loadId)return;
    work=result.data;dataOrigin=result.origin;
@@ -17825,7 +17883,7 @@ function freeze(){
  if(!canSimulate())return;
  if(doc.baseline){const n={...doc};delete n.baseline;applySimulation(n,'Referencia liberada');if(reference)void changeRef(reference);return}
  if(!reference||!refWork)return;
- tc=pos(getDefaultTC())||1400;
+ tc=projectionTC();
  const n={...doc,refId:reference,baseline:{refId:reference,date:localDay(),tc,origin:referenceOrigin,rows:referenceRows(refWork,work,tc)}};
  applySimulation(n,'Referencia fijada en memoria (se pierde al recargar)');
 }
@@ -17853,10 +17911,13 @@ function simulateAdjustment(){
  $('pc-edit-dialog').close();applySimulation(n,'Simulación actualizada');
 }
 const view=$('view-proyeccion');
-view.innerHTML='<div class="pc-head"><div class="pc-head-top"><div><h2>Proyección de costos</h2><div class="pc-note">Control por rubro · Simulaciones temporales</div></div><span class="pc-read-only">Solo lectura</span></div><div class="pc-controls"><div class="pc-field"><label for="pc-obra">Obra a proyectar</label><select id="pc-obra"></select></div><div class="pc-field"><label for="pc-referencia">Obra de referencia (terminada)</label><select id="pc-referencia"></select></div><button class="pc-btn" id="pc-refresh">Actualizar</button><button class="pc-btn primary" id="pc-freeze">Fijar para esta sesión</button></div><div class="pc-tc-line"><span>Último TC de Gastos · Automático</span><strong id="pc-tc"></strong><span>ARS/U$S</span></div></div><div id="pc-status" class="pc-status" role="status"></div><div id="pc-content"></div><dialog id="pc-edit-dialog"><h3 id="pc-edit-name"></h3><div id="pc-edit-info" class="pc-note"></div><div class="pc-field"><label for="pc-edit-total">Costo total estimado (U$S)</label><input id="pc-edit-total" type="number" min="0" step="0.01"><div class="pc-note">Vacío = usar la referencia automática. Es el costo total, no solamente el saldo.</div></div><label><input id="pc-edit-closed" type="checkbox"> Considerar este subrubro finalizado en la simulación</label><div class="pc-actions"><button id="pc-edit-cancel" class="pc-btn">Cancelar</button><button id="pc-edit-save" class="pc-btn primary" >Aplicar simulación</button></div></dialog>';
+view.innerHTML='<div class="pc-head"><div class="pc-head-top"><div><h2>Proyección de costos</h2><div class="pc-note">Control por rubro · Simulaciones temporales</div></div><span class="pc-read-only">Solo lectura</span></div><div class="pc-controls"><div class="pc-field"><label for="pc-obra">Obra a proyectar</label><select id="pc-obra"></select></div><div class="pc-field"><label for="pc-referencia">Obra de referencia (terminada)</label><select id="pc-referencia"></select></div><button class="pc-btn" id="pc-refresh">Actualizar</button><button class="pc-btn primary" id="pc-freeze">Fijar para esta sesión</button></div><div class="pc-tc-line"><div class="pc-tc-edit"><label for="pc-tc">TC saldo pendiente<br><span style="font-weight:500">ARS/U$S</span></label><input id="pc-tc" type="number" min="0.01" step="any" inputmode="decimal" aria-describedby="pc-tc-mode"></div><div class="pc-tc-reference"><span>Referencia Gastos <strong id="pc-tc-reference"></strong></span><span id="pc-tc-mode"></span><button type="button" class="pc-btn" id="pc-tc-reset">Usar referencia</button></div></div></div><div id="pc-status" class="pc-status" role="status"></div><div id="pc-content"></div><dialog id="pc-edit-dialog"><h3 id="pc-edit-name"></h3><div id="pc-edit-info" class="pc-note"></div><div class="pc-field"><label for="pc-edit-total">Costo total estimado (U$S)</label><input id="pc-edit-total" type="number" min="0" step="0.01"><div class="pc-note">Vacío = usar la referencia automática. Es el costo total, no solamente el saldo.</div></div><label><input id="pc-edit-closed" type="checkbox"> Considerar este subrubro finalizado en la simulación</label><div class="pc-actions"><button id="pc-edit-cancel" class="pc-btn">Cancelar</button><button id="pc-edit-save" class="pc-btn primary" >Aplicar simulación</button></div></dialog>';
 $('pc-edit-cancel').onclick=()=>$('pc-edit-dialog').close();$('pc-edit-save').onclick=()=>simulateAdjustment();
 $('pc-obra').onchange=e=>void load(e.target.value);
 $('pc-referencia').onchange=e=>void changeRef(e.target.value);
+$('pc-tc').onchange=e=>{if(!canSimulate()){e.target.value=projectionTC();return}const n=Number(e.target.value);if(!Number.isFinite(n)||n<=0){e.target.value=projectionTC();return}applySimulation({...doc,tc:n},'Tipo de cambio de proyección actualizado')};
+$('pc-tc').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();e.target.blur()}};
+$('pc-tc-reset').onclick=()=>{if(!canSimulate())return;const n={...doc};delete n.tc;applySimulation(n,'Tipo de cambio de referencia restablecido')};
 $('pc-refresh').onclick=()=>void load(selected);
 $('pc-freeze').onclick=()=>freeze();
 window.cqOpenProyeccion=function(){const arr=projects();const id=arr.some(o=>o.id===selected)?selected:arr.some(o=>o.id===curObra)?curObra:arr[0]?.id;if(!id){render();return;}if(!busy)void load(id)};
