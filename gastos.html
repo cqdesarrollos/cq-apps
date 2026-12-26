@@ -13054,16 +13054,40 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
   };
   try{renderSemaforoPresupuesto=window.renderSemaforoPresupuesto;}catch(e){}
 
-  // Ranking/comparación de subrubros: SIEMPRE compara las obras, nunca las mezcla.
+  // Comparación de subrubros: porcentajes relativos a la primera obra visible.
+  const cqSubreportEsc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const cqSubreportVariation={
+    calc(value,base){const v=Number(value),b=Number(base);if(!Number.isFinite(v)||!Number.isFinite(b)||b<=0)return null;const p=(v-b)/b*100;return Number.isFinite(p)?p:null;},
+    rounded(p){return p===null?null:(Math.round(Math.abs(p)*10)/10)*Math.sign(p);},
+    format(p){if(p===null)return'Sin base';const n=this.rounded(p);return(n>0?'+':'')+(n===0?0:n).toLocaleString('es-AR',{minimumFractionDigits:1,maximumFractionDigits:1})+'%';},
+    kind(p){const n=this.rounded(p);return n===null?'no-base':n>0?'higher':n<0?'lower':'same';}
+  };
+  window.cqReporteSubrubroVariacion=cqSubreportVariation;
   window.renderRankingProveedores=function(){
     const el=document.getElementById('reporte-proveedores');if(!el)return;
     const gastos=repAdvancedGastos(true),obras=repSelectedObras();
     if(!gastos.length||!obras.length){el.innerHTML='<div class="rep-empty">Sin datos para los filtros seleccionados.</div>';return;}
-    const bySub={},totObra={};obras.forEach(o=>totObra[o.id]=0);let grand=0;
-    gastos.forEach(g=>{const key=reporteSubrubroVisible(g.subrubro||g.concepto||'Sin subrubro'),val=repUSD(g);if(!bySub[key])bySub[key]={sub:key,total:0,byObra:{}};bySub[key].total+=val;bySub[key].byObra[g.obraId]=(bySub[key].byObra[g.obraId]||0)+val;totObra[g.obraId]=(totObra[g.obraId]||0)+val;grand+=val;});
-    const rows=Object.values(bySub).sort((a,b)=>b.total-a.total);
-    const minWidth=Math.max(620,210+(obras.length*112)+122);
-    el.innerHTML=`<div class="cq-rep-subcompare-note">Comparación de subrubros por obra según los filtros elegidos.</div><div class="cq-full-table-wrap"><table class="cq-clean-table" style="min-width:${minWidth}px"><thead><tr><th style="width:210px">Subrubro</th>${obras.map(o=>`<th class="r">${o.short||o.label}</th>`).join('')}<th class="r total-col">Total</th></tr></thead><tbody>${rows.map(r=>`<tr><td><span class="obra-name">${r.sub}</span></td>${obras.map(o=>`<td class="r money">${(r.byObra[o.id]||0)?fmt(r.byObra[o.id],'usd'):'—'}</td>`).join('')}<td class="r money total-col">${fmt(r.total,'usd')}</td></tr>`).join('')}<tr class="total-row"><td>TOTAL</td>${obras.map(o=>`<td class="r money">${fmt(totObra[o.id]||0,'usd')}</td>`).join('')}<td class="r money total-col">${fmt(grand,'usd')}</td></tr></tbody></table></div>`;
+    const base=obras[0],baseName=base.short||base.label,bySub=new Map(),totObra=new Map(obras.map(o=>[o.id,0]));let grand=0;
+    gastos.forEach(g=>{
+      if(!totObra.has(g.obraId))return;
+      const label=reporteSubrubroVisible(g.subrubro||g.concepto||'Sin subrubro'),key=reporteSubrubroKey(label),val=Number(repUSD(g))||0;
+      if(!bySub.has(key))bySub.set(key,{sub:label,total:0,byObra:new Map()});
+      const row=bySub.get(key);row.total+=val;row.byObra.set(g.obraId,(row.byObra.get(g.obraId)||0)+val);
+      totObra.set(g.obraId,(totObra.get(g.obraId)||0)+val);grand+=val;
+    });
+    const rows=[...bySub.values()].sort((a,b)=>b.total-a.total);
+    const badge=(v,baseValue,i,hasValue)=>{
+      const p=cqSubreportVariation.calc(v,baseValue);
+      if(i===0)return '<span class="cq-subdelta '+(p===null?'no-base':'reference')+'" title="'+(p===null?'Sin importe positivo en la obra de referencia':'Obra de referencia')+'">'+(p===null?'Sin base':'Base')+'</span>';
+      const note=p===null?'No se puede calcular sin un gasto positivo en la obra de referencia':(!hasValue?'Sin gasto registrado con los filtros activos. ':'')+'Variación respecto de '+baseName;
+      return '<span class="cq-subdelta '+cqSubreportVariation.kind(p)+'" title="'+cqSubreportEsc(note)+'">'+cqSubreportEsc(cqSubreportVariation.format(p))+'</span>';
+    };
+    const cell=(amounts,o,i,total=false)=>{
+      const has=amounts.has(o.id),v=amounts.get(o.id)||0,b=amounts.get(base.id)||0;
+      return '<td class="r money cq-subcompare-cell'+(i===0?' cq-subcompare-base':'')+'"><span class="cq-subcompare-amount">'+(total||has?cqSubreportEsc(fmt(v,'usd')):'—')+'</span>'+badge(v,b,i,has)+'</td>';
+    };
+    const minWidth=Math.max(620,210+(obras.length*120)+122);
+    el.innerHTML=`<div class="cq-rep-subcompare-note">Comparación de subrubros por obra según los filtros elegidos.<div class="cq-subcompare-ref"><strong>Referencia: ${cqSubreportEsc(baseName)}</strong><span>· Primera obra de la izquierda</span></div></div><div class="cq-full-table-wrap"><table class="cq-clean-table cq-subcompare-table" style="min-width:${minWidth}px"><thead><tr><th style="width:210px">Subrubro</th>${obras.map((o,i)=>`<th class="r${i===0?' cq-subcompare-base':''}">${cqSubreportEsc(o.short||o.label)}${i===0?'<span class="cq-subcompare-base-label">BASE</span>':''}</th>`).join('')}<th class="r total-col">Total</th></tr></thead><tbody>${rows.map(r=>`<tr><td><span class="obra-name">${cqSubreportEsc(r.sub)}</span></td>${obras.map((o,i)=>cell(r.byObra,o,i)).join('')}<td class="r money total-col">${cqSubreportEsc(fmt(r.total,'usd'))}</td></tr>`).join('')}<tr class="total-row"><td>TOTAL</td>${obras.map((o,i)=>cell(totObra,o,i,true)).join('')}<td class="r money total-col">${cqSubreportEsc(fmt(grand,'usd'))}</td></tr></tbody></table></div><div class="cq-subcompare-help">Verde: menor gasto registrado · Rojo: mayor gasto registrado · Gris: igual o sin base. Un costo menor en una obra en curso no implica un ahorro definitivo.</div>`;
   };
   try{renderRankingProveedores=window.renderRankingProveedores;}catch(e){}
 
@@ -14898,33 +14922,103 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
   function niceMax(v){v=Math.max(0,Number(v)||0);if(v<=0)return 1;const p=Math.pow(10,Math.floor(Math.log10(v))),u=v/p;let n=u<=1?1:u<=2?2:u<=2.5?2.5:u<=5?5:10;if(n*p<v)n=(n===1?2:n===2?2.5:n===2.5?5:n===5?10:20);return n*p;}
   function source(){let gastos=[],obras=[];try{gastos=typeof repAdvancedGastos==='function'?repAdvancedGastos(true):[];}catch(e){}try{obras=typeof repSelectedObras==='function'?repSelectedObras():[];}catch(e){}return{gastos:Array.isArray(gastos)?gastos:[],obras:Array.isArray(obras)?obras:[]};}
   function options(gastos){const m=new Map();gastos.forEach(g=>{const l=slabel(g.subrubro||g.concepto||'Sin subrubro'),k=skey(l);if(!m.has(k))m.set(k,{key:k,label:l,total:0});m.get(k).total+=susd(g);});return[...m.values()].sort((a,b)=>String(a.label).localeCompare(String(b.label),'es',{sensitivity:'base'}));}
-  function selectedValid(opts){let arr=Array.isArray(window._cqSubtrendSelectedMulti)?window._cqSubtrendSelectedMulti.map(String):[];if(!arr.length&&window._cqSubtrendSelected)arr=[String(window._cqSubtrendSelected)];arr=arr.filter(k=>opts.some(o=>o.key===k));if(!arr.length&&opts.length){let top=opts.slice().sort((a,b)=>b.total-a.total)[0]?.key;if(top)arr=[top];}window._cqSubtrendSelectedMulti=arr;return arr;}
+  function selectedValid(opts){const hadSelection=Array.isArray(window._cqSubtrendSelectedMulti);let arr=hadSelection?window._cqSubtrendSelectedMulti.map(String):[];const intentionallyEmpty=hadSelection&&!arr.length;if(!hadSelection&&window._cqSubtrendSelected)arr=[String(window._cqSubtrendSelected)];arr=arr.filter(k=>opts.some(o=>o.key===k));if(!arr.length&&opts.length&&!intentionallyEmpty){const top=opts.slice().sort((a,b)=>b.total-a.total)[0]?.key;if(top)arr=[top];}window._cqSubtrendSelectedMulti=arr;return arr;}
   function summaryText(arr,opts){if(!arr.length)return'Seleccioná subrubros';if(arr.length===1)return opts.find(o=>o.key===arr[0])?.label||'1 subrubro';return arr.length+' subrubros seleccionados';}
+  function chartMode(){return ['usd','pct','both'].includes(window._cqSubtrendViewMode)?window._cqSubtrendViewMode:'both';}
   function renderShellV2(){
     const el=document.getElementById('reporte-proveedores');if(!el)return;
     el.querySelectorAll('.cq-subtrend-shell').forEach(n=>n.remove());
     const {gastos,obras}=source();if(!gastos.length||!obras.length)return;
     const opts=options(gastos);if(!opts.length)return;const selected=selectedValid(opts);
     const shell=document.createElement('div');shell.className='cq-subtrend-shell';shell.dataset.version='2';
-    shell.innerHTML=`<div class="cq-subtrend-toolbar"><div><div class="cq-subtrend-title">Evolución por subrubro</div><div class="cq-subtrend-sub">Seleccioná uno o varios conceptos y compará su evolución entre las obras.</div></div><div class="cq-subtrend-field"><label>Subrubros a graficar</label><div class="cq-subtrend-multi"><button type="button" class="cq-subtrend-multi-btn" onclick="cqSubtrendToggleMenu(event)"><span id="cq-subtrend-summary">${esc(summaryText(selected,opts))}</span><span class="arrow">▾</span></button><div class="cq-subtrend-menu" id="cq-subtrend-menu"><div class="cq-subtrend-menu-actions"><button type="button" onclick="cqSubtrendSetAll(true)">Todos</button><button type="button" onclick="cqSubtrendSetAll(false)">Limpiar</button></div>${opts.map(o=>`<label class="cq-subtrend-option"><input type="checkbox" value="${esc(o.key)}" ${selected.includes(o.key)?'checked':''} onchange="cqSubtrendToggleKey(this.value,this.checked)"><span>${esc(o.label)}</span></label>`).join('')}</div></div></div></div><div id="cq-subtrend-legend" class="cq-subtrend-legend"></div><div id="cq-subtrend-chart"></div><div class="cq-subtrend-footer">Cada línea corresponde a un subrubro y cada punto muestra su gasto acumulado en esa obra, respetando los filtros activos del reporte.</div>`;
+    const mode=chartMode(),baseName=obras[0].short||obras[0].label;
+    shell.innerHTML=`<div class="cq-subtrend-toolbar"><div><div class="cq-subtrend-title">Evolución por subrubro</div><div class="cq-subtrend-sub">Seleccioná uno o varios conceptos y compará su evolución entre las obras.</div></div><div class="cq-subtrend-fields"><div class="cq-subtrend-field"><label>Subrubros a graficar</label><div class="cq-subtrend-multi"><button type="button" class="cq-subtrend-multi-btn" onclick="cqSubtrendToggleMenu(event)"><span id="cq-subtrend-summary">${esc(summaryText(selected,opts))}</span><span class="arrow">▾</span></button><div class="cq-subtrend-menu" id="cq-subtrend-menu"><div class="cq-subtrend-menu-actions"><button type="button" onclick="cqSubtrendSetAll(true)">Todos</button><button type="button" onclick="cqSubtrendSetAll(false)">Limpiar</button></div>${opts.map(o=>`<label class="cq-subtrend-option"><input type="checkbox" value="${esc(o.key)}" ${selected.includes(o.key)?'checked':''} onchange="cqSubtrendToggleKey(this.value,this.checked)"><span>${esc(o.label)}</span></label>`).join('')}</div></div></div><div class="cq-subtrend-field cq-subtrend-mode-field"><label for="cq-subtrend-view-mode">Vista del gráfico</label><select id="cq-subtrend-view-mode" onchange="cqSubtrendSetViewMode(this.value)"><option value="usd" ${mode==='usd'?'selected':''}>Importe en U$S</option><option value="pct" ${mode==='pct'?'selected':''}>Variación porcentual (%)</option><option value="both" ${mode==='both'?'selected':''}>Importe en U$S + variación (%)</option></select></div></div></div><div class="cq-subtrend-ref">Referencia: <strong>${esc(baseName)}</strong> · Primera obra de la izquierda</div><div id="cq-subtrend-legend" class="cq-subtrend-legend"></div><div id="cq-subtrend-chart"></div><div id="cq-subtrend-detail" class="cq-subtrend-detail" hidden aria-live="polite"></div><div id="cq-subtrend-hint" class="cq-subtrend-footer"></div>`;
     el.insertBefore(shell,el.firstChild);renderChartV2();
   }
   function renderChartV2(){
     const box=document.getElementById('cq-subtrend-chart'),legend=document.getElementById('cq-subtrend-legend');if(!box)return;
     const {gastos,obras}=source(),opts=options(gastos),sel=selectedValid(opts);
+    const mode=chartMode(),pctMode=mode==='pct',showPct=mode!=='usd',V=window.cqReporteSubrubroVariacion;
+    const hint=document.getElementById('cq-subtrend-hint'),detail=document.getElementById('cq-subtrend-detail'),modeEl=document.getElementById('cq-subtrend-view-mode');
+    if(modeEl)modeEl.value=mode;if(detail){detail.hidden=true;detail.textContent='';}
     const sum=document.getElementById('cq-subtrend-summary');if(sum)sum.textContent=summaryText(sel,opts);
     document.querySelectorAll('#cq-subtrend-menu input[type="checkbox"]').forEach(cb=>cb.checked=sel.includes(cb.value));
-    if(!sel.length){if(legend)legend.innerHTML='';box.innerHTML='<div class="cq-subtrend-empty">Seleccioná al menos un subrubro para graficar.</div>';return;}
-    const series=sel.map((k,idx)=>{const op=opts.find(o=>o.key===k)||{label:k};const rel=gastos.filter(g=>skey(slabel(g.subrubro||g.concepto||'Sin subrubro'))===k);const vals=obras.map(o=>({obra:o,value:rel.filter(g=>g.obraId===o.id).reduce((a,g)=>a+susd(g),0)}));return{key:k,label:op.label,color:COLORS[idx%COLORS.length],vals,total:vals.reduce((a,d)=>a+d.value,0)};});
-    if(legend)legend.innerHTML=series.map(s=>`<span class="cq-subtrend-legend-item"><span class="cq-subtrend-legend-line" style="background:${s.color}"></span><span>${esc(s.label)}</span><span style="color:#7C9087;font-family:'JetBrains Mono',monospace">${esc(smoney(s.total))}</span></span>`).join('');
-    const cw=Math.floor(box.getBoundingClientRect().width||box.parentElement?.getBoundingClientRect().width||0);const tablet=window.innerWidth>=700&&window.innerWidth<=1400&&window.innerWidth>window.innerHeight;const minByPoints=120+obras.length*105;const W=tablet?Math.max(680,cw-8):(window.innerWidth<=650?Math.max(720,minByPoints):Math.max(760,cw-12)),H=tablet?350:325;
-    const m={l:96,r:28,t:54,b:66},pw=W-m.l-m.r,ph=H-m.t-m.b;const all=series.flatMap(s=>s.vals.map(v=>v.value));const maxVal=Math.max(...all,0),yMax=niceMax(maxVal*1.10);const step=obras.length>1?pw/(obras.length-1):0;const x=i=>m.l+(obras.length===1?pw/2:i*step),y=v=>m.t+ph-(Math.max(0,v)/yMax)*ph;
-    let grid='';for(let i=0;i<=4;i++){const v=yMax*(4-i)/4,yy=m.t+ph*i/4;grid+=`<line x1="${m.l}" y1="${yy}" x2="${W-m.r}" y2="${yy}" stroke="#E7EFEA" stroke-width="1"/><text x="${m.l-12}" y="${yy+4}" text-anchor="end" font-size="10" font-family="Space Grotesk, sans-serif" fill="#84988E">${esc(smoney(v))}</text>`;}
-    const xlabels=obras.map((o,i)=>`<line x1="${x(i)}" y1="${m.t+ph}" x2="${x(i)}" y2="${m.t+ph+5}" stroke="#BFCFC6"/><text x="${x(i)}" y="${H-31}" text-anchor="middle" font-size="11" font-weight="800" font-family="Space Grotesk, sans-serif" fill="#294B40">${esc(o.short||o.label||'')}</text>`).join('');
-    const paths=series.map((s,si)=>{const pts=s.vals.map((d,i)=>({x:x(i),y:y(d.value),...d}));const d=pts.map((p,i)=>(i?'L':'M')+p.x.toFixed(1)+' '+p.y.toFixed(1)).join(' ');const dots=pts.map((p,pi)=>{const name=p.obra.short||p.obra.label||'';const lift=12+(si%4)*13;const isFirst=pi===0,isLast=pi===pts.length-1;const labelX=p.x+(isFirst?7:(isLast?-7:0));const labelAnchor=isFirst?'start':(isLast?'end':'middle');const valueLabel=`<text x="${labelX}" y="${Math.max(m.t+13,p.y-lift)}" text-anchor="${labelAnchor}" font-size="9.6" font-weight="900" font-family="JetBrains Mono, monospace" fill="${s.color}" paint-order="stroke" stroke="#fff" stroke-width="4" stroke-linejoin="round">${esc(smoney(p.value))}</text>`;return valueLabel+`<circle cx="${p.x}" cy="${p.y}" r="5.3" fill="${s.color}" stroke="#fff" stroke-width="2.7"><title>${esc(s.label+' · '+name+': '+smoney(p.value))}</title></circle>`;}).join('');return`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>${dots}`;}).join('');
+    if(!sel.length||!obras.length){if(legend)legend.innerHTML='';if(hint)hint.textContent='';box.innerHTML='<div class="cq-subtrend-empty">Seleccioná al menos un subrubro para graficar.</div>';return;}
+    const baseName=obras[0].short||obras[0].label;
+    // Acumulación única; mismos filtros y claves normalizadas que la tabla.
+    const byKey=new Map();
+    gastos.forEach(g=>{const k=skey(slabel(g.subrubro||g.concepto||'Sin subrubro'));if(!byKey.has(k))byKey.set(k,new Map());const totals=byKey.get(k);totals.set(g.obraId,(totals.get(g.obraId)||0)+susd(g));});
+    const series=sel.map((k,i)=>{
+      const op=opts.find(o=>o.key===k)||{label:k},totals=byKey.get(k)||new Map(),base=totals.get(obras[0].id)||0;
+      const vals=obras.map(o=>{const value=totals.get(o.id)||0;return{obra:o,value,pct:V.calc(value,base)};});
+      return{key:k,label:op.label,color:COLORS[i%COLORS.length],vals,hasBase:V.calc(base,base)!==null,total:vals.reduce((a,d)=>a+d.value,0)};
+    });
+    if(legend)legend.innerHTML=series.map(s=>`<span class="cq-subtrend-legend-item"><span class="cq-subtrend-legend-line" style="background:${s.color}"></span><span>${esc(s.label)}</span><span style="color:#7C9087;font-family:'JetBrains Mono',monospace">${esc(smoney(s.total))}</span>${showPct&&!s.hasBase?'<span class="cq-subdelta no-base">Sin base</span>':''}</span>`).join('');
+    const shown=pctMode?series.filter(s=>s.hasBase):series,missing=series.filter(s=>!s.hasBase).length;
+    const note=(pctMode?'Variación de cada subrubro respecto de '+baseName+' (0%). El importe en U$S figura junto a cada punto.':mode==='both'?'Eje en U$S; debajo de cada importe, variación respecto de '+baseName+'.':'Importes acumulados en U$S por obra.');
+    if(hint)hint.textContent=note+(showPct&&missing?' '+missing+(missing===1?' subrubro sin base positiva.':' subrubros sin base positiva.'):'')+' Se respetan los filtros activos del reporte.';
+    if(!shown.length){box.innerHTML='<div class="cq-subtrend-empty">No hay importes positivos en la obra de referencia para calcular una variación. Elegí otro subrubro, otra obra de referencia o la vista en U$S.</div>';return;}
+    const cw=Math.floor(box.getBoundingClientRect().width||box.parentElement?.getBoundingClientRect().width||0);
+    const tablet=window.innerWidth>=700&&window.innerWidth<=1400&&window.innerWidth>window.innerHeight;
+    const mobile=window.innerWidth<=650,largeFont=tablet?14:mobile?11.5:12.5,smallFont=tablet?12:10.5;
+    const labelAll=shown.length<=6,labelsTall=showPct?largeFont+smallFont+8:largeFont+6,slot=labelsTall+6;
+    const W=Math.max(360,cw-20,200+Math.max(1,obras.length-1)*(tablet?160:124));
+    const H=Math.max(tablet?405:mobile?310:345,(labelAll?shown.length:1)*slot+170);
+    const m={l:mobile?82:100,r:tablet?80:62,t:62,b:60},pw=W-m.l-m.r,ph=H-m.t-m.b;
+    const data=shown.flatMap(s=>s.vals.map(v=>pctMode?v.pct:v.value)).filter(Number.isFinite);
+    // Incluir 0 y dar margen para series con devoluciones o porcentajes negativos.
+    const dmin=Math.min(0,...data),dmax=Math.max(0,...data);
+    let low,high;
+    if(pctMode){const a=Math.max(5,Math.abs(dmin)*1.12,Math.abs(dmax)*1.12),bound=niceMax(a);low=-bound;high=bound;}
+    else{low=dmin<0?-niceMax(Math.abs(dmin)*1.10):0;high=dmax>0?niceMax(dmax*1.10):1;}
+    const x=i=>m.l+(obras.length===1?pw/2:i*pw/(obras.length-1)),y=v=>m.t+(high-v)/(high-low)*ph;
+    let grid='';
+    for(let i=0;i<=4;i++){
+      const v=high-(high-low)*i/4,yy=y(v),axis=pctMode?(v>0?'+':'')+v.toLocaleString('es-AR',{maximumFractionDigits:1})+'%':smoney(v);
+      grid+=`<line x1="${m.l}" y1="${yy}" x2="${W-m.r}" y2="${yy}" stroke="${pctMode&&Math.abs(v)<1e-9?'#90B1A0':'#E7EFEA'}" stroke-width="${pctMode&&Math.abs(v)<1e-9?1.5:1}" ${pctMode&&Math.abs(v)<1e-9?'stroke-dasharray="5 4"':''}/><text x="${m.l-10}" y="${yy+4}" text-anchor="end" font-size="${tablet?13:10.5}" font-family="Space Grotesk, sans-serif" fill="#84988E">${esc(axis)}</text>`;
+    }
+    if(!pctMode&&low<0&&high>0)grid+=`<line x1="${m.l}" x2="${W-m.r}" y1="${y(0)}" y2="${y(0)}" stroke="#AABDB2" stroke-dasharray="4 4"/>`;
+    const xlabels=obras.map((o,i)=>`<line x1="${x(i)}" y1="${m.t+ph}" x2="${x(i)}" y2="${m.t+ph+5}" stroke="#BFCFC6"/><text x="${x(i)}" y="${H-25}" text-anchor="middle" font-size="${tablet?14:12}" font-weight="800" font-family="Space Grotesk, sans-serif" fill="#294B40">${esc(o.short||o.label||'')}</text>${i===0&&showPct?`<text x="${x(i)}" y="${H-11}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#789086">BASE</text>`:''}`).join('');
+    const points=shown.map((s,si)=>s.vals.map((d,i)=>({...d,si,i,x:x(i),y:y(pctMode?d.pct:d.value)})));
+    // Separar las etiquetas en una misma columna (incluido el 0% de todas las series).
+    if(labelAll)for(let i=0;i<obras.length;i++){
+      const col=points.map(arr=>arr[i]).sort((a,b)=>a.y-b.y||a.si-b.si),top=36,bottom=H-m.b-4;
+      col.forEach((p,j)=>{p.ly=Math.max(top,p.y-labelsTall-8,j?col[j-1].ly+slot:top);});
+      if(col.length&&col[col.length-1].ly+labelsTall>bottom){
+        col[col.length-1].ly=bottom-labelsTall;
+        for(let j=col.length-2;j>=0;j--)col[j].ly=Math.min(col[j].ly,col[j+1].ly-slot);
+      }
+    }
+    const paths=shown.map((s,si)=>{
+      const pts=points[si],d=pts.map((p,i)=>(i?'L':'M')+p.x.toFixed(1)+' '+p.y.toFixed(1)).join(' ');
+      return`<path d="${d}" fill="none" stroke="${s.color}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }).join('');
+    const pctColor=p=>({lower:'#168351',higher:'#C64A4A',same:'#789086','no-base':'#789086'}[V.kind(p)]);
+    let dots='',labels='';
+    shown.forEach((s,si)=>points[si].forEach(p=>{
+      const name=p.obra.short||p.obra.label||'',percent=V.format(p.pct),primary=pctMode?percent:smoney(p.value),secondary=pctMode?smoney(p.value):p.i===0&&p.pct!==null?'Base':percent;
+      const title=s.label+' · '+name+': '+smoney(p.value)+(showPct?' · '+percent:'');
+      dots+=`<circle class="cq-subtrend-dot" cx="${p.x}" cy="${p.y}" r="5.3" fill="${s.color}" stroke="#fff" stroke-width="2.7" tabindex="0" role="button" data-series="${si}" data-obra="${p.i}" aria-label="${esc(title)}"><title>${esc(title)}</title></circle>`;
+      if(labelAll){
+        const yy=p.ly,py=yy+largeFont,subY=py+smallFont+2;
+        if(Math.abs(p.y-(yy+labelsTall+4))>14)labels+=`<line x1="${p.x}" y1="${p.y}" x2="${p.x}" y2="${p.y<yy?yy:yy+labelsTall}" stroke="${s.color}" stroke-opacity=".35" stroke-dasharray="2 3"/>`;
+        labels+=`<text x="${p.x}" y="${py}" text-anchor="middle" font-size="${largeFont}" font-weight="900" font-family="JetBrains Mono, monospace" fill="${pctMode&&shown.length===1?pctColor(p.pct):s.color}" paint-order="stroke" stroke="#fff" stroke-width="4" stroke-linejoin="round">${esc(primary)}</text>`;
+        if(showPct)labels+=`<text x="${p.x}" y="${subY}" text-anchor="middle" font-size="${smallFont}" font-weight="800" font-family="Space Grotesk, sans-serif" fill="${pctMode?'#657D70':pctColor(p.pct)}" paint-order="stroke" stroke="#fff" stroke-width="3" stroke-linejoin="round">${esc(secondary)}</text>`;
+      }
+    }));
     const title=series.length===1?series[0].label:'Comparación de '+series.length+' subrubros';
-    box.innerHTML=`<div class="cq-subtrend-chart-wrap"><svg class="cq-subtrend-svg" style="width:${W}px" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)} por obra"><text x="${m.l}" y="26" font-size="13" font-weight="900" font-family="Space Grotesk, sans-serif" fill="#173E31">${esc(title)}</text>${grid}${paths}${xlabels}</svg></div>`;
+    box.innerHTML=`<div class="cq-subtrend-chart-wrap"><svg class="cq-subtrend-svg cq-subtrend-variation-svg" style="--cq-subtrend-width:${W}px;--cq-subtrend-height:${H}px" viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(title)} por obra"><text x="${m.l}" y="24" font-size="${tablet?15:13.5}" font-weight="900" font-family="Space Grotesk, sans-serif" fill="#173E31">${esc(title)}</text>${grid}${paths}${labels}${dots}${xlabels}</svg></div>`;
+    if(!labelAll&&hint)hint.textContent+=' Tocá un punto para ver el importe y la variación; las etiquetas se ocultan para evitar superposiciones.';
+    const readPoint=node=>{
+      const s=shown[Number(node.dataset.series)],p=s?.vals[Number(node.dataset.obra)];if(!s||!p||!detail)return;
+      detail.textContent=s.label+' · '+(p.obra.short||p.obra.label||'')+' · '+smoney(p.value)+(showPct?' · '+V.format(p.pct)+' respecto de '+baseName:'');
+      // En modo combinado, pulsar un punto también permite leer etiquetas superpuestas.
+      detail.hidden=false;
+    };
+    box.onclick=e=>{const node=e.target.closest?.('.cq-subtrend-dot');if(node)readPoint(node);};
+    box.onkeydown=e=>{const node=e.target.closest?.('.cq-subtrend-dot');if(node&&(e.key==='Enter'||e.key===' ')){e.preventDefault();readPoint(node);}};
   }
+  window.cqSubtrendSetViewMode=function(v){window._cqSubtrendViewMode=['usd','pct','both'].includes(v)?v:'both';renderChartV2();};
   window.cqSubtrendToggleMenu=function(ev){ev&&ev.stopPropagation();document.getElementById('cq-subtrend-menu')?.classList.toggle('open');};
   window.cqSubtrendToggleKey=function(k,on){let arr=Array.isArray(window._cqSubtrendSelectedMulti)?window._cqSubtrendSelectedMulti.slice():[];arr=arr.filter(x=>x!==k);if(on)arr.push(k);window._cqSubtrendSelectedMulti=arr;renderChartV2();};
   window.cqSubtrendSetAll=function(on){const {gastos}=source(),opts=options(gastos);window._cqSubtrendSelectedMulti=on?opts.map(o=>o.key):[];renderChartV2();};
@@ -18228,3 +18322,31 @@ window.cqOpenProyeccion=function(){const arr=projects();const id=arr.some(o=>o.i
 window.cqRenderProyeccion=function(){if(isActive()&&!busy)render()};
 })();
 </script>
+
+<style id="cq-subrubro-variaciones-opcion-b">
+#view-reporte #reporte-proveedores .cq-subcompare-ref{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:7px;padding:7px 9px;border-radius:8px;background:#EDF5F0;color:#4B6C5C;font-size:11px;line-height:1.35}
+#view-reporte #reporte-proveedores .cq-subcompare-ref strong{color:#315947;font-weight:850}
+#view-reporte #reporte-proveedores .cq-subcompare-table .cq-subcompare-base{background:#F3F8F5!important}
+#view-reporte #reporte-proveedores .cq-subcompare-table .cq-subcompare-base-label{display:block;margin-top:3px;color:#698A79;font-size:.78em;font-weight:850;letter-spacing:.03em}
+#view-reporte #reporte-proveedores .cq-subcompare-table .cq-subcompare-amount{display:block;font:inherit;white-space:nowrap}
+#view-reporte #reporte-proveedores .cq-subdelta{display:inline-block;padding:2px 7px;margin-top:4px;border-radius:999px;font-family:'Space Grotesk',sans-serif;font-size:.81em;font-weight:850;line-height:1.3;white-space:nowrap;font-variant-numeric:tabular-nums}
+#view-reporte #reporte-proveedores .cq-subdelta.lower{background:#E4F3E9;color:#147B4D}
+#view-reporte #reporte-proveedores .cq-subdelta.higher{background:#FCE9E7;color:#B83E3E}
+#view-reporte #reporte-proveedores .cq-subdelta.same{background:#EDF2EF;color:#657A6E}
+#view-reporte #reporte-proveedores .cq-subdelta.no-base{background:#EEF2EF;color:#708176}
+#view-reporte #reporte-proveedores .cq-subdelta.reference{background:transparent;color:#84978C;padding-right:0}
+#view-reporte #reporte-proveedores .cq-subcompare-help{padding:8px 12px;color:#789086;font-size:11px;line-height:1.4}
+#view-reporte .cq-subtrend-fields{display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap;flex:1 1 410px;min-width:0;max-width:720px}
+#view-reporte .cq-subtrend-fields .cq-subtrend-field{flex:1 1 230px;width:auto;min-width:0!important;max-width:none!important}
+#view-reporte .cq-subtrend-mode-field select{min-height:42px;box-sizing:border-box;text-overflow:ellipsis;border-radius:11px!important}
+#view-reporte .cq-subtrend-ref{padding:0 14px 9px;color:#638375;font-size:11px;line-height:1.4}
+#view-reporte .cq-subtrend-ref strong{font-weight:850;color:#315D49}
+#view-reporte .cq-subtrend-chart-wrap{overflow-x:auto!important;-webkit-overflow-scrolling:touch}
+#view-reporte .cq-subtrend-variation-svg{width:var(--cq-subtrend-width)!important;height:var(--cq-subtrend-height)!important;min-width:var(--cq-subtrend-width)!important;max-width:none!important;box-sizing:border-box}
+#view-reporte .cq-subtrend-dot{cursor:pointer;outline:none}
+#view-reporte .cq-subtrend-dot:focus{stroke:#254439;stroke-width:3.5}
+#view-reporte .cq-subtrend-detail{margin:0 12px 8px;padding:8px 10px;border-radius:8px;background:#EDF5F0;color:#355D4B;font-size:12px;font-weight:750}
+#view-reporte .cq-subtrend-detail[hidden]{display:none!important}
+@media (max-width:650px){#view-reporte .cq-subtrend-fields{flex-basis:100%;width:100%;flex-direction:column;gap:9px}#view-reporte .cq-subtrend-fields .cq-subtrend-field{width:100%!important;flex:none}#view-reporte .cq-subtrend-mode-field select{font-size:12px!important}}
+@media (min-width:700px) and (max-width:1400px) and (orientation:landscape){#view-reporte .cq-subtrend-mode-field select{min-height:46px;font-size:13.5px!important}#view-reporte .cq-subtrend-ref,#view-reporte #reporte-proveedores .cq-subcompare-ref{font-size:12.5px}}
+</style>
