@@ -10458,12 +10458,14 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     const flags=(m.faltanMeses?'<div class="fin-aviso-meses">Asigná el mes al precio inicial y a todas las cuotas para calcular TIR y Payback.</div>':'')+(m.tirMultiple?`<div class="fin-tir-note">Flujo no convencional: existen ${esc(m.tirRoots.length)} TIR posibles. Se muestra la TIR positiva para comparación.</div>`:'');
     const indicadores=`<div class="cq-sheet-indicator-columns"><div><h4 class="cq-sheet-subhead">Capital</h4>${table(indicator('capitalMax','Capital máximo',m.capitalMax,money(m.capitalMax))+indicator('capitalCosto','Capital / costo',m.capitalCosto,esc(fmtPctFin(m.capitalCosto))))}</div><div><h4 class="cq-sheet-subhead">Retorno y recuperación</h4>${table(indicator('roe','ROE',m.roe,esc(fmtPctFin(m.roe)))+indicator('tirMensual','TIR mensual',m.tirMensual,esc(fmtPctFin(m.tirMensual)))+indicator('tirAnual','TIR anual',m.tirAnual,esc(fmtPctFin(m.tirAnual)))+indicator('payback',m.paybackUsaCobrosReales?'Payback real':'Payback',m.payback,esc(fmtPaybackFin(m.payback))))}</div></div>${flags}<div class="cq-sheet-formulas">Costo/m² = costo total/superficie · Precio/m² = ingreso neto/superficie · Margen = venta − costo − comisión · ROE = margen/capital máximo.</div>`;
     const header=`<div class="fin-card fin-card-resumen-unico cq-fin-dashboard cq-fin-sheet" data-obra="${esc(obra)}"><div class="cq-sheet-context">Acumulado de la obra</div><div class="cq-sheet-layout">`;
-    return header+section('cq-sheet-sales','Ventas','house',ventas)+
-      '<div class="cq-sheet-cost-result">'+section('cq-sheet-costs','Costos y valores por m²','calculator',costos)+section('cq-sheet-result','Resultado económico','trend',resultado)+'</div>'+
-      section('cq-sheet-indicators','Indicadores financieros','chart',indicadores,`<button type="button" class="cq-sheet-action" onclick="openFinRules()">${icon('gear')} Reglas</button>`)+'</div></div>'+cqLaborDashboardHTML(gastos);
+    const indicatorGroup=`<details class="cq-sheet-indicator-group" data-cq-summary-key="indicadores-grupo"${open('indicadores-grupo')}>
+      <summary class="cq-sheet-group-summary"><span class="cq-sheet-group-icon">${icon('chart')}</span><span class="cq-sheet-group-label"><strong>Indicadores</strong><small>Costos · resultado · análisis financiero</small></span><span class="cq-sheet-group-arrow">${icon('chevron')}</span></summary>
+      <div class="cq-sheet-group-body">${section('cq-sheet-costs','Costos y valores por m²','calculator',costos)}${section('cq-sheet-result','Resultado económico','trend',resultado)}${section('cq-sheet-indicators','Indicadores financieros','chart',indicadores,`<button type="button" class="cq-sheet-action" onclick="openFinRules()">${icon('gear')} Reglas</button>`)}</div>
+      </details>`;
+    return header+section('cq-sheet-sales','Ventas','house',ventas)+indicatorGroup+'</div></div>'+cqLaborDashboardHTML(gastos,openKeys);
   }
   // Mano de obra como planilla siempre visible; se conserva el detalle de los acuerdos y adicionales.
-  function cqLaborDashboardHTML(gastos){
+  function cqLaborDashboardHTML(gastos,openKeys=new Set()){
     const esc=escComentario, money=v=>esc(fmt(v,'ars')), icon=key=>cqEditorIcon(key);
     const a=ensureAcuerdosMO();
     function entry(name,raw,paid,general=false){
@@ -10472,9 +10474,31 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     }
     function aggregate(rows){return rows.reduce((t,r)=>({agreed:t.agreed+r.agreed,paid:t.paid+r.paid,balance:t.balance+r.balance}),{agreed:0,paid:0,balance:0});}
     const general=entry('Mano de obra general',a.mo,sumGastosByARS('mo','',gastos),true);
-    const extras=Object.entries(a.ext||{}).map(([name,ac])=>entry(name,ac,sumGastosByARS('ext',name,gastos)));
+    // Clasificar cada gasto extra exactamente una vez. No se mezclan excedentes
+    // de acuerdos existentes con gastos cuyo subrubro no tiene acuerdo asociado.
+    const extraEntries=Object.entries(a.ext||{});
+    const extraNames=new Set(extraEntries.map(([name])=>name).filter(Boolean));
+    const extraGastos=gastos.filter(g=>g.cat==='ext');
+    const extraARS=g=>{const n=Number(g.monto)||0;return g.moneda==='usd'?n*(Number(g.tc)||getDefaultTC()):n;};
+    const paidByExtra=new Map();
+    const withoutAgreement=[];
+    extraGastos.forEach(g=>{
+      if(!extraNames.has(g.subrubro)){withoutAgreement.push(g);return;}
+      paidByExtra.set(g.subrubro,(paidByExtra.get(g.subrubro)||0)+extraARS(g));
+    });
+    const extras=extraEntries.map(([name,ac])=>entry(name,ac,paidByExtra.get(name)||0));
     const ext=aggregate(extras),total=aggregate([general,...extras]);
-    const unfunded=sumGastosByARS('ext','',gastos)-ext.paid;
+    const unfunded=withoutAgreement.reduce((sum,g)=>sum+extraARS(g),0);
+    const unassignedDetail=withoutAgreement.length?`<details class="cq-sheet-unassigned" data-cq-summary-key="extras-sin-acuerdo"${openKeys.has('extras-sin-acuerdo')?' open':''}>
+      <summary><span class="cq-sheet-unassigned-label"><strong>Extras sin acuerdo asociado</strong><small>${withoutAgreement.length} ${withoutAgreement.length===1?'gasto':'gastos'} · No incluidos en el saldo de acuerdos.</small></span><span class="cq-sheet-unassigned-value"><strong>${money(unfunded)}</strong><small><span class="cq-sheet-unassigned-show">Ver gastos</span><span class="cq-sheet-unassigned-hide">Ocultar gastos</span> ${icon('chevron')}</small></span></summary>
+      <div class="cq-sheet-unassigned-body"><p>Estos gastos están registrados en Mano de obra extras, pero su subrubro no coincide con un acuerdo cargado. El exceso de un acuerdo existente ya está reflejado en su saldo.</p>
+      <div class="cq-sheet-unassigned-list">${[...withoutAgreement].sort((a,b)=>String(b.fecha||'').localeCompare(String(a.fecha||''))).map(g=>{
+        const fecha=fmtFechaCortaFin(g.fecha)||g.fecha||'Sin fecha';
+        const sub=g.subrubro||'Sin subrubro';
+        const nota=[g.concepto,g.nota].filter((v,i,arr)=>v&&v!==sub&&arr.indexOf(v)===i).map(esc).join(' · ');
+        const usd=g.moneda==='usd'?'<small class="cq-sheet-unassigned-original">'+esc(fmt(Number(g.monto)||0,'usd'))+' · TC '+esc(Number(g.tc)||getDefaultTC())+'</small>':'';
+        return `<div class="cq-sheet-unassigned-item"><div><strong>${esc(sub)}</strong><small>${esc(fecha)}${nota?' · '+nota:''}</small></div><div class="cq-sheet-unassigned-amount"><strong>${money(extraARS(g))}</strong>${usd}</div></div>`;
+      }).join('')}</div><div class="cq-sheet-unassigned-total"><strong>Total sin acuerdo</strong><strong>${money(unfunded)}</strong></div></div></details>`:'';
     function notes(r){
       const ac=r.ac,adds=ac.adicionales||[],items=[];
       if(ac.comentario)items.push(esc(ac.comentario));
@@ -10483,13 +10507,13 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     }
     function cells(r,label,opts={}){
       const cls=opts.cls||'',over=r.balance<0,pct=r.agreed>0?r.paid/r.agreed*100:null;
-      return `<tr class="cq-sheet-labor-row ${cls}"><th scope="row"><div class="cq-sheet-trade">${opts.glyph?icon(opts.glyph):''}<span>${esc(label)}</span></div>${opts.item&&r.agreed<=0?'<small class="cq-sheet-muted">Sin monto acordado</small>':''}</th><td data-label="Acordado" class="cq-sheet-number">${money(r.agreed)}</td><td data-label="Pagado" class="cq-sheet-number">${money(r.paid)}${opts.item&&pct!==null?'<small class="cq-sheet-muted">'+pct.toLocaleString('es-AR',{maximumFractionDigits:1})+'%</small>':''}</td><td data-label="Saldo" class="cq-sheet-number ${over?'cq-sheet-negative':''}">${money(r.balance)}</td></tr>`;
+      return `<tr class="cq-sheet-labor-row ${cls}"><th scope="row"><div class="cq-sheet-trade">${opts.glyph?icon(opts.glyph):''}<span>${esc(label)}</span></div>${opts.item&&r.agreed<=0?'<small class="cq-sheet-muted">Sin monto acordado</small>':''}</th><td data-label="Acordado" class="cq-sheet-number">${money(r.agreed)}</td><td data-label="Pagado" class="cq-sheet-number cq-sheet-labor-paid">${money(r.paid)}${opts.item&&pct!==null?'<small class="cq-sheet-muted">'+pct.toLocaleString('es-AR',{maximumFractionDigits:1})+'%</small>':''}</td><td data-label="Saldo" class="cq-sheet-number cq-sheet-labor-balance ${over?'cq-sheet-negative':'cq-sheet-labor-available'}">${money(r.balance)}</td></tr>`;
     }
     const rows=cells(general,general.name,{glyph:general.style.icon,item:true})+notes(general)+
       extras.map(r=>cells(r,r.name,{glyph:r.style.icon,item:true})+notes(r)).join('')+
       (extras.length?cells(ext,'Subtotal extras',{cls:'cq-sheet-subtotal'}):'<tr class="cq-sheet-labor-note"><td colspan="4">Sin extras acordados cargados.</td></tr>')+
       cells(total,'Total de acuerdos',{cls:'cq-sheet-total'});
-    return `<div class="fin-card mo-budget-wrap cq-labor-dashboard cq-labor-sheet"><div class="cq-sheet-title"><div><strong>${icon('hammer')} Mano de obra</strong><small>Presupuestos acordados · ARS</small></div><button type="button" class="cq-sheet-action" onclick="openModalAcuerdos()">${icon('pencil')} Editar</button></div><table class="cq-sheet-table cq-sheet-labor-table"><thead><tr><th scope="col">Concepto</th><th scope="col">Acordado</th><th scope="col">Pagado</th><th scope="col">Saldo</th></tr></thead><tbody>${rows}</tbody></table>${Math.abs(unfunded)>=0.01?`<div class="cq-sheet-warning">Pagos de extras sin acuerdo: ${money(unfunded)}. No incluidos en el saldo de acuerdos.</div>`:''}</div>`;
+    return `<div class="fin-card mo-budget-wrap cq-labor-dashboard cq-labor-sheet"><div class="cq-sheet-title"><div><strong>${icon('hammer')} Mano de obra</strong><small>Presupuestos acordados · ARS</small></div><button type="button" class="cq-sheet-action" onclick="openModalAcuerdos()">${icon('pencil')} Editar</button></div><table class="cq-sheet-table cq-sheet-labor-table"><thead><tr><th scope="col">Concepto</th><th scope="col">Acordado</th><th scope="col">Pagado</th><th scope="col">Saldo</th></tr></thead><tbody>${rows}</tbody></table>${unassignedDetail}</div>`;
   }
 
   /* Render resumen con grupos lógicos */
@@ -10503,7 +10527,7 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     if(isObraSimple(curObra)){const calcAll=calcTotales(todosGastos);document.getElementById('fin-grid').innerHTML=`<div class="fin-card"><div class="kpi-lbl">${isAcopioObra(curObra)?'Acopio':'Costos automáticos'}</div><div class="fin-row"><span class="fin-lbl">Gastos cargados</span><span class="fin-val">${fmt(calcAll.totUSD,'usd')}</span></div><div class="fin-row"><span class="fin-lbl">Registros</span><span class="fin-val">${calcAll.count}</span></div><div class="fin-row"><span class="fin-lbl">Filtro visible</span><span class="fin-val">${visiblePeriodSummary('resumen')}</span></div></div>`;return}
     const m=calcularMetricasFinancieras(fin,todosGastos),u=unidadesFin(fin),root=document.getElementById('fin-grid');
     const prev=root.querySelector('.cq-fin-dashboard'),obra=String(curObra);
-    const openKeys=new Set(prev?.dataset.obra===obra?[...prev.querySelectorAll('details[data-cq-summary-key][open]')].map(d=>d.dataset.cqSummaryKey):[]);
+    const openKeys=new Set(prev?.dataset.obra===obra?[...root.querySelectorAll('details[data-cq-summary-key][open]')].map(d=>d.dataset.cqSummaryKey):[]);
     root.innerHTML=cqDashboardHTML(fin,todosGastos,m,u,openKeys,obra);
   };
 
@@ -19399,5 +19423,82 @@ window.cqRenderProyeccion=function(){if(isActive()&&!busy)render()};
   #view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-labor-row.cq-sheet-subtotal{background:#F7F8F8}
   #view-resumen #fin-grid .cq-sheet-labor-note{display:block}
   #view-resumen #fin-grid .cq-sheet-labor-note td{display:block;padding:4px 9px 7px!important;font-size:10.5px!important}
+}
+</style>
+
+<style id="cq-resumen-indicadores-agrupados-v3">
+/* Ventas siempre visibles; todos los indicadores dentro de un único desplegable. */
+#view-resumen #fin-grid .cq-sheet-layout{display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:0!important}
+#view-resumen #fin-grid .cq-sheet-sales{border-right:0!important}
+#view-resumen #fin-grid .cq-sheet-sales>.cq-sheet-title{background:#EDF4F0;color:#356C5C}
+#view-resumen #fin-grid .cq-sheet-sales>.cq-sheet-title .cq-editor-icon{color:#387D68}
+#view-resumen #fin-grid .cq-sheet-sales .cq-sheet-table .cq-sheet-subtotal th,#view-resumen #fin-grid .cq-sheet-sales .cq-sheet-table .cq-sheet-subtotal td{background:#F3F7F5}
+#view-resumen #fin-grid .cq-sheet-sales .cq-sheet-table .cq-sheet-total th,#view-resumen #fin-grid .cq-sheet-sales .cq-sheet-table .cq-sheet-total td{background:#E3EFEA;color:#2B6552}
+#view-resumen #fin-grid .cq-sheet-indicator-group{grid-column:1/-1;display:block!important;min-width:0!important;width:auto!important;border:1px solid #D6E1E8!important;border-radius:9px!important;margin:10px!important;padding:0!important;height:auto!important;max-height:none!important;overflow:visible!important;background:#fff!important}
+#view-resumen #fin-grid .cq-sheet-group-summary{display:grid!important;grid-template-columns:32px minmax(0,1fr) 20px;align-items:center;gap:9px;padding:11px 12px;cursor:pointer;list-style:none!important;background:#E6EDF3;color:#3C586A;border-radius:8px;min-height:57px}
+#view-resumen #fin-grid .cq-sheet-group-summary::-webkit-details-marker,#view-resumen #fin-grid .cq-sheet-unassigned>summary::-webkit-details-marker{display:none}
+#view-resumen #fin-grid .cq-sheet-group-summary::marker,#view-resumen #fin-grid .cq-sheet-unassigned>summary::marker{content:""}
+#view-resumen #fin-grid .cq-sheet-group-summary:focus-visible,#view-resumen #fin-grid .cq-sheet-unassigned>summary:focus-visible{outline:2px solid #6486A1;outline-offset:-2px}
+#view-resumen #fin-grid .cq-sheet-group-icon{display:grid;place-items:center;width:32px;height:32px;border-radius:8px;background:#D5E2EB}
+#view-resumen #fin-grid .cq-sheet-group-icon .cq-editor-icon{width:20px;height:20px;color:#4B6681}
+#view-resumen #fin-grid .cq-sheet-group-label{display:block;min-width:0}
+#view-resumen #fin-grid .cq-sheet-group-label strong{display:block;font-size:15px;font-weight:850;line-height:1.2}
+#view-resumen #fin-grid .cq-sheet-group-label small{display:block;font-size:11px;font-weight:550;line-height:1.25;color:#637C8C;margin-top:3px;overflow-wrap:anywhere}
+#view-resumen #fin-grid .cq-sheet-group-arrow{display:grid;place-items:center}
+#view-resumen #fin-grid .cq-sheet-group-arrow svg,#view-resumen #fin-grid .cq-sheet-unassigned-value svg{color:#4B6681;width:17px;height:17px;transition:transform .15s}
+#view-resumen #fin-grid .cq-sheet-indicator-group[open]>.cq-sheet-group-summary{border-radius:8px 8px 0 0}
+#view-resumen #fin-grid .cq-sheet-indicator-group[open] .cq-sheet-group-arrow svg,#view-resumen #fin-grid .cq-sheet-unassigned[open] .cq-sheet-unassigned-value svg{transform:rotate(90deg)}
+#view-resumen #fin-grid .cq-sheet-indicator-group:not([open])>.cq-sheet-group-body,#view-resumen #fin-grid .cq-sheet-unassigned:not([open])>.cq-sheet-unassigned-body{display:none!important}
+#view-resumen #fin-grid .cq-sheet-indicator-group[open]>.cq-sheet-group-body,#view-resumen #fin-grid .cq-sheet-unassigned[open]>.cq-sheet-unassigned-body{display:block!important;height:auto!important;max-height:none!important;overflow:visible!important}
+#view-resumen #fin-grid .cq-sheet-costs>.cq-sheet-title{background:#E9F0F5;color:#4D7793}
+#view-resumen #fin-grid .cq-sheet-result>.cq-sheet-title{background:#E9F2EA;color:#48795D}
+#view-resumen #fin-grid .cq-sheet-indicators>.cq-sheet-title{background:#F0EDF5;color:#73658C}
+#view-resumen #fin-grid .cq-sheet-group-body .cq-sheet-title .cq-editor-icon{color:inherit}
+#view-resumen #fin-grid .cq-sheet-costs .cq-sheet-table .cq-sheet-number{color:#316D9B}
+#view-resumen #fin-grid .cq-sheet-result .cq-sheet-table .cq-sheet-total th,#view-resumen #fin-grid .cq-sheet-result .cq-sheet-table .cq-sheet-total td{background:#F1F6F1}
+#view-resumen #fin-grid .cq-sheet-result .cq-sheet-table .cq-sheet-number{color:#287A53}
+#view-resumen #fin-grid .cq-sheet-group-body .cq-sheet-formulas{border-radius:0 0 8px 8px}
+/* Mano de obra: importes coloreados por significado, nunca por rubro. */
+#view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-labor-paid{color:#316D9B!important}
+#view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-labor-available{color:#237C57!important}
+#view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-labor-balance.cq-sheet-negative{color:#B04440!important}
+#view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-subtotal,#view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-subtotal>th,#view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-subtotal>td{background:#F4F0E5!important}
+#view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-subtotal>th{color:#906E36!important}
+#view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-total,#view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-total>th,#view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-total>td{background:#E3EDF0!important}
+#view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-total>th{color:#315F70!important}
+/* El detalle se calcula con los mismos gastos que componen el importe. */
+#view-resumen #fin-grid .cq-sheet-unassigned{display:block!important;min-width:0!important;margin:0!important;padding:0!important;height:auto!important;max-height:none!important;overflow:visible!important;background:#FFFAF0!important;border-top:1px solid #E9DFCC!important;border-radius:0 0 10px 10px}
+#view-resumen #fin-grid .cq-sheet-unassigned>summary{display:grid!important;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:8px;padding:12px;cursor:pointer;list-style:none!important;color:#886A34}
+#view-resumen #fin-grid .cq-sheet-unassigned-label,#view-resumen #fin-grid .cq-sheet-unassigned-value{display:block;min-width:0}
+#view-resumen #fin-grid .cq-sheet-unassigned-label>strong{display:block;font-size:13px;font-weight:800}
+#view-resumen #fin-grid .cq-sheet-unassigned-label>small{display:block;font-size:11px;font-weight:550;margin-top:4px;color:#82755F;line-height:1.3}
+#view-resumen #fin-grid .cq-sheet-unassigned-value{text-align:right;white-space:nowrap}
+#view-resumen #fin-grid .cq-sheet-unassigned-value>strong{font-size:15px;font-weight:850;font-variant-numeric:tabular-nums}
+#view-resumen #fin-grid .cq-sheet-unassigned-value>small{display:flex;align-items:center;justify-content:flex-end;gap:4px;color:#316D9B;font-weight:750;font-size:11px;margin-top:3px}
+#view-resumen #fin-grid .cq-sheet-unassigned-value svg{width:13px;height:13px}
+#view-resumen #fin-grid .cq-sheet-unassigned:not([open]) .cq-sheet-unassigned-hide,#view-resumen #fin-grid .cq-sheet-unassigned[open] .cq-sheet-unassigned-show{display:none!important}
+#view-resumen #fin-grid .cq-sheet-unassigned-body{padding:0 12px 10px;background:#FFFAF0;color:#465859}
+#view-resumen #fin-grid .cq-sheet-unassigned-body p{font-size:12px;line-height:1.4;margin:0;padding:8px 0 10px;border-top:1px solid #E9DFCC;color:#82755F}
+#view-resumen #fin-grid .cq-sheet-unassigned-list{background:#fff;border:1px solid #E9DFCC;border-radius:7px}
+#view-resumen #fin-grid .cq-sheet-unassigned-item{display:grid;grid-template-columns:minmax(0,1fr) max-content;gap:10px;align-items:start;padding:10px;border-bottom:1px solid #EAEDEB;line-height:1.35}
+#view-resumen #fin-grid .cq-sheet-unassigned-item:last-child{border-bottom:0}
+#view-resumen #fin-grid .cq-sheet-unassigned-item>div:first-child{min-width:0;overflow-wrap:anywhere}
+#view-resumen #fin-grid .cq-sheet-unassigned-item strong{display:block;font-size:13px;font-weight:750}
+#view-resumen #fin-grid .cq-sheet-unassigned-item small{display:block;color:#788585;font-size:11px;margin-top:3px;white-space:normal;overflow-wrap:anywhere}
+#view-resumen #fin-grid .cq-sheet-unassigned-amount{text-align:right;color:#886A34;white-space:nowrap;max-width:145px}
+#view-resumen #fin-grid .cq-sheet-unassigned-total{display:flex;gap:8px;justify-content:space-between;align-items:center;padding:10px 1px 0;color:#886A34;font-size:13px;font-weight:850}
+@media(min-width:900px){
+  #view-resumen #fin-grid .cq-sheet-group-label strong{font-size:17px}
+  #view-resumen #fin-grid .cq-sheet-group-label small{font-size:12px}
+  #view-resumen #fin-grid .cq-sheet-unassigned-label>strong,#view-resumen #fin-grid .cq-sheet-unassigned-item strong{font-size:14px}
+  #view-resumen #fin-grid .cq-sheet-unassigned-value>strong{font-size:16px}
+}
+@media(max-width:650px){
+  #view-resumen #fin-grid .cq-sheet-indicator-group{margin:8px!important}
+  #view-resumen #fin-grid .cq-sheet-group-summary{padding:10px 9px;gap:7px}
+  #view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-labor-row.cq-sheet-subtotal{border-left:3px solid #A28349;padding-left:6px}
+  #view-resumen #fin-grid .cq-sheet-labor-table .cq-sheet-labor-row.cq-sheet-total{border-left:3px solid #426F81;padding-left:6px}
+  #view-resumen #fin-grid .cq-sheet-unassigned>summary{padding:10px 9px}
+  #view-resumen #fin-grid .cq-sheet-unassigned-body{padding:0 9px 9px}
 }
 </style>
