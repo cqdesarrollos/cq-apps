@@ -2809,9 +2809,10 @@ window.cqRevealInitialScreen=function(){
     <div id="cq-delay-sync" class="cq-delay-sync" role="status"></div>
     <div class="cq-delay-table"><div id="cq-delay-rows"></div></div>
     <div class="cq-control-scroll-hint">Deslizá la tabla para ver todas las columnas.</div>
+    <div class="cq-trend-legend" aria-label="Tendencia de atraso de cuatro semanas"><strong>Tendencia de atraso · últimas 4 semanas</strong><span class="cq-trend-key down">↓ Mejorando</span><span class="cq-trend-key flat">→ Estable</span><span class="cq-trend-key up">↑ Empeorando</span><small>Variación en semanas físicas certificadas. Estimada: ritmo previsto. Proyectada: ritmo certificado de los últimos 28 días.</small></div>
     <div class="cq-delay-legend" aria-label="Escala de atraso relativo"><span class="cq-relative good">Hasta 10% · Aceptable</span><span class="cq-relative watch">Más de 10% a 20% · Seguimiento</span><span class="cq-relative high">Más de 20% a 30% · Preocupante</span><span class="cq-relative critical">Más de 30% · Crítico</span><span class="cq-relative initial">Primeros 30 días · Orientativo</span></div>
     <div class="cq-delay-legend"><span class="cq-control-diff-legend">Dif. = Avance − Conforme retirado (pp). Importe calculado sobre el total de Conforme.</span><span class="cq-delay-legend-ok">✓ Avance igual o mayor al consumo</span><span class="cq-delay-legend-warn"><svg class="cq-delay-warning-triangle" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.25 3.1a2 2 0 0 1 3.5 0l9 16A2 2 0 0 1 21 22H3a2 2 0 0 1-1.75-2.9z" fill="currentColor"/><path d="M12 8v5.8" stroke="white" stroke-width="2.3" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.2" fill="white"/></svg> Consumo superior al avance</span><span>— Sin datos</span></div>
-    <div class="cq-delay-foot">Tocá una obra para abrir sus avances. Regla general: el mayor entre certificaciones y semanas calendario vencidas, menos las semanas equivalentes ejecutadas. Solo 5.98, 2.99 y 27.99: al vencer las 23 semanas pactadas, atraso = semanas excedidas + pendientes físicas. Finalización estimada: inicio + plazo programado + atraso; nunca anterior a lo pendiente al ritmo previsto. ≈ Inicio no confirmado; indicá el día real en Gantt. Terminadas: última certificación como referencia.</div>
+    <div class="cq-delay-foot">Tocá una obra para abrir sus avances. Regla general: el mayor entre certificaciones y semanas calendario vencidas, menos las semanas equivalentes ejecutadas. Solo 5.98, 2.99 y 27.99: al vencer las 23 semanas pactadas, atraso = semanas excedidas + pendientes físicas. Finalización estimada: inicio + plazo programado + atraso; nunca anterior a lo pendiente al ritmo previsto. ≈ Inicio no confirmado; indicá el día real en Gantt. Terminadas: última certificación como referencia. La proyección solo aplica el ritmo reciente al avance físico pendiente. Si falta historial o no hay avance certificado en 28 días, no inventa una fecha proyectada.</div>
   </div>
 </div>
 
@@ -6665,6 +6666,137 @@ function cqFinishProjection(row,today=cqCertToday()){
 function cqFinishMarkup(p){
   return '<strong class="cq-control-finish-date">'+escHtml(p.text)+'</strong><small class="cq-control-finish-days">'+escHtml((p.approx&&p.day!==null?'≈ ':'')+p.sub)+'</small>';
 }
+// Tendencia de 28 días: se calcula a partir de los detalles físicos
+// de certificados ya registrados. No crea ni modifica certificados.
+const CQ_TREND_VERSION=1;
+function cqTrendFromCertificates(tasks,certificates,today=cqCertToday()){
+  const missing=(reason)=>({trendStatus:'missing',trendDelta:null,trendPace:null,trendReason:reason});
+  const now=cqPlanDay(today),cut=now===null?null:now-28;
+  if(cut===null||!Array.isArray(certificates)||!Array.isArray(tasks)||!tasks.length)return missing('Sin historial físico suficiente.');
+  const dated=certificates.map((c,i)=>({c,i,day:cqPlanDay(c?.fecha)}));
+  // Una fecha inválida/futura impide saber a qué período corresponde el certificado.
+  if(dated.some(x=>x.day===null||x.day>now))return missing('Hay certificados sin fecha válida o con fecha futura.');
+  if(!dated.some(x=>x.day<=cut&&Array.isArray(x.c?.detalleItems)&&x.c.detalleItems.length))
+    return missing('Todavía no hay cuatro semanas de historial verificable.');
+  const recent=dated.filter(x=>x.day>cut).sort((a,b)=>a.day-b.day||(Number(a.c.num)||0)-(Number(b.c.num)||0)||a.i-b.i);
+  if(recent.some(x=>!Array.isArray(x.c?.detalleItems)||!x.c.detalleItems.length))
+    return missing('Hay certificados del período sin detalle de tareas.');
+  const fraction=v=>{
+    if(v===null||v===undefined||String(v).trim()==='')return null;
+    const n=Number(v);return Number.isFinite(n)&&n>=-1e-7&&n<=1+1e-7?Math.max(0,Math.min(1,n)):null;
+  };
+  const byKey=new Map(),byName=new Map(),byWeek=new Map();
+  for(const task of tasks){
+    if(!task?.key||byKey.has(task.key))return missing('No se pudo identificar el cronograma actual.');
+    byKey.set(task.key,task);
+    const named=String(task.week)+'|'+normalizarNombreTarea(task.desc);
+    if(!byName.has(named))byName.set(named,[]);
+    byName.get(named).push(task);
+    if(!task.physical)continue;
+    const lock=fraction(task.locked),weight=Number(task.weight);
+    if(lock===null||!Number.isFinite(weight)||weight<0)return missing('El cronograma no permite calcular el avance certificado.');
+    if(!byWeek.has(task.week))byWeek.set(task.week,[]);
+    byWeek.get(task.week).push({...task,lock,weight});
+  }
+  if(!byWeek.size)return missing('Sin semanas físicas para medir.');
+  const changes=new Map();
+  for(const {c} of recent){
+    for(const det of c.detalleItems){
+      if(!det||typeof det!=='object')return missing('Detalle de certificado incompleto.');
+      const desc=normalizarNombreTarea(det.desc);
+      // El Conforme y los pagos por fuera no equivalen a ejecución física.
+      if(esNombreConforme(det.desc)||/\bconforme\s+obra\b/.test(desc))continue;
+      const exact=typeof det.taskKey==='string'&&det.taskKey;
+      const names=byName.get(String(det.snum)+'|'+desc)||[];
+      const task=exact?byKey.get(exact):(desc&&names.length===1?names[0]:null);
+      if(!task||String(task.week)!==String(det.snum)||(desc&&desc!==normalizarNombreTarea(task.desc)))
+        return missing('El cronograma cambió o una tarea certificada no se puede identificar.');
+      if(!task.physical)continue;
+      const from=fraction(det.from),to=fraction(det.to);
+      if(from===null||to===null||to+1e-7<from)return missing('Hay un detalle de avance incompleto o incoherente.');
+      const last=changes.get(task.key);
+      if(last&&Math.abs(last.to-from)>1e-6)return missing('No coincide la secuencia histórica de una tarea certificada.');
+      changes.set(task.key,{from:last?last.from:from,to});
+    }
+  }
+  let progress=0;
+  for(const week of byWeek.values()){
+    let weight=0,start=0,end=0;
+    for(const task of week){
+      const change=changes.get(task.key);
+      if(change&&Math.abs(task.lock-change.to)>1e-6)
+        return missing('El avance certificado no coincide con el último detalle guardado.');
+      weight+=task.weight;start+=task.weight*(change?change.from:task.lock);end+=task.weight*task.lock;
+    }
+    if(weight<=0)continue;
+    // Idéntico criterio al atraso semanal: cada semana al 99% cuenta completa.
+    const equivalent=v=>{const p=Math.max(0,Math.min(1,v/weight));return p>=.99?1:p;};
+    progress+=equivalent(end)-equivalent(start);
+  }
+  if(!Number.isFinite(progress)||progress< -1e-7)return missing('No se pudo reconstruir el avance certificado.');
+  progress=Math.max(0,progress);
+  const delta=4-progress,pace=progress/4;
+  return {trendStatus:'ready',trendDelta:delta,trendPace:pace,trendReason:'Últimos 28 días: '+progress.toLocaleString('es-AR',{maximumFractionDigits:2})+' semanas físicas equivalentes certificadas. Se compara con 4 semanas calendario; no cuentan los retiros de Conforme.'};
+}
+function cqTrendCurrentState(today,finished){
+  const base={trendVersion:CQ_TREND_VERSION,trendAsOf:finished?null:today,trendStatus:finished?'finished':'missing',trendDelta:null,trendPace:null,trendReason:finished?'Obra terminada.':'Sin historial físico suficiente.'};
+  if(finished)return base;
+  try{
+    const ref=findConformeTaskRef(),tasks=[];
+    for(const sem of getSemanas()){
+      getItems(sem.num).forEach((it,i)=>{
+        const physical=esTareaFisica(sem.num,i,it,ref);
+        tasks.push({week:sem.num,key:taskStateKey(sem.num,i,it),desc:String(it.desc||''),physical,
+          weight:physical?getMonto(sem.num,i):0,locked:physical?Math.min(1,Math.max(0,getLockedAv(sem.num,i))):0});
+      });
+    }
+    return {...base,...cqTrendFromCertificates(tasks,getCertificados(),today)};
+  }catch(e){
+    // Un error de tendencia jamás invalida ni altera el atraso principal.
+    console.warn('Tendencia de avance no disponible',e);return base;
+  }
+}
+function cqTrendView(row,today=cqCertToday()){
+  if(row.finished)return {cls:'none',value:'—',label:'Terminada',title:'Obra terminada.',ready:false};
+  if(row.trendVersion!==CQ_TREND_VERSION||row.trendAsOf!==today||row.trendStatus!=='ready'||
+     !Number.isFinite(row.trendDelta)||!Number.isFinite(row.trendPace)||row.trendPace<0)
+    return {cls:'none',value:'—',label:'Sin historial',title:row.trendAsOf===today?row.trendReason||'Sin historial suficiente.':'Esperando un resumen actualizado.',ready:false};
+  const r=Math.round((Math.abs(row.trendDelta)+Number.EPSILON)*10)/10;
+  const sign=r===0?0:Math.sign(row.trendDelta);
+  return {cls:sign>0?'up':sign<0?'down':'flat',value:(sign>0?'↑ +':sign<0?'↓ −':'→ ')+r.toLocaleString('es-AR',{minimumFractionDigits:1,maximumFractionDigits:1}),
+    label:sign>0?'Empeorando':sign<0?'Mejorando':'Estable',title:row.trendReason||'',ready:true,pace:row.trendPace};
+}
+function cqTrendMarkup(row,elapsed,trend){
+  const pct=cqAtrasoRelativo(row,elapsed.days);
+  if(row.finished)return escHtml(pct);
+  return '<strong class="cq-trend-pct">'+escHtml(pct)+'</strong><span class="cq-trend-value '+trend.cls+'">'+escHtml(trend.value)+(trend.ready?'<span class="cq-trend-unit"> sem.</span>':'')+'</span><small class="cq-trend-label '+trend.cls+'">'+escHtml(trend.label)+'</small>';
+}
+function cqPaceProjection(row,finish,trend,today=cqCertToday()){
+  const none=(title,sub='')=>({day:null,text:'—',sub,cls:'none',title});
+  const now=cqPlanDay(today);
+  if(row.finished||finish.complete||!Number.isFinite(finish.day)||now===null)
+    return none('Sin finalización estimada pendiente.');
+  if(!trend.ready)return none(trend.title||'Sin historial suficiente para proyectar.');
+  if(!Number.isFinite(row.physicalWeeks)||!Number.isFinite(row.executedExact))return none('Sin cronograma físico válido.');
+  const remaining=Math.max(0,row.physicalWeeks-row.executedExact);
+  if(remaining<1e-8)return none('No queda avance físico pendiente.');
+  if(trend.pace<=1e-8)return {...none('No se certificó avance físico durante los últimos 28 días. No es posible estimar una fecha a ese ritmo.','Sin avance'),text:'Sin fecha',cls:'up'};
+  const normalDays=Math.ceil(remaining*7-1e-8),paceDays=Math.max(1,Math.ceil(remaining*7/trend.pace-1e-8));
+  // Sólo se extrapolan las semanas físicas pendientes; el atraso acumulado ya
+  // está contenido en la estimación base y nunca se suma otra vez.
+  const day=Math.max(now+1,finish.day+paceDays-normalDays),iso=cqPlanISO(day);
+  if(!iso||!/^\d{4}-\d{2}-\d{2}$/.test(iso))return none('Ritmo insuficiente para obtener una fecha válida.','Sin fecha fiable');
+  const diff=day-finish.day,daysText=diff===0?'Sin cambio':(diff>0?'+':'−')+Math.abs(diff)+(Math.abs(diff)===1?' día':' días');
+  const text=iso.slice(8,10)+'/'+iso.slice(5,7)+'/'+iso.slice(2,4);
+  return {day,text,sub:daysText,cls:diff>0?'up':diff<0?'down':'flat',
+    title:'Proyección si continúa el ritmo certificado de los últimos 28 días: '+(trend.pace*100).toLocaleString('es-AR',{maximumFractionDigits:1})+'% del ritmo previsto. Se aplica únicamente al trabajo físico pendiente; '+daysText+' frente a la fecha estimada.'};
+}
+function cqDualFinishMarkup(row,finish,projected){
+  if(row.finished||finish.complete)return cqFinishMarkup(finish);
+  return '<span class="cq-finish-estimate" title="'+escHtml(finish.title)+'"><small class="cq-finish-caption">Estimada'+(finish.approx?' ≈':'')+'</small><strong class="cq-control-finish-date">'+escHtml(finish.text)+'</strong></span>'+
+    '<span class="cq-finish-projected '+projected.cls+'" title="'+escHtml(projected.title)+'"><small class="cq-finish-caption">Proyectada</small><strong class="cq-control-finish-date">'+escHtml(projected.text)+'</strong>'+(projected.sub?'<small class="cq-finish-delta">'+escHtml(projected.sub)+'</small>':'')+'</span>';
+}
+
 function cqExecutionFromCert(row,today=cqCertToday()){
   const legacy=!row.finished&&cqIsLegacy(row)?cqLegacyStart(row,today):null;
   const manual=!row.finished&&!legacy?cqCertCivilDate(row.ganttInicio):null;
@@ -6693,7 +6825,7 @@ function cqAtrasoCardColors(rows){
   for(const [id,color] of cqObraCardColors(rows.filter(r=>!colors.has(String(r.id)))))colors.set(id,color);
   return colors;
 }
-function cqAtrasoRecord(meta,raw,constructores=[],prior=null){
+function cqAtrasoRecord(meta,raw,constructores=[],prior=null,today=cqCertToday()){
   const id=String(meta.id||'');
   const code=cqAtrasoCode(meta.obraNum)||cqAtrasoCode(meta.label)||cqAtrasoCode(id);
   const c=constructores.find(x=>x.id===meta.constructorId);
@@ -6701,7 +6833,7 @@ function cqAtrasoRecord(meta,raw,constructores=[],prior=null){
   // individualmente o constructor archivado (sus obras salen del listado activo).
   const finished=!!(meta.terminado||c?.terminado);
   const legacy=cqLegacyBase(meta,raw,constructores,prior);
-  const base={id,code,label:String(meta.label||meta.obraNum||id),constructor:String(c?.nombre||meta.constructor||''),finished,avanceFisicoVersion:1,scheduleVersion:1,ganttInicio:cqCertCivilDate(raw?.ganttInicio),...cqCertDateRange(raw),...(legacy||{})};
+  const base={id,code,label:String(meta.label||meta.obraNum||id),constructor:String(c?.nombre||meta.constructor||''),finished,avanceFisicoVersion:1,scheduleVersion:1,ganttInicio:cqCertCivilDate(raw?.ganttInicio),...cqCertDateRange(raw),...(legacy||{}),trendVersion:CQ_TREND_VERSION,trendAsOf:finished?null:today,trendStatus:finished?'finished':'missing',trendDelta:null,trendPace:null,trendReason:finished?'Obra terminada.':'Sin datos de avance.'};
   if(!raw||typeof raw!=='object'||!raw.items||typeof raw.items!=='object')return {...base,pct:null,conformePct:null,diferenciaConformePesos:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
   const previous=state,previousId=curObraId,previousMeta=cqAtrasoCalcMeta,previousCache=cqAtrasoCachedBase;
   try{
@@ -6711,18 +6843,18 @@ function cqAtrasoRecord(meta,raw,constructores=[],prior=null){
     // evita recalcular todo el cronograma por cada tarea. No afecta otras pantallas.
     cqAtrasoCachedBase=null;
     cqAtrasoCachedBase=calcConformeBase();
-    const info=getAtrasoInfoActualObra(legacy),certs=getCertificados().length;
+    const info=getAtrasoInfoActualObra(legacy,today),certs=getCertificados().length;
     const ctx=buildCalcContext();
     const {pct,conformePct,diferenciaConformePesos}=cqConformeControlValues(ctx,calcTotal(ctx).pctTotal);
     const expected=Number(info.semanasPrevistas),executed=Math.round(Number(info.semanasEjecutadas)*10)/10;
     const delay=info.atrasoMostrado;
     if(![expected,executed,pct,info.physicalWeeks,info.semanasEjecutadas].every(Number.isFinite))throw new Error('Atraso inválido');
-    const standard={...base,pct,conformePct,diferenciaConformePesos,delay:!finished&&certs>0?delay:null,expected,executed,
+    const standard={...base,...cqTrendCurrentState(today,finished),pct,conformePct,diferenciaConformePesos,delay:!finished&&certs>0?delay:null,expected,executed,
       physicalWeeks:info.physicalWeeks,executedExact:info.semanasEjecutadas,certCount:certs,
       status:finished?'finished':certs>0&&delay!==null?(delay>0?'late':'ok'):'no_cert'};
-    if(!legacy)return cqApplyScheduleRow(standard);
+    if(!legacy)return cqApplyScheduleRow(standard,today);
     return cqApplyScheduleRow({...standard,legacyPhysicalWeeks:info.legacy.physicalWeeks,legacyExecutedExact:info.semanasEjecutadas,
-      legacyCertDelay:info.legacy.certDelay,legacyHasCerts:certs>0});
+      legacyCertDelay:info.legacy.certDelay,legacyHasCerts:certs>0},today);
   }catch(e){
     console.warn('Resumen atraso: obra sin cálculo',id,e);
     return {...base,pct:null,conformePct:null,diferenciaConformePesos:null,delay:null,expected:null,executed:null,status:finished?'finished':'missing'};
@@ -6856,21 +6988,21 @@ function renderResumenAtrasos(){
     const diffText=difference===null?'—':(difference>0?'+':difference<0?'−':'')+Math.abs(difference).toLocaleString('es-AR',{maximumFractionDigits:2});
     const diffMoney=difference===null||r.diferenciaConformePesos==null?null:Number(r.diferenciaConformePesos);
     const diffMoneyText=cqConformeMoneyText(diffMoney);
-    const elapsed=cqExecutionFromCert(r,today),finish=cqFinishProjection(r,today);
+    const elapsed=cqExecutionFromCert(r,today),finish=cqFinishProjection(r,today),trend=cqTrendView(r,today),projected=cqPaceProjection(r,finish,trend,today);
     const status=r.finished?'finished':['late','ok','no_cert','missing'].includes(r.status)?r.status:'missing';
     const indicator=comparison.cls==='warn'? '<svg class="cq-delay-warning-triangle" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.25 3.1a2 2 0 0 1 3.5 0l9 16A2 2 0 0 1 21 22H3a2 2 0 0 1-1.75-2.9z" fill="currentColor"/><path d="M12 8v5.8" stroke="white" stroke-width="2.3" stroke-linecap="round"/><circle cx="12" cy="17.5" r="1.2" fill="white"/></svg>' :comparison.cls==='ok'?'<span class="cq-control-check" aria-hidden="true">✓</span>':'';
     return `<button type="button" class="cq-control-table-row" data-delay-index="${i}">
       <span class="cq-control-work"><b>${escHtml(r.code||r.label)}</b><small>${escHtml(r.constructor||'Sin constructor')}</small></span>
       <span class="cq-control-execution cq-control-duration" title="${escHtml(elapsed.title)}">${cqControlExecutionMarkup(elapsed)}</span>
       <span class="cq-control-delay cq-control-duration ${status}" title="${escHtml(r.legacyApplied?`Plazo pactado: 23 sem. · Excedente: ${cqControlWeeksText(r.legacyExcessWeeks)} · Pendiente: ${cqControlWeeksText(r.legacyRemainingWeeks)}`:'Semanas previstas: mayor entre certificados y semanas calendario vencidas; menos semanas físicas ejecutadas')}">${cqControlDelayMarkup(r)}</span>
-      <span class="cq-control-delay cq-relative ${cqDelayLevel(r,elapsed.days)}" title="Atraso dividido por el tiempo de ejecución considerado">${cqAtrasoRelativo(r,elapsed.days)}</span>
-      <span class="cq-control-finish ${finish.day===null?'unknown':''}" title="${escHtml(finish.title)}">${cqFinishMarkup(finish)}</span>
+      <span class="cq-control-delay cq-relative ${cqDelayLevel(r,elapsed.days)}" title="${escHtml('Atraso dividido por el tiempo de ejecución considerado. Tendencia: '+trend.title)}">${cqTrendMarkup(r,elapsed,trend)}</span>
+      <span class="cq-control-finish ${finish.day===null?'unknown':''}" title="${escHtml(finish.title+' · '+projected.title)}">${cqDualFinishMarkup(r,finish,projected)}</span>
       <span class="cq-control-progress">${pctText}</span>
       <span class="cq-control-consumed"><strong>${consumedText}</strong></span>
       <span class="cq-control-difference ${comparison.cls}" title="${escHtml(comparison.title)}"><span class="cq-control-diff-main"><strong>${diffText}</strong>${indicator? `<span class="cq-control-symbol" role="img" aria-label="${escHtml(comparison.title)}">${indicator}</span>`:''}</span><small class="cq-control-diff-money" title="${Number.isFinite(diffMoney)?'Equivalente de la diferencia sobre el total de Conforme de obra':'Importe de Conforme no disponible'}">${diffMoneyText}</small></span>
     </button>`;
   }).join('')||'<div class="empty">No hay obras en esta selección.</div>';
-  if(visible.length)body.innerHTML=`<div class="cq-control-table-heading cq-control-grouped-head"><span class="cq-control-head-work">Obra</span><span class="cq-control-head-plazos">Atrasos y plazos</span><span class="cq-control-head-conforme">Control de Conforme</span><span class="cq-control-head-ejec" title="De la fecha de inicio considerada más antigua a la más reciente">Ejec. ↓</span><span class="cq-control-head-atraso">Atraso</span><span class="cq-control-head-relativo" title="Atraso sobre el tiempo de ejecución">% atraso</span><span class="cq-control-head-finish" title="Inicio + plazo programado + atraso (estimación actualizada)"><strong class="cq-finish-label-wide">Fecha de<br>finalización</strong><strong class="cq-finish-label-compact">Fecha fin</strong><small>Estimada</small></span><span class="cq-control-head-avance">Avance</span><span class="cq-control-head-retirado">Conforme retirado</span><span class="cq-control-head-diff" title="Diferencia: avance menos Conforme retirado, en puntos porcentuales">Dif. (pp)</span></div>`+body.innerHTML;
+  if(visible.length)body.innerHTML=`<div class="cq-control-table-heading cq-control-grouped-head"><span class="cq-control-head-work">Obra</span><span class="cq-control-head-plazos">Atrasos y plazos</span><span class="cq-control-head-conforme">Control de Conforme</span><span class="cq-control-head-ejec" title="De la fecha de inicio considerada más antigua a la más reciente">Ejec. ↓</span><span class="cq-control-head-atraso">Atraso</span><span class="cq-control-head-relativo" title="Atraso sobre el tiempo de ejecución y variación de las últimas cuatro semanas"><strong>% atraso</strong><small>Tendencia<br>4 sem.</small></span><span class="cq-control-head-finish" title="Fecha estimada a ritmo programado; proyectada al ritmo de los últimos 28 días"><strong class="cq-finish-label-wide">Fecha de<br>finalización</strong><strong class="cq-finish-label-compact">Fecha fin</strong><small>Estimada<br>Proyectada</small></span><span class="cq-control-head-avance">Avance</span><span class="cq-control-head-retirado">Conforme retirado</span><span class="cq-control-head-diff" title="Diferencia: avance menos Conforme retirado, en puntos porcentuales">Dif. (pp)</span></div>`+body.innerHTML;
   body.querySelectorAll('[data-delay-index]').forEach(btn=>btn.onclick=()=>{
     const r=visible[Number(btn.dataset.delayIndex)],ob=obrasConfig.find(o=>String(o.id)===r?.id);
     if(!ob){alert('La obra no está en el listado local. Recargá Avances.');return;}
@@ -6911,13 +7043,13 @@ async function cqPublishAtrasos(){
       const conf=cs.data(),meta=conf.obras,cons=Array.isArray(conf.constructores)?conf.constructores:[];
       const old=prior.exists()&&Array.isArray(prior.data()?.rows)?prior.data().rows:[];
       const oldMap=new Map(old.map(x=>[String(x.id),x]));
-      const rows=[],verify=[];
+      const rows=[],verify=[],calculationDay=cqCertToday();
       for(const o of meta){
         const id=String(o.id),prev=oldMap.get(id);
         const baseline=cqRemoteObraBaselines.has(o.id)?cqRemoteObraBaselines.get(o.id):undefined;
-        const check=force||full||requested.has(id)||!prev||!Object.prototype.hasOwnProperty.call(prev,'firstCertDate')||!Object.prototype.hasOwnProperty.call(prev,'lastCertDate')||!Object.prototype.hasOwnProperty.call(prev,'conformePct')||!Object.prototype.hasOwnProperty.call(prev,'diferenciaConformePesos')||prev.avanceFisicoVersion!==1||prev.scheduleVersion!==1||prev.atrasoCalendarioVersion===2||(cqIsLegacy(o)&&!prev.finished&&prev.legacyDelayVersion!==1);
+        const check=force||full||requested.has(id)||!prev||!Object.prototype.hasOwnProperty.call(prev,'firstCertDate')||!Object.prototype.hasOwnProperty.call(prev,'lastCertDate')||!Object.prototype.hasOwnProperty.call(prev,'conformePct')||!Object.prototype.hasOwnProperty.call(prev,'diferenciaConformePesos')||prev.avanceFisicoVersion!==1||prev.scheduleVersion!==1||prev.atrasoCalendarioVersion===2||prev.trendVersion!==CQ_TREND_VERSION||(!prev.finished&&prev.trendAsOf!==calculationDay)||(cqIsLegacy(o)&&!prev.finished&&prev.legacyDelayVersion!==1);
         if(!check&&prev){rows.push(prev);continue;}
-        const candidate=!force&&prev&&baseline!==undefined?cqAtrasoRecord(o,baseline,cons,prev):null;
+        const candidate=!force&&prev&&baseline!==undefined?cqAtrasoRecord(o,baseline,cons,prev,calculationDay):null;
         if(!force&&prev&&candidate&&cqSame(candidate,prev)){rows.push(prev);continue;}
         // Confirmar únicamente las obras nuevas/cambiadas, o todas al pulsar Actualizar.
         verify.push(o);
@@ -6926,7 +7058,7 @@ async function cqPublishAtrasos(){
       for(let i=0;i<verify.length;i+=6){
         const batch=verify.slice(i,i+6);
         const snaps=await Promise.all(batch.map(o=>tr.get(window._doc(window._db,'obras',o.id))));
-        snaps.forEach((snap,j)=>rows.push(cqAtrasoRecord(batch[j],snap.exists()?snap.data():null,cons,oldMap.get(String(batch[j].id)))));
+        snaps.forEach((snap,j)=>rows.push(cqAtrasoRecord(batch[j],snap.exists()?snap.data():null,cons,oldMap.get(String(batch[j].id)),calculationDay)));
       }
       for(let i=0;i<rows.length;i++){const r=rows[i];rows[i]=cqApplyScheduleRow(cqIsLegacy(r)&&!r.finished&&r.legacyDelayVersion===1?{...r,legacyFinStartMonth:cqLegacyFinMonth(r.id,r.code,r)}:r);}
       rows.sort((a,b)=>a.id.localeCompare(b.id));
@@ -15573,6 +15705,50 @@ html.cq-employee-readonly-avances #view-gantt #cqgt-edit{display:none!important}
   #view-atrasos #cq-delay-rows .cq-control-head-work,#view-atrasos #cq-delay-rows > .cq-control-table-row > .cq-control-work{position:sticky;left:0;z-index:2;box-shadow:2px 0 3px #134c3614;}
   #view-atrasos #cq-delay-rows > .cq-control-table-row > .cq-control-work{background:#fff;}
 }
+</style>
+
+<style id="cq-control-obras-tendencia-proyeccion-v1">
+/* Tendencia y proyección en sus celdas existentes, sin agregar columnas. */
+#view-atrasos{--cq-control-cols:minmax(0,1.10fr) minmax(0,.84fr) minmax(0,.85fr) minmax(0,1.07fr) minmax(0,1.27fr) minmax(0,.83fr) minmax(0,1.00fr) minmax(0,1.44fr)}
+#view-atrasos #cq-delay-rows .cq-control-head-relativo{flex-direction:column;gap:2px;text-align:center;line-height:1.12;justify-content:center}
+#view-atrasos #cq-delay-rows .cq-control-head-relativo small{display:block;font-size:.78em;font-weight:650;color:#527763;text-transform:none;line-height:1.12;text-align:center}
+#view-atrasos #cq-delay-rows > .cq-control-table-row > .cq-relative{flex-direction:column;gap:4px;padding:5px 2px;justify-content:center}
+#view-atrasos .cq-trend-pct{font-size:1.05em;font-weight:850;line-height:1.13;white-space:nowrap}
+#view-atrasos .cq-trend-value{display:block;width:100%;max-width:100%;box-sizing:border-box;padding:3px 1px;border-radius:4px;text-align:center;line-height:1.14;white-space:nowrap;font-size:.74em;font-weight:800;letter-spacing:-.025em}
+#view-atrasos .cq-trend-value.up,#view-atrasos .cq-trend-key.up{background:#fbe1e3;color:#a92f3e}
+#view-atrasos .cq-trend-value.down,#view-atrasos .cq-trend-key.down{background:#d8f0e2;color:#176b4c}
+#view-atrasos .cq-trend-value.flat,#view-atrasos .cq-trend-key.flat{background:#e8edf0;color:#52636c}
+#view-atrasos .cq-trend-value.none{background:#eaeef0;color:#63736b}
+#view-atrasos .cq-trend-label{font-size:.72em;font-weight:700;line-height:1.12;text-align:center;max-width:100%;overflow-wrap:normal;letter-spacing:-.015em}
+#view-atrasos .cq-trend-label.up,#view-atrasos .cq-finish-projected.up{color:#a92f3e}
+#view-atrasos .cq-trend-label.down,#view-atrasos .cq-finish-projected.down{color:#176b4c}
+#view-atrasos .cq-trend-label.flat,#view-atrasos .cq-finish-projected.flat{color:#52636c}
+#view-atrasos .cq-trend-label.none,#view-atrasos .cq-finish-projected.none{color:#6c7d74}
+#view-atrasos #cq-delay-rows > .cq-control-table-row > .cq-control-finish{padding:4px 2px;gap:4px;justify-content:center}
+#view-atrasos .cq-finish-estimate,#view-atrasos .cq-finish-projected{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;width:100%;min-width:0;max-width:100%;box-sizing:border-box;line-height:1.12}
+#view-atrasos .cq-finish-projected{border-top:1px solid #bfd8ca;padding-top:4px}
+#view-atrasos .cq-finish-caption,#view-atrasos .cq-finish-delta{font-size:.72em;font-weight:700;text-align:center;max-width:100%;line-height:1.1;overflow-wrap:normal}
+#view-atrasos .cq-finish-estimate .cq-finish-caption{color:#607e70}
+#view-atrasos .cq-finish-projected .cq-control-finish-date{font-size:.95em}
+#view-atrasos .cq-finish-projected .cq-control-finish-date:not(:only-child){max-width:100%;white-space:normal;overflow-wrap:normal}
+#view-atrasos .cq-trend-legend{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-top:8px;font-size:12px;color:#496c5c;text-align:center}
+#view-atrasos .cq-trend-legend strong,#view-atrasos .cq-trend-legend small{flex-basis:100%}
+#view-atrasos .cq-trend-legend small{font-size:11px;color:#657a70;line-height:1.35}
+#view-atrasos .cq-trend-key{padding:5px 7px;border-radius:6px;font-size:11px;font-weight:750}
+@media(max-width:700px){
+  #view-atrasos{--cq-control-cols:minmax(0,1.00fr) minmax(0,.79fr) minmax(0,.80fr) minmax(0,1.07fr) minmax(0,1.21fr) minmax(0,.80fr) minmax(0,.93fr) minmax(0,1.40fr)}
+  #view-atrasos #cq-delay-rows > .cq-control-table-row{min-height:65px}
+  #view-atrasos #cq-delay-rows > .cq-control-table-row > .cq-relative{gap:3px;padding-inline:1px}
+  #view-atrasos #cq-delay-rows .cq-trend-value{font-size:clamp(7.5px,1.95vw,10px)}
+  #view-atrasos #cq-delay-rows .cq-trend-label{font-size:clamp(7.2px,1.87vw,10px)}
+  #view-atrasos #cq-delay-rows .cq-finish-caption,#view-atrasos #cq-delay-rows .cq-finish-delta{font-size:clamp(7.5px,1.9vw,10px)}
+  #view-atrasos #cq-delay-rows > .cq-control-table-row > .cq-control-finish{padding-inline:1px;gap:3px}
+  #view-atrasos #cq-delay-rows .cq-finish-projected{padding-top:3px}
+  #view-atrasos #cq-delay-rows .cq-control-head-relativo small{font-size:clamp(7px,1.8vw,10px)}
+  #view-atrasos .cq-trend-legend{font-size:11px;gap:4px}
+  #view-atrasos .cq-trend-key{font-size:10px;padding:4px 5px}
+}
+@media(max-width:375px){#view-atrasos #cq-delay-rows .cq-trend-unit{display:none}}
 </style>
 
 </body>
