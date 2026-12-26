@@ -2826,7 +2826,7 @@ window.cqRevealInitialScreen=function(){
   <div class="hint">Mantené presionada una tarjeta de constructor u obra (desde sus pantallas habituales) para marcarla como terminada. Desde acá podés reabrirla cuando quieras.</div>
   <div id="cq-fix-cert-panel" hidden style="margin:10px 0;padding:12px;border:1px solid #d6e2d9;background:#fff;border-radius:10px">
     <button type="button" class="btn btn-secondary" id="cq-fix-cert-button" onclick="cqFixCertDates()">🗓 Corregir fechas 12.93 y 13.93</button>
-    <p style="font-size:11px;color:#587064;margin:6px 0 0" id="cq-fix-cert-status" role="status">Certificado N° 1: 30/01/2026 en ambas obras. Solo fecha, sin modificar importes.</p>
+    <p style="font-size:11px;color:#587064;margin:6px 0 0" id="cq-fix-cert-status" role="status">Certificado N° 1: 30/01/2026 en ambas obras. Solo fecha, sin modificar importes. También disponible desde Modificar en cada certificado N° 1.</p>
   </div>
   <div class="section-title"><span>Constructores terminados</span></div>
   <div class="home-grid" id="terminados-constructores-grid"></div>
@@ -6333,6 +6333,12 @@ function generarCertificado(){
 }
 function editarCertificado(id){
   const cert=getCertificados().find(c=>c.id===id); if(!cert) return;
+  // Las dos primeras certificaciones tienen una corrección exclusivamente fechada.
+  // No pasar por el editor financiero, que vuelve a validar el saldo y redondea el monto.
+  const code=CQ_FIX_CERT_CODES.find(c=>cqFixCertCode(currentObra(),c));
+  if(code&&Number(cert.num)===1&&cqFixCertDate(cert.fecha)!==CQ_FIX_CERT_TO){
+    return void cqFixCertDates(code,cert.id);
+  }
   const val=prompt('Editar monto del certificado #'+cert.num+':', Math.round(cert.monto).toString());
   if(val===null) return;
   const monto=parseFloat(String(val).replace(/[^0-9.,-]/g,'').replace(/\./g,'').replace(',', '.'));
@@ -8393,6 +8399,8 @@ function cqFixCertCode(o,code){
 }
 function cqFixCertDate(value){
   const raw=String(value??'').trim();
+  if(/^20[./-]0?6$/.test(raw))return CQ_FIX_CERT_FROM;
+  if(/^30[./-]0?1$/.test(raw))return CQ_FIX_CERT_TO;
   return cqCertCivilDate(raw)||(/^\d{1,2}[./-]\d{1,2}[./-]26$/.test(raw)?cqCertCivilDate(raw.slice(0,-2)+'2026'):null);
 }
 function cqFixCertPlan(raw,code){
@@ -8403,8 +8411,7 @@ function cqFixCertPlan(raw,code){
   const orig=cqFixCertDate(first[0].fecha);
   if(orig!==CQ_FIX_CERT_FROM&&orig!==CQ_FIX_CERT_TO)
     throw new Error(code+': fecha del certificado 1 distinta de la esperada (20/06/2026). Revisá '+String(first[0].fecha||'sin fecha')+'.');
-  if(certs.some(c=>!cqFixCertDate(c?.fecha)||cqFixCertDate(c.fecha)<CQ_FIX_CERT_TO))
-    throw new Error(code+': hay otra certificación anterior al 30/01/2026 o una fecha inválida. Revisá el historial.');
+  // No revalidar otras certificaciones: sus fechas e importes no forman parte de la corrección.
   return {certificados:certs.map(c=>c===first[0]?{...c,fecha:CQ_FIX_CERT_TO}:c),
     certId:first[0].id,changed:String(first[0].fecha)!==CQ_FIX_CERT_TO};
 }
@@ -8417,12 +8424,15 @@ function cqFixCertShow(){
   el.hidden=!cqFixCertAdmin()||cqFixCertComplete;
   btn.disabled=cqFixCertBusy;
 }
-async function cqFixCertDates(){
-  if(cqFixCertBusy||cqFixCertComplete)return;
+async function cqFixCertDates(onlyCode=null,expectedCertId=null){
+  const requested=onlyCode===null?[...CQ_FIX_CERT_CODES]:CQ_FIX_CERT_CODES.filter(code=>code===onlyCode);
+  if(!requested.length){alert('La obra no está incluida en esta corrección.');return;}
+  if(cqFixCertBusy||(!onlyCode&&cqFixCertComplete))return;
   if(!cqFixCertAdmin()){alert('Ingresá desde Inicio con una cuenta de Gerencia autorizada.');return;}
   if(!cqFirebaseWriteAllowed()||!window._runTransaction||!window._getDocServer){alert('Esperá que Firebase quede ON. Esta corrección requiere conexión real.');return;}
   if(cqFixCertPending()){alert('Todavía hay modificaciones pendientes. Esperá a que se confirmen y volvé a intentar.');return;}
-  if(!confirm('Corregir solamente la fecha del certificado N° 1 de las obras 12.93 y 13.93 a 30/01/2026.\n\nNo se modifican montos, notas, detalle, avance ni estados de obra.\n\n¿Confirmás?'))return;
+  const targetsText=requested.join(' y ');
+  if(!confirm('Corregir solamente la fecha del certificado N° 1 de '+targetsText+' a 30/01/2026.\n\nNo se modifican montos, notas, detalle, avance ni estados de obra.\n\n¿Confirmás?'))return;
   const uid=window._auth.currentUser.uid;
   cqFixCertBusy=true;cqFixCertShow();
   const status=document.getElementById('cq-fix-cert-status');
@@ -8433,28 +8443,29 @@ async function cqFixCertDates(){
       if(!cqFixCertAdmin()||window._auth.currentUser?.uid!==uid||!cqFirebaseWriteAllowed()||cqFixCertPending())throw new Error('La sesión o las condiciones de guardado cambiaron.');
       const cfg=await tr.get(window._doc(window._db,'config','mano_obra_multiobra'));
       if(!cfg.exists()||!Array.isArray(cfg.data()?.obras))throw new Error('No se pudo verificar el listado de obras.');
-      const conf=cfg.data(),targets=CQ_FIX_CERT_CODES.map(code=>{
+      const conf=cfg.data(),targets=requested.map(code=>{
         const matches=conf.obras.filter(o=>cqFixCertCode(o,code));
         if(matches.length!==1||!matches[0].id)throw new Error(code+': obra no identificada de forma única.');
         const m=matches[0];
-        if(!m.terminado&&!conf.constructores?.some(c=>String(c.id)===String(m.constructorId)&&c.terminado))
-          throw new Error(code+': no está archivada. No se modificó.');
+        // La corrección se autoriza por código e ID del certificado, no por su estado
+        // de archivado; puede haberse reabierto para acceder al listado.
         return {code,meta:m,ref:window._doc(window._db,'obras',m.id)};
       });
-      if(targets[0].meta.id===targets[1].meta.id)throw new Error('Las obras no son distintas.');
+      if(new Set(targets.map(t=>String(t.meta.id))).size!==targets.length)throw new Error('Las obras no son distintas.');
       // Todas las lecturas y controles antes de la primera escritura.
       const snaps=await Promise.all(targets.map(t=>tr.get(t.ref)));
       const rows=targets.map((t,i)=>{
         if(!snaps[i].exists())throw new Error(t.code+': documento de obra inexistente.');
-        const raw=snaps[i].data();
-        return {...t,...cqFixCertPlan(raw,t.code)};
+        const raw=snaps[i].data(),plan=cqFixCertPlan(raw,t.code);
+        if(expectedCertId!==null&&String(plan.certId)!==String(expectedCertId))throw new Error(t.code+': cambió el certificado seleccionado. Recargá la obra antes de continuar.');
+        return {...t,...plan};
       });
       if(!cqFixCertAdmin()||window._auth.currentUser?.uid!==uid||!cqFirebaseWriteAllowed()||cqFixCertPending())throw new Error('La sesión o las condiciones de guardado cambiaron.');
       rows.forEach(r=>{if(r.changed)tr.update(r.ref,{certificados:r.certificados});});
       return rows.map(({code,meta,certId,changed})=>({code,id:meta.id,certId,changed}));
     });
     committed=true;
-    if(status)status.textContent='Guardado. Confirmando las dos fechas desde el servidor…';
+    if(status)status.textContent='Guardado. Confirmando '+targetsText+' desde el servidor…';
     const fresh=await Promise.all(result.map(async r=>{
       const snap=await window._getDocServer(window._doc(window._db,'obras',r.id));
       if(!snap.exists())throw new Error(r.code+': no se pudo releer la obra.');
@@ -8477,12 +8488,12 @@ async function cqFixCertDates(){
       _cqRemoteLoadedObras.add(r.id);
       cqScheduleAtrasosPublish(r.id,true);
     }
-    cqFixCertComplete=true;
+    if(!onlyCode)cqFixCertComplete=true;
     markSaved();
-    alert('Fechas verificadas en Firebase:\n12.93: 30/01/2026\n13.93: 30/01/2026\n\nÚnicamente la fecha del certificado N° 1. Volvé a Productividad para ver los datos actualizados.');
+    alert('Fecha(s) verificada(s) en Firebase:\n'+fresh.map(r=>r.code+': 30/01/2026').join('\n')+'\n\nÚnicamente la fecha del certificado N° 1. Volvé a Productividad para ver los datos actualizados.');
     cqRefreshVisibleAfterRemote('');
   }catch(e){
-    const msg=committed?'La transacción fue confirmada, pero no se pudo completar la verificación o actualización local. Recargá la app antes de volver a editar. '+String(e?.message||e):'No se confirmó la corrección de las dos obras. '+String(e?.message||e);
+    const msg=committed?'La transacción fue confirmada, pero no se pudo completar la verificación o actualización local. Recargá la app antes de volver a editar. '+String(e?.message||e):'No se confirmó la corrección de '+targetsText+'. '+String(e?.message||e);
     if(status)status.textContent=msg;
     alert(msg);
   }finally{cqFixCertBusy=false;cqFixCertShow();}
