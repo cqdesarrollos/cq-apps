@@ -13054,7 +13054,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
   };
   try{renderSemaforoPresupuesto=window.renderSemaforoPresupuesto;}catch(e){}
 
-  // Comparación de subrubros: porcentajes relativos a la primera obra visible.
+  // Comparación de subrubros: referencia automática (primera obra) o manual, compartida con el gráfico.
   const cqSubreportEsc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const cqSubreportVariation={
     calc(value,base){const v=Number(value),b=Number(base);if(!Number.isFinite(v)||!Number.isFinite(b)||b<=0)return null;const p=(v-b)/b*100;return Number.isFinite(p)?p:null;},
@@ -13063,11 +13063,37 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     kind(p){const n=this.rounded(p);return n===null?'no-base':n>0?'higher':n<0?'lower':'same';}
   };
   window.cqReporteSubrubroVariacion=cqSubreportVariation;
+  let cqSubreportManualBase='';
+  function cqSubreportBaseInfo(obras){
+    const idx=cqSubreportManualBase?obras.findIndex(o=>String(o.id)===cqSubreportManualBase):-1;
+    if(idx<0)cqSubreportManualBase='';
+    const index=idx<0?0:idx;
+    return {obra:obras[index],index,manual:idx>=0};
+  }
+  function cqSubreportBaseControl(obras,id){
+    if(!obras.length)return '';
+    const info=cqSubreportBaseInfo(obras),first=obras[0],name=o=>cqSubreportEsc(o.short||o.label);
+    return `<label class="cq-subref-picker" for="${id}"><span>Obra de referencia</span><select id="${id}" onchange="cqSetSubreportBase(this.value)" aria-label="Obra de referencia"><option value="" ${info.manual?'':'selected'}>Automática · ${name(first)} (primera)</option>${obras.map(o=>`<option value="${cqSubreportEsc(o.id)}" ${info.manual&&String(o.id)===cqSubreportManualBase?'selected':''}>${name(o)}</option>`).join('')}</select></label>`;
+  }
+  window.cqReporteSubrubroReferencia={get:cqSubreportBaseInfo,control:cqSubreportBaseControl};
+  window.cqSetSubreportBase=function(id){
+    const obras=repSelectedObras(),value=String(id??'');
+    cqSubreportManualBase=obras.some(o=>String(o.id)===value)?value:'';
+    // No alterar la selección ni el orden de obras, ni el desplazamiento lateral.
+    const el=document.getElementById('reporte-proveedores');
+    const getScroll=sel=>el?.querySelector(sel)?.scrollLeft||0;
+    const sels=['.cq-full-table-wrap','.cq-subtrend-chart-wrap'],scrolls=sels.map(getScroll);
+    const focused=document.activeElement,focusId=focused?.id,focusObra=focused?.classList?.contains('cq-subref-column')?focused.dataset.obra:null;
+    window.renderRankingProveedores();
+    sels.forEach((sel,i)=>{const n=el?.querySelector(sel);if(n)n.scrollLeft=scrolls[i];});
+    if(focusId)document.getElementById(focusId)?.focus({preventScroll:true});
+    else if(focusObra!==null)Array.from(el?.querySelectorAll('.cq-subref-column')||[]).find(n=>n.dataset.obra===focusObra)?.focus({preventScroll:true});
+  };
   window.renderRankingProveedores=function(){
     const el=document.getElementById('reporte-proveedores');if(!el)return;
-    const gastos=repAdvancedGastos(true),obras=repSelectedObras();
+    const gastos=repAdvancedGastos(true),obras=repSelectedObras(),refInfo=cqSubreportBaseInfo(obras);
     if(!gastos.length||!obras.length){el.innerHTML='<div class="rep-empty">Sin datos para los filtros seleccionados.</div>';return;}
-    const base=obras[0],baseName=base.short||base.label,bySub=new Map(),totObra=new Map(obras.map(o=>[o.id,0]));let grand=0;
+    const base=refInfo.obra,baseIndex=refInfo.index,baseName=base.short||base.label,bySub=new Map(),totObra=new Map(obras.map(o=>[o.id,0]));let grand=0;
     gastos.forEach(g=>{
       if(!totObra.has(g.obraId))return;
       const label=reporteSubrubroVisible(g.subrubro||g.concepto||'Sin subrubro'),key=reporteSubrubroKey(label),val=Number(repUSD(g))||0;
@@ -13078,16 +13104,16 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     const rows=[...bySub.values()].sort((a,b)=>b.total-a.total);
     const badge=(v,baseValue,i,hasValue)=>{
       const p=cqSubreportVariation.calc(v,baseValue);
-      if(i===0)return '<span class="cq-subdelta '+(p===null?'no-base':'reference')+'" title="'+(p===null?'Sin importe positivo en la obra de referencia':'Obra de referencia')+'">'+(p===null?'Sin base':'Base')+'</span>';
+      if(i===baseIndex)return '<span class="cq-subdelta '+(p===null?'no-base':'reference')+'" title="'+(p===null?'Sin importe positivo en la obra de referencia':'Obra de referencia')+'">'+(p===null?'Sin base':'Base')+'</span>';
       const note=p===null?'No se puede calcular sin un gasto positivo en la obra de referencia':(!hasValue?'Sin gasto registrado con los filtros activos. ':'')+'Variación respecto de '+baseName;
       return '<span class="cq-subdelta '+cqSubreportVariation.kind(p)+'" title="'+cqSubreportEsc(note)+'">'+cqSubreportEsc(cqSubreportVariation.format(p))+'</span>';
     };
     const cell=(amounts,o,i,total=false)=>{
       const has=amounts.has(o.id),v=amounts.get(o.id)||0,b=amounts.get(base.id)||0;
-      return '<td class="r money cq-subcompare-cell'+(i===0?' cq-subcompare-base':'')+'"><span class="cq-subcompare-amount">'+(total||has?cqSubreportEsc(fmt(v,'usd')):'—')+'</span>'+badge(v,b,i,has)+'</td>';
+      return '<td class="r money cq-subcompare-cell'+(i===baseIndex?' cq-subcompare-base':'')+'"><span class="cq-subcompare-amount">'+(total||has?cqSubreportEsc(fmt(v,'usd')):'—')+'</span>'+badge(v,b,i,has)+'</td>';
     };
     const minWidth=Math.max(620,210+(obras.length*120)+122);
-    el.innerHTML=`<div class="cq-rep-subcompare-note">Comparación de subrubros por obra según los filtros elegidos.<div class="cq-subcompare-ref"><strong>Referencia: ${cqSubreportEsc(baseName)}</strong><span>· Primera obra de la izquierda</span></div></div><div class="cq-full-table-wrap"><table class="cq-clean-table cq-subcompare-table" style="min-width:${minWidth}px"><thead><tr><th style="width:210px">Subrubro</th>${obras.map((o,i)=>`<th class="r${i===0?' cq-subcompare-base':''}">${cqSubreportEsc(o.short||o.label)}${i===0?'<span class="cq-subcompare-base-label">BASE</span>':''}</th>`).join('')}<th class="r total-col">Total</th></tr></thead><tbody>${rows.map(r=>`<tr><td><span class="obra-name">${cqSubreportEsc(r.sub)}</span></td>${obras.map((o,i)=>cell(r.byObra,o,i)).join('')}<td class="r money total-col">${cqSubreportEsc(fmt(r.total,'usd'))}</td></tr>`).join('')}<tr class="total-row"><td>TOTAL</td>${obras.map((o,i)=>cell(totObra,o,i,true)).join('')}<td class="r money total-col">${cqSubreportEsc(fmt(grand,'usd'))}</td></tr></tbody></table></div><div class="cq-subcompare-help">Verde: menor gasto registrado · Rojo: mayor gasto registrado · Gris: igual o sin base. Un costo menor en una obra en curso no implica un ahorro definitivo.</div>`;
+    el.innerHTML=`<div class="cq-rep-subcompare-note">Comparación de subrubros por obra según los filtros elegidos.<div class="cq-subcompare-ref"><div><strong>Referencia: ${cqSubreportEsc(baseName)}</strong> <span>· ${refInfo.manual?'Elegida':'Automática'}</span></div>${cqSubreportBaseControl(obras,'cq-subcompare-base-select')}</div></div><div class="cq-full-table-wrap"><table class="cq-clean-table cq-subcompare-table" style="min-width:${minWidth}px"><thead><tr><th style="width:210px">Subrubro</th>${obras.map((o,i)=>`<th class="r${i===baseIndex?' cq-subcompare-base':''}"><button type="button" class="cq-subref-column" data-obra="${cqSubreportEsc(o.id)}" onclick="cqSetSubreportBase(this.dataset.obra)" aria-label="${cqSubreportEsc((i===baseIndex?'Obra de referencia: ':'Usar como referencia: ')+(o.short||o.label))}" aria-pressed="${i===baseIndex}" title="${i===baseIndex?'Obra de referencia':'Usar como referencia'}"><span>${cqSubreportEsc(o.short||o.label)}</span><span class="cq-subref-star" aria-hidden="true">${i===baseIndex?'★':'☆'}</span></button>${i===baseIndex?'<span class="cq-subcompare-base-label">BASE</span>':''}</th>`).join('')}<th class="r total-col">Total</th></tr></thead><tbody>${rows.map(r=>`<tr><td><span class="obra-name">${cqSubreportEsc(r.sub)}</span></td>${obras.map((o,i)=>cell(r.byObra,o,i)).join('')}<td class="r money total-col">${cqSubreportEsc(fmt(r.total,'usd'))}</td></tr>`).join('')}<tr class="total-row"><td>TOTAL</td>${obras.map((o,i)=>cell(totObra,o,i,true)).join('')}<td class="r money total-col">${cqSubreportEsc(fmt(grand,'usd'))}</td></tr></tbody></table></div><div class="cq-subcompare-help">Verde: menor gasto registrado · Rojo: mayor gasto registrado · Gris: igual o sin base. Un costo menor en una obra en curso no implica un ahorro definitivo.</div>`;
   };
   try{renderRankingProveedores=window.renderRankingProveedores;}catch(e){}
 
@@ -14931,8 +14957,8 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     const {gastos,obras}=source();if(!gastos.length||!obras.length)return;
     const opts=options(gastos);if(!opts.length)return;const selected=selectedValid(opts);
     const shell=document.createElement('div');shell.className='cq-subtrend-shell';shell.dataset.version='2';
-    const mode=chartMode(),baseName=obras[0].short||obras[0].label;
-    shell.innerHTML=`<div class="cq-subtrend-toolbar"><div><div class="cq-subtrend-title">Evolución por subrubro</div><div class="cq-subtrend-sub">Seleccioná uno o varios conceptos y compará su evolución entre las obras.</div></div><div class="cq-subtrend-fields"><div class="cq-subtrend-field"><label>Subrubros a graficar</label><div class="cq-subtrend-multi"><button type="button" class="cq-subtrend-multi-btn" onclick="cqSubtrendToggleMenu(event)"><span id="cq-subtrend-summary">${esc(summaryText(selected,opts))}</span><span class="arrow">▾</span></button><div class="cq-subtrend-menu" id="cq-subtrend-menu"><div class="cq-subtrend-menu-actions"><button type="button" onclick="cqSubtrendSetAll(true)">Todos</button><button type="button" onclick="cqSubtrendSetAll(false)">Limpiar</button></div>${opts.map(o=>`<label class="cq-subtrend-option"><input type="checkbox" value="${esc(o.key)}" ${selected.includes(o.key)?'checked':''} onchange="cqSubtrendToggleKey(this.value,this.checked)"><span>${esc(o.label)}</span></label>`).join('')}</div></div></div><div class="cq-subtrend-field cq-subtrend-mode-field"><label for="cq-subtrend-view-mode">Vista del gráfico</label><select id="cq-subtrend-view-mode" onchange="cqSubtrendSetViewMode(this.value)"><option value="usd" ${mode==='usd'?'selected':''}>Importe en U$S</option><option value="pct" ${mode==='pct'?'selected':''}>Variación porcentual (%)</option><option value="both" ${mode==='both'?'selected':''}>Importe en U$S + variación (%)</option></select></div></div></div><div class="cq-subtrend-ref">Referencia: <strong>${esc(baseName)}</strong> · Primera obra de la izquierda</div><div id="cq-subtrend-legend" class="cq-subtrend-legend"></div><div id="cq-subtrend-chart"></div><div id="cq-subtrend-detail" class="cq-subtrend-detail" hidden aria-live="polite"></div><div id="cq-subtrend-hint" class="cq-subtrend-footer"></div>`;
+    const mode=chartMode(),refInfo=window.cqReporteSubrubroReferencia.get(obras),baseName=refInfo.obra.short||refInfo.obra.label;
+    shell.innerHTML=`<div class="cq-subtrend-toolbar"><div><div class="cq-subtrend-title">Evolución por subrubro</div><div class="cq-subtrend-sub">Seleccioná uno o varios conceptos y compará su evolución entre las obras.</div></div><div class="cq-subtrend-fields"><div class="cq-subtrend-field"><label>Subrubros a graficar</label><div class="cq-subtrend-multi"><button type="button" class="cq-subtrend-multi-btn" onclick="cqSubtrendToggleMenu(event)"><span id="cq-subtrend-summary">${esc(summaryText(selected,opts))}</span><span class="arrow">▾</span></button><div class="cq-subtrend-menu" id="cq-subtrend-menu"><div class="cq-subtrend-menu-actions"><button type="button" onclick="cqSubtrendSetAll(true)">Todos</button><button type="button" onclick="cqSubtrendSetAll(false)">Limpiar</button></div>${opts.map(o=>`<label class="cq-subtrend-option"><input type="checkbox" value="${esc(o.key)}" ${selected.includes(o.key)?'checked':''} onchange="cqSubtrendToggleKey(this.value,this.checked)"><span>${esc(o.label)}</span></label>`).join('')}</div></div></div><div class="cq-subtrend-field cq-subtrend-mode-field"><label for="cq-subtrend-view-mode">Vista del gráfico</label><select id="cq-subtrend-view-mode" onchange="cqSubtrendSetViewMode(this.value)"><option value="usd" ${mode==='usd'?'selected':''}>Importe en U$S</option><option value="pct" ${mode==='pct'?'selected':''}>Variación porcentual (%)</option><option value="both" ${mode==='both'?'selected':''}>Importe en U$S + variación (%)</option></select></div></div></div><div class="cq-subtrend-ref"><div>Referencia: <strong>${esc(baseName)}</strong> · ${refInfo.manual?'Elegida':'Automática'}</div>${window.cqReporteSubrubroReferencia.control(obras,'cq-subtrend-base-select')}</div><div id="cq-subtrend-legend" class="cq-subtrend-legend"></div><div id="cq-subtrend-chart"></div><div id="cq-subtrend-detail" class="cq-subtrend-detail" hidden aria-live="polite"></div><div id="cq-subtrend-hint" class="cq-subtrend-footer"></div>`;
     el.insertBefore(shell,el.firstChild);renderChartV2();
   }
   function renderChartV2(){
@@ -14944,12 +14970,12 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     const sum=document.getElementById('cq-subtrend-summary');if(sum)sum.textContent=summaryText(sel,opts);
     document.querySelectorAll('#cq-subtrend-menu input[type="checkbox"]').forEach(cb=>cb.checked=sel.includes(cb.value));
     if(!sel.length||!obras.length){if(legend)legend.innerHTML='';if(hint)hint.textContent='';box.innerHTML='<div class="cq-subtrend-empty">Seleccioná al menos un subrubro para graficar.</div>';return;}
-    const baseName=obras[0].short||obras[0].label;
+    const refInfo=window.cqReporteSubrubroReferencia.get(obras),baseObra=refInfo.obra,baseIndex=refInfo.index,baseName=baseObra.short||baseObra.label;
     // Acumulación única; mismos filtros y claves normalizadas que la tabla.
     const byKey=new Map();
     gastos.forEach(g=>{const k=skey(slabel(g.subrubro||g.concepto||'Sin subrubro'));if(!byKey.has(k))byKey.set(k,new Map());const totals=byKey.get(k);totals.set(g.obraId,(totals.get(g.obraId)||0)+susd(g));});
     const series=sel.map((k,i)=>{
-      const op=opts.find(o=>o.key===k)||{label:k},totals=byKey.get(k)||new Map(),base=totals.get(obras[0].id)||0;
+      const op=opts.find(o=>o.key===k)||{label:k},totals=byKey.get(k)||new Map(),base=totals.get(baseObra.id)||0;
       const vals=obras.map(o=>{const value=totals.get(o.id)||0;return{obra:o,value,pct:V.calc(value,base)};});
       return{key:k,label:op.label,color:COLORS[i%COLORS.length],vals,hasBase:V.calc(base,base)!==null,total:vals.reduce((a,d)=>a+d.value,0)};
     });
@@ -14978,7 +15004,8 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
       grid+=`<line x1="${m.l}" y1="${yy}" x2="${W-m.r}" y2="${yy}" stroke="${pctMode&&Math.abs(v)<1e-9?'#90B1A0':'#E7EFEA'}" stroke-width="${pctMode&&Math.abs(v)<1e-9?1.5:1}" ${pctMode&&Math.abs(v)<1e-9?'stroke-dasharray="5 4"':''}/><text x="${m.l-10}" y="${yy+4}" text-anchor="end" font-size="${tablet?13:10.5}" font-family="Space Grotesk, sans-serif" fill="#84988E">${esc(axis)}</text>`;
     }
     if(!pctMode&&low<0&&high>0)grid+=`<line x1="${m.l}" x2="${W-m.r}" y1="${y(0)}" y2="${y(0)}" stroke="#AABDB2" stroke-dasharray="4 4"/>`;
-    const xlabels=obras.map((o,i)=>`<line x1="${x(i)}" y1="${m.t+ph}" x2="${x(i)}" y2="${m.t+ph+5}" stroke="#BFCFC6"/><text x="${x(i)}" y="${H-25}" text-anchor="middle" font-size="${tablet?14:12}" font-weight="800" font-family="Space Grotesk, sans-serif" fill="#294B40">${esc(o.short||o.label||'')}</text>${i===0&&showPct?`<text x="${x(i)}" y="${H-11}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#789086">BASE</text>`:''}`).join('');
+    const xlabels=obras.map((o,i)=>`<line x1="${x(i)}" y1="${m.t+ph}" x2="${x(i)}" y2="${m.t+ph+5}" stroke="#BFCFC6"/><text x="${x(i)}" y="${H-25}" text-anchor="middle" font-size="${tablet?14:12}" font-weight="800" font-family="Space Grotesk, sans-serif" fill="${i===baseIndex?'#176B65':'#294B40'}">${esc(o.short||o.label||'')}</text>${i===baseIndex?`<text x="${x(i)}" y="${H-11}" text-anchor="middle" font-size="${tablet?11:9.5}" font-weight="800" fill="#176B65">★ BASE</text>`:''}`).join('');
+    const refGuide=`<rect x="${x(baseIndex)-18}" y="${m.t}" width="36" height="${ph}" rx="5" fill="#E4F2EE" fill-opacity=".65"/><line x1="${x(baseIndex)}" y1="${m.t}" x2="${x(baseIndex)}" y2="${m.t+ph}" stroke="#55988B" stroke-dasharray="4 4" stroke-opacity=".7"/>`;
     const points=shown.map((s,si)=>s.vals.map((d,i)=>({...d,si,i,x:x(i),y:y(pctMode?d.pct:d.value)})));
     // Separar las etiquetas en una misma columna (incluido el 0% de todas las series).
     if(labelAll)for(let i=0;i<obras.length;i++){
@@ -14996,7 +15023,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
     const pctColor=p=>({lower:'#168351',higher:'#C64A4A',same:'#789086','no-base':'#789086'}[V.kind(p)]);
     let dots='',labels='';
     shown.forEach((s,si)=>points[si].forEach(p=>{
-      const name=p.obra.short||p.obra.label||'',percent=V.format(p.pct),primary=pctMode?percent:smoney(p.value),secondary=pctMode?smoney(p.value):p.i===0&&p.pct!==null?'Base':percent;
+      const name=p.obra.short||p.obra.label||'',percent=V.format(p.pct),primary=pctMode?percent:smoney(p.value),secondary=pctMode?smoney(p.value):p.i===baseIndex&&p.pct!==null?'Base':percent;
       const title=s.label+' · '+name+': '+smoney(p.value)+(showPct?' · '+percent:'');
       dots+=`<circle class="cq-subtrend-dot" cx="${p.x}" cy="${p.y}" r="5.3" fill="${s.color}" stroke="#fff" stroke-width="2.7" tabindex="0" role="button" data-series="${si}" data-obra="${p.i}" aria-label="${esc(title)}"><title>${esc(title)}</title></circle>`;
       if(labelAll){
@@ -15007,7 +15034,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
       }
     }));
     const title=series.length===1?series[0].label:'Comparación de '+series.length+' subrubros';
-    box.innerHTML=`<div class="cq-subtrend-chart-wrap"><svg class="cq-subtrend-svg cq-subtrend-variation-svg" style="--cq-subtrend-width:${W}px;--cq-subtrend-height:${H}px" viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(title)} por obra"><text x="${m.l}" y="24" font-size="${tablet?15:13.5}" font-weight="900" font-family="Space Grotesk, sans-serif" fill="#173E31">${esc(title)}</text>${grid}${paths}${labels}${dots}${xlabels}</svg></div>`;
+    box.innerHTML=`<div class="cq-subtrend-chart-wrap"><svg class="cq-subtrend-svg cq-subtrend-variation-svg" style="--cq-subtrend-width:${W}px;--cq-subtrend-height:${H}px" viewBox="0 0 ${W} ${H}" role="group" aria-label="${esc(title)} por obra"><text x="${m.l}" y="24" font-size="${tablet?15:13.5}" font-weight="900" font-family="Space Grotesk, sans-serif" fill="#173E31">${esc(title)}</text>${refGuide}${grid}${paths}${labels}${dots}${xlabels}</svg></div>`;
     if(!labelAll&&hint)hint.textContent+=' Tocá un punto para ver el importe y la variación; las etiquetas se ocultan para evitar superposiciones.';
     const readPoint=node=>{
       const s=shown[Number(node.dataset.series)],p=s?.vals[Number(node.dataset.obra)];if(!s||!p||!detail)return;
@@ -18789,3 +18816,20 @@ window.cqRenderProyeccion=function(){if(isActive()&&!busy)render()};
 @media (max-width:650px){#view-reporte .cq-subtrend-fields{flex-basis:100%;width:100%;flex-direction:column;gap:9px}#view-reporte .cq-subtrend-fields .cq-subtrend-field{width:100%!important;flex:none}#view-reporte .cq-subtrend-mode-field select{font-size:12px!important}}
 @media (min-width:700px) and (max-width:1400px) and (orientation:landscape){#view-reporte .cq-subtrend-mode-field select{min-height:46px;font-size:13.5px!important}#view-reporte .cq-subtrend-ref,#view-reporte #reporte-proveedores .cq-subcompare-ref{font-size:12.5px}}
 </style>
+
+<style id="cq-subrubro-referencia-elegible">
+#view-reporte #reporte-proveedores .cq-subcompare-ref,#view-reporte #reporte-proveedores .cq-subtrend-ref{display:flex;align-items:center;justify-content:space-between;gap:8px 16px;flex-wrap:wrap;font-size:13px}
+#view-reporte #reporte-proveedores .cq-subtrend-ref{margin:0 12px 10px;padding:8px 10px;background:#EDF5F0;border:1px solid #DCE9E2;border-radius:9px}
+#view-reporte #reporte-proveedores .cq-subref-picker{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12px;font-weight:750;color:#365E51;max-width:100%}
+#view-reporte #reporte-proveedores .cq-subref-picker select{appearance:auto;box-sizing:border-box;min-height:35px;padding:5px 9px;max-width:100%;width:auto;border:1px solid #A8C7BA;border-radius:8px;background:#fff;color:#254F44;font-family:inherit;font-size:13px;font-weight:750}
+#view-reporte #reporte-proveedores .cq-subref-column{display:inline-flex;align-items:center;justify-content:flex-end;gap:5px;min-height:32px;padding:4px 5px;border:1px solid transparent;border-radius:7px;background:transparent;color:inherit;cursor:pointer;font:inherit;white-space:nowrap}
+#view-reporte #reporte-proveedores .cq-subref-star{font-size:17px;line-height:1;color:#63897D}
+#view-reporte #reporte-proveedores .cq-subref-column[aria-pressed="true"]{background:#DDEFE7;border-color:#A5CBBB;color:#225F50}
+#view-reporte #reporte-proveedores .cq-subref-column[aria-pressed="true"] .cq-subref-star{color:#176B65}
+#view-reporte #reporte-proveedores .cq-subref-column:hover,#view-reporte #reporte-proveedores .cq-subref-column:focus-visible{border-color:#55988B;outline:none}
+#view-reporte #reporte-proveedores .cq-subcompare-table .cq-subcompare-base{background:#EDF6F1!important}
+#view-reporte #reporte-proveedores .cq-subcompare-table .cq-subcompare-base-label{color:#176B65}
+@media(max-width:650px){#view-reporte #reporte-proveedores .cq-subref-picker{width:100%}#view-reporte #reporte-proveedores .cq-subref-picker select{min-height:39px;flex:1;min-width:0}}
+@media(min-width:700px) and (max-width:1400px) and (orientation:landscape){#view-reporte #reporte-proveedores .cq-subref-picker,#view-reporte #reporte-proveedores .cq-subref-picker select{font-size:14px}#view-reporte #reporte-proveedores .cq-subref-column{min-height:38px}}
+</style>
+
