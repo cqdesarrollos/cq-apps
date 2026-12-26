@@ -3729,7 +3729,12 @@ function cqEditorIcon(key){
     flame:'<path d="M12 2c1 5 5 7 6 12a6 6 0 0 1-12 0c0-3 2-6 4-8 0 3 2 4 2 4s2-4 0-8z"/>',
     tools:'<path d="M14.5 6.5 17 4a6 6 0 0 0-8 7L3 17l4 4 6-6a6 6 0 0 0 7-8l-2.5 2.5z"/>',
     chevron:'<path d="m9 5 7 7-7 7"/>',
-    plus:'<path d="M12 5v14M5 12h14"/>'
+    plus:'<path d="M12 5v14M5 12h14"/>',
+    calculator:'<rect x="5" y="2" width="14" height="20" rx="2"/><rect x="8" y="5" width="8" height="4" rx="1"/><path d="M8 13h1m3 0h1m3 0h1M8 17h1m3 0h1m3 0h1"/>',
+    trend:'<path d="M3 17l6-6 4 4 8-9m-6 0h6v6"/>',
+    chart:'<path d="M3 3v18h18M8 16v-5m5 5V7m5 9v-9"/>',
+    pencil:'<path d="m16 3 5 5-12 12-6 1 1-6zM13 6l5 5"/>',
+    gear:'<path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>'
   };
   return '<svg class="cq-editor-icon" aria-hidden="true" focusable="false" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'+(shapes[key]||shapes.tools)+'</svg>';
 }
@@ -10402,6 +10407,78 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     const arr=[];repSelectedObras().forEach(o=>{const s=repGetState(o.id);(s.gastos||[]).forEach(g=>{if(isAcopioObra(o.id)&&(g.cat==='mo'||g.cat==='ext'))return;const gsub=reporteSubrubroVisible(g.subrubro||g.concepto||'Sin subrubro');if(!periodMatches(g.fecha,'reporte'))return;if(cat!=='all'&&g.cat!==cat)return;if(sub!=='all'&&reporteSubrubroKey(gsub)!==reporteSubrubroKey(sub))return;arr.push({...g,obraId:o.id,obraLabel:o.label,obraShort:o.short,subrubro:gsub});});});return arr;
   };
 
+
+  // Nuevo resumen visual. Los indicadores y los flujos siguen viniendo de calcularMetricasFinancieras.
+  function cqDashboardHTML(fin,gastos,m,u,openKeys,obra){
+    const esc=escComentario, money=v=>esc(fmt(v,'usd'));
+    const formatNum=v=>Number(v).toLocaleString('es-AR',{maximumFractionDigits:2});
+    const open=key=>openKeys.has(key)?' open':'';
+    const icon=key=>cqEditorIcon(key);
+    const line=(label,value,cls='')=>`<div class="cq-fin-dash-row ${cls}"><span>${esc(label)}</span><strong>${value}</strong></div>`;
+    const metric=(label,value,cls='')=>`<div class="cq-fin-dash-metric ${cls}"><span>${esc(label)}</span><strong>${value}</strong></div>`;
+    const caption=(title,secondary,amountLabel,amount,key)=>`<summary class="cq-fin-dash-summary"><span class="cq-fin-dash-icon">${icon(key)}</span><span class="cq-fin-dash-label"><strong>${esc(title)}</strong><small>${esc(secondary)}</small></span><span class="cq-fin-dash-amount"><small>${esc(amountLabel)}</small><strong>${amount}</strong></span><span class="cq-fin-dash-chevron">${icon('chevron')}</span></summary>`;
+    const panel=(key,tone,title,secondary,amountLabel,amount,glyph,content)=>`<details class="cq-fin-dash-panel" data-cq-summary-key="${key}" data-tone="${tone}"${open(key)}>${caption(title,secondary,amountLabel,amount,glyph)}<div class="cq-fin-dash-content">${content}</div></details>`;
+    const detail=(key,label,value,content)=>`<details class="cq-fin-dash-detail" data-cq-summary-key="${key}"${open(key)}><summary><span>${esc(label)}</span><strong>${value}</strong><span class="cq-fin-dash-chevron">${icon('chevron')}</span></summary><div class="cq-fin-dash-detail-body">${content}</div></details>`;
+    const empty=msg=>`<div class="cq-fin-dash-empty">${esc(msg)}</div>`;
+    const hero=(label,value,tone='')=>`<div class="cq-fin-dash-hero ${tone}"><span>${esc(label)}</span><strong>${value}</strong></div>`;
+    const cuotaRows=rows=>rows.length?rows.map((q,i)=>line(`Cuota ${i+1}${q.unidad?' · Unidad '+q.unidad:''} · ${fmtMesFin(q.mes)}`,money(q.monto))).join(''):empty('Sin cuotas cargadas.');
+    const neto=m.totalIngresos-m.comision;
+    const pactadas=sumCuotasDetalle(fin);
+    const sold=['A','B'].filter(k=>u[k]?.etapa).length;
+    const unit=(k)=>{
+      const x=u[k]||{},q=x.cuotasDetalle||[],ct=q.reduce((a,c)=>a+(Number(c.monto)||0),0),venta=Number(x.venta)||0,com=cqUnitCommission(x);
+      const date=x.fechaVenta?' · '+fmtFechaCortaFin(x.fechaVenta):'';
+      const status=etapaVentaLabel(x.etapa)+date;
+      const ventaMes=venta>0&&x.ventaMes?' · '+fmtMesFin(x.ventaMes):'';
+      return `<article class="cq-fin-dash-unit" data-tone="${k==='A'?'sale-a':'sale-b'}"><div class="cq-fin-dash-unit-head"><span class="cq-fin-dash-icon">${icon('house')}</span><div><strong>Unidad ${k}</strong><small>${esc(status)}</small></div></div><div class="cq-fin-dash-unit-amount"><span>Venta pactada</span><strong>${money(venta+ct)}</strong></div>${line('Venta inicial'+ventaMes,money(venta))}${detail('cuotas-'+k,'Cuotas ('+q.length+')',money(ct),cuotaRows(q))}${line('Comisión pactada · '+formatNum(Number(x.comisionPct)||0)+'%',money(com))}</article>`;
+    };
+    const cuotaLista=m.cuotas||[];
+    const cuotaFallback=!pactadas&&cuotaLista.length>0;
+    const totalCuotas=cuotaFallback?cuotaLista.reduce((t,x)=>t+(Number(x.monto)||0),0):pactadas;
+    const ventaInicial=Number(m.venta)||0;
+    const ventaMes=ventaInicial>0&&m.ventaMes?' · '+fmtMesFin(m.ventaMes):'';
+    const comisionPct=Number(fin.comisionPct)||0;
+    const ventas=`<div class="cq-fin-dash-units">${unit('A')}${unit('B')}</div><div class="cq-fin-dash-totals">${line('Venta inicial total'+ventaMes,money(ventaInicial))}${detail('cuotas-total',cuotaFallback?'Cuotas registradas':'Cuotas totales',money(totalCuotas),cuotaRows(cuotaLista))}${line('Comisión total'+(comisionPct?' · '+formatNum(comisionPct)+'% pactada':''),money(m.comision))}${hero('Ingreso neto de ventas',money(neto))}</div><div id="cq-fin-real-cobros-target"></div>`;
+    const m2=Math.max(0,parseFloat(fin.mts2TotalesProyecto??fin.m2TotalesProyecto??0)||0);
+    const presupuesto=Number(fin.presupuestoObra??fin.presupuesto??0)||0;
+    const m2Label=m2>0?formatNum(m2)+' m²':'—';
+    const costoM2=m2>0?m.costoTotal/m2:null,precioM2=m2>0?neto/m2:null;
+    const costosEntries=Object.entries(m.costosMes||{}).sort((a,b)=>a[0].localeCompare(b[0]));
+    const costos=`<div class="cq-fin-dash-metrics">${metric('Superficie total',esc(m2Label))}${metric('Presupuesto de obra',money(presupuesto))}${metric('Costo por m²',costoM2===null?'—':money(costoM2),'cq-dash-warm')}${metric('Precio neto por m²',precioM2===null?'—':money(precioM2),'cq-dash-green')}</div>${detail('costos-mensuales','Detalle mensual de costos',money(m.costoTotal),costosEntries.length?costosEntries.map(([mes,v])=>line(fmtMesFin(mes),money(v))).join(''):empty('Sin costos con fecha.'))}<div class="cq-fin-dash-note">Costo = costo total / m² · Precio = (ingreso total − comisión) / m².</div>`;
+    const margenPct=m.totalIngresos?m.margen/m.totalIngresos:null;
+    const margenTone=m.margen<0?'cq-dash-negative':'cq-dash-green';
+    const resultado=`<div class="cq-fin-dash-metrics">${metric('Margen estimado',money(m.margen),margenTone)}${metric('Margen %',esc(fmtPctFin(margenPct)),margenTone)}</div>${line('Ingreso neto de ventas',money(neto))}${line('Costo total',money(m.costoTotal))}<div class="cq-fin-dash-note">Margen = venta − costos − comisión · Margen % sobre la venta total.</div>`;
+    const indicador=(key,label,val,txt)=>metric(label,esc(txt),finRuleClass(key,val));
+    const flags=(m.faltanMeses?'<div class="fin-aviso-meses">Asigná el mes al precio inicial y a todas las cuotas para calcular TIR y Payback.</div>':'')+(m.tirMultiple?`<div class="fin-tir-note">Flujo no convencional: existen ${esc(m.tirRoots.length)} TIR posibles. Se muestra la TIR positiva para comparación.</div>`:'');
+    const indicadores=`<div class="cq-fin-dash-indicator-head"><strong>Capital</strong><button type="button" class="cq-fin-dash-action" onclick="openFinRules()">${icon('gear')} Reglas</button></div><div class="cq-fin-dash-metrics">${metric('Capital máximo',money(m.capitalMax),finRuleClass('capitalMax',m.capitalMax))}${indicador('capitalCosto','Capital / costo',m.capitalCosto,fmtPctFin(m.capitalCosto))}</div><h4 class="cq-fin-dash-subheading">Retorno y recuperación</h4><div class="cq-fin-dash-metrics cq-fin-dash-return">${indicador('roe','ROE',m.roe,fmtPctFin(m.roe))}${indicador('tirMensual','TIR mensual',m.tirMensual,fmtPctFin(m.tirMensual))}${indicador('tirAnual','TIR anual',m.tirAnual,fmtPctFin(m.tirAnual))}${indicador('payback',m.paybackUsaCobrosReales?'Payback real':'Payback',m.payback,fmtPaybackFin(m.payback))}</div>${flags}<div class="cq-fin-dash-note">ROE = margen / capital máximo.</div>`;
+    const presCaption=presupuesto?'Pres. '+fmt(presupuesto,'usd'):'Presupuesto sin cargar';
+    const header=`<div class="fin-card fin-card-resumen-unico cq-fin-dashboard" data-obra="${esc(obra)}"><div class="cq-fin-dash-heading"><span>Acumulado de la obra</span></div>`;
+    return header+panel('ventas','ventas','Ventas',sold===0?'Sin unidades vendidas':sold===1?'1 de 2 unidades vendida':'2 unidades vendidas','Venta total',money(m.totalIngresos),'house',ventas)+
+      panel('costos','costos','Costos y valores por m²',presCaption+(m2>0?' · '+m2Label:''),'Costo total',money(m.costoTotal),'calculator',costos)+
+      panel('resultado',m.margen<0?'negativo':'resultado','Resultado económico','Margen '+fmtPctFin(margenPct),'Margen estimado',money(m.margen),'trend',resultado)+
+      panel('indicadores','indicadores','Indicadores financieros',(m.paybackUsaCobrosReales?'Payback real':'Payback')+' · '+fmtPaybackFin(m.payback),'ROE','<span class="cq-fin-dash-rule '+finRuleClass('roe',m.roe)+'">'+esc(fmtPctFin(m.roe))+'</span>','chart',indicadores)+'</div>'+cqLaborDashboardHTML(gastos);
+  }
+  // Mano de obra visible por completo, sin desplegables, con las mismas fuentes de acuerdos y pagos.
+  function cqLaborDashboardHTML(gastos){
+    const esc=escComentario, money=v=>esc(fmt(v,'ars')), icon=key=>cqEditorIcon(key);
+    const a=ensureAcuerdosMO();
+    function entry(name,raw,paid,general=false){
+      const ac=normalizeAcuerdo(raw),style=cqAmoStyle(name,general);
+      return {name,ac,agreed:ac.monto,paid,balance:ac.monto-paid,style,general};
+    }
+    function aggregate(rows){return rows.reduce((t,r)=>({agreed:t.agreed+r.agreed,paid:t.paid+r.paid,balance:t.balance+r.balance}),{agreed:0,paid:0,balance:0});}
+    const general=entry('Mano de obra general',a.mo,sumGastosByARS('mo','',gastos),true);
+    const extras=Object.entries(a.ext||{}).map(([name,ac])=>entry(name,ac,sumGastosByARS('ext',name,gastos)));
+    const ext=aggregate(extras),total=aggregate([general,...extras]);
+    const unfunded=sumGastosByARS('ext','',gastos)-ext.paid;
+    function progress(r){const pct=r.agreed>0?r.paid/r.agreed*100:null,over=r.balance<0;
+      return `<div class="cq-labor-values"><div><span>Acordado</span><strong>${money(r.agreed)}</strong></div><div><span>Pagado</span><strong>${money(r.paid)}</strong></div><div class="${over?'cq-labor-over':''}"><span>Saldo</span><strong>${money(r.balance)}</strong></div></div><div class="cq-labor-progress"><div class="cq-labor-track"><span class="${over?'cq-labor-over':''}" style="width:${pct===null?0:Math.max(0,Math.min(100,pct))}%"></span></div><small>${pct===null?'Sin monto acordado':pct.toLocaleString('es-AR',{maximumFractionDigits:1})+'% pagado'}${over&&pct!==null?' · Supera el acuerdo':''}</small></div>`;
+    }
+    function comments(r){const a=r.ac;const adds=a.adicionales||[];return (a.comentario||adds.length)?`<div class="cq-labor-comments">${a.comentario?'<div>'+esc(a.comentario)+'</div>':''}${adds.length?'<div><span>Acuerdo inicial</span><strong>'+money(a.montoBase)+'</strong></div>'+adds.map(x=>'<div><span>Adicional'+(x.comentario?' · '+esc(x.comentario):'')+'</span><strong>+ '+money(x.monto)+'</strong></div>').join(''):''}</div>`:''}
+    function tile(r){return `<article class="cq-labor-tile" data-tone="${r.style.tone}"><div class="cq-labor-title"><span class="cq-fin-dash-icon">${icon(r.style.icon)}</span><strong>${esc(r.name)}</strong></div>${progress(r)}${comments(r)}</article>`;}
+    return `<div class="fin-card mo-budget-wrap cq-labor-dashboard"><div class="cq-labor-top"><div><strong>${icon('hammer')} Mano de obra</strong><small>Presupuestos acordados · ARS</small></div><button type="button" class="cq-fin-dash-action" onclick="openModalAcuerdos()">${icon('pencil')} Editar</button></div><div class="cq-labor-groups">${tile(general)}<article class="cq-labor-tile cq-labor-extra-overall" data-tone="extras"><div class="cq-labor-title"><span class="cq-fin-dash-icon">${icon('tools')}</span><strong>Mano de obra extras</strong><small>${extras.length} ${extras.length===1?'extra':'extras'}</small></div>${progress(ext)}${Math.abs(unfunded)>=0.01?`<div class="cq-labor-warning">Pagos de extras sin acuerdo: ${money(unfunded)}. No incluidos en el saldo de acuerdos.</div>`:''}</article></div>${extras.length?`<div class="cq-labor-details"><h4>Detalle de extras</h4><div class="cq-labor-extra-grid">${extras.map(tile).join('')}</div></div>`:'<div class="cq-fin-dash-empty">Sin extras acordados cargados.</div>'}<div class="cq-labor-total"><div class="cq-labor-total-grid"><div><span>Total acordado</span><strong>${money(total.agreed)}</strong></div><div><span>Total pagado (acuerdos)</span><strong>${money(total.paid)}</strong></div></div><div class="cq-fin-dash-hero ${total.balance<0?'cq-dash-hero-negative':''}"><span>${total.balance<0?'Exceso neto sobre lo acordado':'Saldo neto de acuerdos'}</span><strong>${money(Math.abs(total.balance))}</strong></div></div></div>`;
+  }
+
   /* Render resumen con grupos lógicos */
   renderResumen=function(){
     const todosGastos=getS().gastos||[];
@@ -10411,28 +10488,10 @@ initReporteFinPeriodo=function(){const sel=document.getElementById('reporte-fin-
     document.getElementById('resumen-cats').innerHTML=cats.map(cat=>{const val=byCat[cat]||0;const list=gastos.filter(g=>g.cat===cat);if(!list.length)return'';const bySub={};list.forEach(g=>{const key=reporteSubrubroVisible(g.subrubro||g.concepto||'Sin subrubro');bySub[key]=(bySub[key]||0)+toUSD(g.monto,g.moneda,g.tc)});const pct=totUSD>0?(val/totUSD*100).toFixed(1):'0.0';return `<div class="card"><div class="card-hd ${CAT_COLORS[cat]}"><span><span class="tag ${TAG_COLORS[cat]}">${CAT_LABELS[cat]}</span></span><span class="resumen-total-cat">${fmt(val,'usd')} · ${pct}%</span></div><table class="tbl"><tbody>${Object.entries(bySub).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<tr><td>${k}</td><td class="r-val">${fmt(v,'usd')}</td><td class="r" style="width:110px"><div style="height:7px;background:#EEF4EE;border-radius:999px;overflow:hidden"><div style="height:100%;border-radius:999px;width:${Math.abs(val)>0?(Math.abs(v)/Math.abs(val)*100).toFixed(0):0}%;background:#2E7D5E"></div></div></td></tr>`).join('')}</tbody></table></div>`}).join('')||'<div class="empty">Sin gastos cargados para resumir.</div>';
     const fin=getS().financiero||{};
     if(isObraSimple(curObra)){const calcAll=calcTotales(todosGastos);document.getElementById('fin-grid').innerHTML=`<div class="fin-card"><div class="kpi-lbl">${isAcopioObra(curObra)?'Acopio':'Costos automáticos'}</div><div class="fin-row"><span class="fin-lbl">Gastos cargados</span><span class="fin-val">${fmt(calcAll.totUSD,'usd')}</span></div><div class="fin-row"><span class="fin-lbl">Registros</span><span class="fin-val">${calcAll.count}</span></div><div class="fin-row"><span class="fin-lbl">Filtro visible</span><span class="fin-val">${visiblePeriodSummary('resumen')}</span></div></div>`;return}
-    const m=calcularMetricasFinancieras(fin,todosGastos);const u=unidadesFin(fin);
-    const ventaDetalle=m.venta>0?`<div class="fin-row fin-detail-row"><span class="fin-lbl">Venta inicial · ${fmtMesFin(m.ventaMes)}</span><span class="fin-val">${fmt(m.venta,'usd')}</span></div>`:'';
-    const comisionPctTxt=` · ${Number(fin.comisionPct||0).toFixed(2).replace(/\.00$/,'')}%`;
-    const unidadHTML=['A','B'].map(k=>{const x=u[k]||{};const fecha=x.fechaVenta?` · ${fmtFechaCortaFin(x.fechaVenta)}`:'';return `<div class="fin-row fin-unidad-summary"><span class="fin-lbl">Unidad ${k}</span><span class="fin-val fin-unidad-val">${etapaVentaLabel(x.etapa)}${fecha}</span></div>`}).join('');
-    const cuotasDetalle=m.cuotas.length?m.cuotas.map((c,i)=>`<div class="fin-row fin-detail-row"><span class="fin-lbl">Cuota ${i+1} · ${fmtMesFin(c.mes)}</span><span class="fin-val">${fmt(c.monto,'usd')}</span></div>`).join(''):`<div class="fin-empty-detail">Sin cuotas cargadas</div>`;
-    const costosEntries=Object.entries(m.costosMes).sort((a,b)=>a[0].localeCompare(b[0]));const costosDetalle=costosEntries.length?costosEntries.map(([mes,v])=>`<div class="fin-row fin-detail-row costo-mes-row"><span class="fin-lbl">${fmtMesFin(mes)}</span><span class="fin-val">${fmt(v,'usd')}</span></div>`).join(''):`<div class="fin-empty-detail">Sin costos con fecha</div>`;
-    const margenPct=m.totalIngresos?m.margen/m.totalIngresos:null;
-    const faltaTxt=m.faltanMeses?`<div class="fin-aviso-meses">Asigná el mes al precio inicial y a todas las cuotas para calcular TIR y Payback.</div>`:'';
-    const tirTxt=m.tirMultiple?`<div class="fin-tir-note">Flujo no convencional: existen ${m.tirRoots.length} TIR posibles. Se muestra la TIR positiva para comparación.</div>`:'';
-    const indicador=(key,label,val,txt)=>`<div class="fin-indicador ${finRuleClass(key,val)}"><span>${label}</span><strong>${txt}</strong></div>`;
-    const group=(title,items)=>`<div class="fin-group"><div class="fin-group-title">${title}</div><div class="fin-group-grid">${items.join('')}</div></div>`;
-    const groupedIndicadores=`<div class="fin-groups">${group('Capital',[
-      indicador('capitalMax','Capital máximo',m.capitalMax,fmt(m.capitalMax,'usd')),
-      indicador('capitalCosto','Capital / costo',m.capitalCosto,fmtPctFin(m.capitalCosto))
-    ])}${group('Retorno',[
-      indicador('roe','ROE',m.roe,fmtPctFin(m.roe)),
-      indicador('tirMensual','TIR mensual',m.tirMensual,fmtPctFin(m.tirMensual)),
-      indicador('tirAnual','TIR anual',m.tirAnual,fmtPctFin(m.tirAnual)),
-      indicador('payback','Payback',m.payback,fmtPaybackFin(m.payback))
-    ])}</div>`;
-    const acuerdosHTML=renderAcuerdosMOHTML(todosGastos);
-    document.getElementById('fin-grid').innerHTML=`<div class="fin-card fin-card-resumen-unico"><div class="kpi-lbl">Resumen financiero</div><div class="fin-row pos"><span class="fin-lbl">Precio de venta</span><span class="fin-val">${fmt(m.totalIngresos,'usd')}</span></div><div class="fin-row fin-comision-summary"><span class="fin-lbl">Comisión${comisionPctTxt}</span><span class="fin-val">${fmt(m.comision,'usd')}</span></div>${ventaDetalle}${unidadHTML}<details class="fin-collapse"><summary><span>Cuotas total</span><strong>${fmt(sumCuotasDetalle(fin),'usd')}</strong></summary><div class="fin-collapse-body">${cuotasDetalle}</div></details><details class="fin-collapse"><summary><span>Costo total</span><strong>${fmt(m.costoTotal,'usd')}</strong></summary><div class="fin-collapse-body">${costosDetalle}</div></details><div class="fin-row fin-highlight ${m.margen>=0?'pos':'neg'}"><span class="fin-lbl">Margen estimado</span><span class="fin-val">${fmt(m.margen,'usd')}</span></div><div class="fin-row fin-highlight fin-highlight-pct ${m.margen>=0?'pos':'neg'}"><span class="fin-lbl">Margen %</span><span class="fin-val">${margenPct===null?'—':(margenPct*100).toFixed(1)+'%'}</span></div><div class="fin-subtitulo fin-indicadores-title"><span>Indicadores agrupados</span><button type="button" class="btn-sm fin-rules-btn" onclick="openFinRules()">⚙ Reglas</button></div>${groupedIndicadores}${faltaTxt}${tirTxt}<div class="fin-summary-note">Los indicadores quedaron separados por lógica para que sea más claro leer capital, retorno y recuperación.</div><div class="fin-formulas-note">Margen = venta − costos − comisión · ROE = margen / capital máximo</div></div>${acuerdosHTML}`;
+    const m=calcularMetricasFinancieras(fin,todosGastos),u=unidadesFin(fin),root=document.getElementById('fin-grid');
+    const prev=root.querySelector('.cq-fin-dashboard'),obra=String(curObra);
+    const openKeys=new Set(prev?.dataset.obra===obra?[...prev.querySelectorAll('details[data-cq-summary-key][open]')].map(d=>d.dataset.cqSummaryKey):[]);
+    root.innerHTML=cqDashboardHTML(fin,todosGastos,m,u,openKeys,obra);
   };
 
   /* Reporte financiero multi-período */
@@ -12121,7 +12180,7 @@ function cqActualizarPastillaArchivadas(prefijo,cantidad,seleccion,abierto){
     const detalle=cobro.map(x=>`<div class="cq-fin-cobro-row"><span>${x.tipo==='precio'?'Efectivo por venta':'Cuota por venta'} · Unidad ${x.unidad} · ${fmtFechaCortaFin(x.fecha)}</span><strong>${fmt(x.usd,'usd')}</strong></div>`).join('');
     const cc=com.map(x=>`<div class="cq-fin-cobro-row"><span>Comisión pagada${x.unidad?' · Unidad '+x.unidad:''} · ${fmtFechaCortaFin(x.fecha)}</span><strong>− ${fmt(x.usd,'usd')}</strong></div>`).join('');
     const html=`<div class="cq-fin-cobro-block" id="cq-fin-cobros-reales"><h4>Cobros y comisiones registrados en Gastos</h4>${detalle}${cc}${linea('Total cobrado del cliente',m.cobrosReales)}${linea('Comisiones pagadas',m.comisionesPagadas)}${m.totalIngresos>0?linea('Saldo de venta pendiente de cobro',m.saldoPorCobrar):''}${m.paybackUsaCobrosReales?`<div class="cq-fin-cobro-row"><span>Payback real (sin cuotas pendientes)</span><strong>${fmtPaybackFin(m.paybackReal)}</strong></div>`:''}<div class="cq-fin-cobro-help">El precio pactado no se duplica. Los cobros reales reemplazan importes de venta/cuotas previstos en el flujo de su unidad y se ubican en el mes de cobro. La comisión pagada se descuenta de la prevista. El Payback refleja solo los cobros efectivamente registrados; la TIR y el capital máximo proyectan también los cobros pendientes según los meses ingresados.</div></div>`;
-    main.insertAdjacentHTML('beforeend',html);
+    const target=main.querySelector('#cq-fin-real-cobros-target')||main;target.insertAdjacentHTML('beforeend',html);
     return ret;
   };
 })();
@@ -12903,7 +12962,7 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
   function injectPresupuestoResumen(){
     try{
       const card=document.querySelector('#fin-grid .fin-card-resumen-unico');
-      if(!card)return;
+      if(!card||card.classList.contains('cq-fin-dashboard'))return;
       const old=card.querySelector('.fin-presupuesto-row'); if(old) old.remove();
       const fin=(typeof getS==='function' ? (getS().financiero||{}) : {});
       const monto=parseFloat(fin.presupuestoObra ?? fin.presupuesto ?? 0) || 0;
@@ -14576,13 +14635,18 @@ try{setReporteMesActual=window.setReporteMesActual;}catch(e){}
       if(presupuesto)body.insertBefore(box,presupuesto);
       else body.insertBefore(box,body.firstChild);
     }
+    const presupuesto=body.querySelector('.fin-presupuesto-top,.fin-presupuesto-wrap');
+    if(presupuesto&&box.parentElement===body&&presupuesto.parentElement===body){
+      const group=document.createElement('div');group.className='cq-fin-project-fields';
+      body.insertBefore(group,box);group.appendChild(box);group.appendChild(presupuesto);
+    }
     const inp=document.getElementById('fin-metros-proyecto');
     if(inp && document.activeElement!==inp)inp.value=m2Actual()||'';
   }
 
   function injectResumenM2(){
     const card=document.querySelector('#view-resumen .fin-card-resumen-unico');
-    if(!card)return;
+    if(!card||card.classList.contains('cq-fin-dashboard'))return;
     card.querySelectorAll('.fin-m2-row,.fin-m2-metrics-region').forEach(el=>el.remove());
 
     const fin=finActual();
@@ -19014,8 +19078,12 @@ window.cqRenderProyeccion=function(){if(isActive()&&!busy)render()};
 #modal-fin .modal-hd,#modal-acuerdos .modal-hd{flex:0 0 auto!important;padding:14px 17px!important;background:#F6F9F8!important;border-bottom:1px solid #E1EBE6!important}
 #modal-fin .modal-ttl,#modal-acuerdos .modal-ttl{font-size:16px!important;color:#244D46!important;font-weight:800!important}
 #modal-fin .mbody,#modal-acuerdos .mbody{min-height:0!important;flex:1 1 auto!important;overflow-y:auto!important;overscroll-behavior:contain!important;padding:14px 16px!important;background:#fff!important}
-#modal-fin .mbody{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start;gap:10px!important}
-#modal-fin .mbody>.cq-fin-accordion,#modal-fin .mbody>.cq-fin-overall,#modal-fin .mbody>.fin-unit-help{grid-column:1/-1;min-width:0}
+#modal-fin .mbody{display:block!important}
+#modal-fin .cq-fin-project-fields{
+  display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:10px;
+  margin-bottom:10px;min-width:0;max-width:100%
+}
+#modal-fin .mbody>.cq-fin-accordion,#modal-fin .mbody>.cq-fin-overall,#modal-fin .mbody>.fin-unit-help{min-width:0;max-width:100%;margin-bottom:10px!important}
 #modal-fin .fin-metros-top,#modal-fin .fin-presupuesto-top{
   min-width:0!important;display:flex!important;flex-direction:column;gap:5px!important;
   margin:0!important;padding:11px 12px!important;border:1px solid #DEE9E4!important;border-left:3px solid #81AAA9!important;
@@ -19036,7 +19104,7 @@ window.cqRenderProyeccion=function(){if(isActive()&&!busy)render()};
   border:1px solid #DEE7E2!important;border-left:3px solid var(--cq-editor-accent)!important;
   border-radius:13px!important;background:#fff!important;box-shadow:0 2px 5px #233F3510!important
 }
-#modal-fin .cq-fin-accordion{margin:0!important}
+#modal-fin .cq-fin-accordion{margin:0 0 10px!important}
 #modal-fin [data-tone="sale-a"]{--cq-editor-accent:#4A9173;--cq-editor-soft:#F0F7F2;--cq-editor-tile:#DDEDE2}
 #modal-fin [data-tone="sale-b"]{--cq-editor-accent:#648CB2;--cq-editor-soft:#F0F5FA;--cq-editor-tile:#DFE9F3}
 #modal-acuerdos [data-tone="general"]{--cq-editor-accent:#537F9B;--cq-editor-soft:#EEF5F9;--cq-editor-tile:#DEEAF2}
@@ -19108,7 +19176,7 @@ window.cqRenderProyeccion=function(){if(isActive()&&!busy)render()};
 @media(max-width:600px){
   #modal-fin .modal,#modal-acuerdos .modal{max-height:calc(100dvh - 12px)!important;max-width:calc(100vw - 12px)!important;width:calc(100vw - 12px)!important}
   #modal-fin .mbody,#modal-acuerdos .mbody{padding:10px!important}
-  #modal-fin .mbody{gap:8px!important}
+  #modal-fin .cq-fin-project-fields{gap:8px!important}
   #modal-fin .fin-metros-top,#modal-fin .fin-presupuesto-top{padding:9px!important}
   #modal-fin .cq-editor-summary,#modal-acuerdos .cq-editor-summary{grid-template-columns:32px minmax(0,1fr) max-content 16px;gap:7px;padding:10px 8px!important;min-height:67px}
   #modal-fin .cq-editor-symbol,#modal-acuerdos .cq-editor-symbol{width:32px;height:32px;border-radius:8px}
@@ -19129,7 +19197,7 @@ window.cqRenderProyeccion=function(){if(isActive()&&!busy)render()};
   #modal-fin .cq-editor-overall-primary strong,#modal-acuerdos .cq-editor-overall-primary strong{font-size:18px}
 }
 @media(max-width:340px){
-  #modal-fin .mbody{grid-template-columns:minmax(0,1fr)}
+  #modal-fin .cq-fin-project-fields{grid-template-columns:minmax(0,1fr)}
   #modal-fin .cq-editor-summary,#modal-acuerdos .cq-editor-summary{grid-template-columns:28px minmax(0,1fr) 16px}
   #modal-fin .cq-editor-symbol,#modal-acuerdos .cq-editor-symbol{grid-column:1;grid-row:1/3;width:28px;height:28px}
   #modal-fin .cq-editor-heading,#modal-acuerdos .cq-editor-heading{grid-column:2;grid-row:1}
@@ -19140,5 +19208,236 @@ window.cqRenderProyeccion=function(){if(isActive()&&!busy)render()};
   #modal-fin .modal,#modal-acuerdos .modal{max-height:calc(100dvh - 12px)!important}
   #modal-fin .modal-hd,#modal-acuerdos .modal-hd{padding:8px 13px!important}
   #modal-fin .mfooter,#modal-acuerdos .mfooter{padding:6px 10px!important}
+}
+</style>
+
+<style id="cq-modal-acordeones-scroll-fix">
+#modal-fin .modal,#modal-acuerdos .modal{
+  height:auto!important;max-height:calc(100dvh - 24px)!important;min-height:0!important;
+  display:flex!important;flex-direction:column!important;overflow:hidden!important
+}
+#modal-fin .modal-hd,#modal-acuerdos .modal-hd,
+#modal-fin .mfooter,#modal-acuerdos .mfooter{flex:0 0 auto!important}
+#modal-fin .mbody,#modal-acuerdos .mbody{
+  display:block!important;flex:0 1 auto!important;min-height:0!important;height:auto!important;
+  max-height:none!important;overflow-y:auto!important;overflow-x:hidden!important;
+  overscroll-behavior-y:contain;-webkit-overflow-scrolling:touch;
+  scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:#91AFA2 #F0F5F2;scroll-padding:12px
+}
+#modal-fin details.cq-fin-accordion,#modal-acuerdos details.cq-amo-card{
+  display:block!important;position:relative!important;min-width:0!important;
+  height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important;
+  contain:none!important;content-visibility:visible!important
+}
+#modal-fin details.cq-fin-accordion>.cq-editor-summary,#modal-acuerdos details.cq-amo-card>.cq-editor-summary{
+  border-radius:9px!important
+}
+#modal-fin details.cq-fin-accordion[open]>.cq-editor-summary,#modal-acuerdos details.cq-amo-card[open]>.cq-editor-summary{border-radius:9px 9px 0 0!important}
+#modal-fin details.cq-fin-accordion:not([open])>.cq-editor-body,
+#modal-acuerdos details.cq-amo-card:not([open])>.cq-editor-body{display:none!important}
+#modal-fin details.cq-fin-accordion[open]>.cq-editor-body,
+#modal-acuerdos details.cq-amo-card[open]>.cq-editor-body{
+  display:block!important;height:auto!important;min-height:0!important;max-height:none!important;
+  overflow:visible!important;contain:none!important;content-visibility:visible!important;
+  border-radius:0 0 10px 10px
+}
+#modal-fin details.cq-fin-accordion[open]::details-content,
+#modal-acuerdos details.cq-amo-card[open]::details-content{
+  height:auto!important;max-height:none!important;overflow:visible!important;content-visibility:visible!important
+}
+#modal-fin .fin-unit-cuotas,#modal-fin .fin-unit-section,#modal-acuerdos .amo-adicionales{
+  min-height:0!important;max-height:none!important;overflow:visible!important
+}
+@media(max-width:760px),(orientation:landscape) and (max-height:500px){
+  #modal-fin .modal,#modal-acuerdos .modal{max-height:calc(100dvh - 12px)!important}
+}
+</style>
+
+<script id="cq-modal-acordeones-scroll-position">
+(function(){
+  function keepEditorHeaderVisible(event){
+    const card=event.target;
+    if(!card?.matches?.('details.cq-fin-accordion,details.cq-amo-card')||!card.open)return;
+    const body=card.closest('.mbody');if(!body)return;
+    const header=card.querySelector(':scope > summary');if(!header)return;
+    requestAnimationFrame(()=>{
+      if(!card.open||!card.isConnected)return;
+      const br=body.getBoundingClientRect(),hr=header.getBoundingClientRect();
+      // If the heading is low in the viewport, align it near the top to show the fields below.
+      if(hr.top<br.top||hr.bottom>br.bottom-100){
+        body.scrollTop+=hr.top-br.top-8;
+      }
+    });
+  }
+  // toggle does not bubble; capture handles dynamically added unit and extra cards.
+  document.addEventListener('toggle',keepEditorHeaderVisible,true);
+})();
+</script>
+
+<style id="cq-resumen-financiero-desplegable-v1">
+#view-resumen #fin-grid{display:grid!important;grid-template-columns:minmax(0,1fr)!important;width:100%!important;min-width:0!important;gap:13px!important}
+#view-resumen #fin-grid>.cq-fin-dashboard,#view-resumen #fin-grid>.cq-labor-dashboard{
+  grid-column:1/-1!important;min-width:0!important;width:100%!important;max-width:100%!important;
+  padding:12px!important;margin:0!important;display:flex!important;flex-direction:column!important;gap:9px!important;
+  background:#fff!important;border:1px solid #DFE7E3!important;border-radius:15px!important;
+  overflow:visible!important;box-shadow:0 2px 7px #263E3510!important
+}
+#view-resumen #fin-grid>.cq-fin-dashboard::before{display:none!important;content:none!important}
+#view-resumen #fin-grid .cq-fin-dash-heading,#view-resumen #fin-grid .cq-labor-top{
+  display:flex;justify-content:space-between;align-items:center;gap:10px;padding:2px 2px 5px;color:#294C47
+}
+#view-resumen #fin-grid .cq-fin-dash-heading strong,#view-resumen #fin-grid .cq-labor-top strong{font-size:16px!important;font-weight:850;line-height:1.25}
+#view-resumen #fin-grid .cq-fin-dash-heading span,#view-resumen #fin-grid .cq-labor-top small{font-size:11px;color:#6A847B;white-space:nowrap}
+#view-resumen #fin-grid .cq-labor-top strong{display:flex;align-items:center;gap:7px}
+#view-resumen #fin-grid .cq-labor-top small{display:block;margin-top:3px}
+#view-resumen #fin-grid .cq-fin-dash-panel,#view-resumen #fin-grid .cq-labor-tile{
+  --cq-dash-accent:#718D86;--cq-dash-surface:#F4F7F6;--cq-dash-icon:#E4EDE8;
+  display:block!important;position:relative!important;min-width:0!important;width:100%!important;
+  max-height:none!important;height:auto!important;overflow:visible!important;
+  border:1px solid #DFE8E3!important;border-left:4px solid var(--cq-dash-accent)!important;
+  border-radius:12px!important;background:#fff!important
+}
+#view-resumen #fin-grid [data-tone="ventas"],#view-resumen #fin-grid [data-tone="sale-a"]{--cq-dash-accent:#43876C;--cq-dash-surface:#E9F3ED;--cq-dash-icon:#DCECE2}
+#view-resumen #fin-grid [data-tone="costos"],#view-resumen #fin-grid [data-tone="sale-b"],#view-resumen #fin-grid [data-tone="general"]{--cq-dash-accent:#628CA9;--cq-dash-surface:#EAF1F7;--cq-dash-icon:#DCE9F1}
+#view-resumen #fin-grid [data-tone="resultado"]{--cq-dash-accent:#45825B;--cq-dash-surface:#E3F1E7;--cq-dash-icon:#D6EADD}
+#view-resumen #fin-grid [data-tone="negativo"]{--cq-dash-accent:#B96A65;--cq-dash-surface:#FAEEEC;--cq-dash-icon:#F2DCD8}
+#view-resumen #fin-grid [data-tone="indicadores"]{--cq-dash-accent:#8976AC;--cq-dash-surface:#F0EDF6;--cq-dash-icon:#E6DFF1}
+#view-resumen #fin-grid [data-tone="extras"],#view-resumen #fin-grid [data-tone="electric"]{--cq-dash-accent:#B79A63;--cq-dash-surface:#FAF5E9;--cq-dash-icon:#F3E9D1}
+#view-resumen #fin-grid [data-tone="water"]{--cq-dash-accent:#6C9B9E;--cq-dash-surface:#F1F7F6;--cq-dash-icon:#DFECEA}
+#view-resumen #fin-grid [data-tone="plaster"]{--cq-dash-accent:#939DAD;--cq-dash-surface:#F5F6F8;--cq-dash-icon:#E6E9EF}
+#view-resumen #fin-grid [data-tone="paint"]{--cq-dash-accent:#9E9C87;--cq-dash-surface:#F7F7F2;--cq-dash-icon:#EBEBE1}
+#view-resumen #fin-grid [data-tone="gas"]{--cq-dash-accent:#AC8A75;--cq-dash-surface:#FAF6F3;--cq-dash-icon:#F0E8E2}
+#view-resumen #fin-grid .cq-editor-icon{width:19px;height:19px;flex:0 0 auto;vertical-align:middle}
+#view-resumen #fin-grid .cq-fin-dash-summary{
+  list-style:none!important;display:grid!important;grid-template-columns:40px minmax(0,1fr) max-content 22px;
+  align-items:center;gap:12px;padding:12px 14px;min-height:78px;
+  background:var(--cq-dash-surface);border-radius:10px;color:#2B4D47;cursor:pointer;user-select:none
+}
+#view-resumen #fin-grid .cq-fin-dash-summary::-webkit-details-marker,#view-resumen #fin-grid .cq-fin-dash-detail summary::-webkit-details-marker{display:none}
+#view-resumen #fin-grid .cq-fin-dash-summary::marker,#view-resumen #fin-grid .cq-fin-dash-detail summary::marker{content:""}
+#view-resumen #fin-grid .cq-fin-dash-summary:focus-visible,#view-resumen #fin-grid .cq-fin-dash-detail summary:focus-visible{outline:2px solid var(--cq-dash-accent);outline-offset:-3px}
+#view-resumen #fin-grid .cq-fin-dash-icon{width:39px;height:39px;display:grid;place-items:center;background:var(--cq-dash-icon,#E2EDE8);color:var(--cq-dash-accent,#577D6F);border-radius:10px;flex:0 0 auto}
+#view-resumen #fin-grid .cq-fin-dash-icon svg{width:23px;height:23px;stroke-width:1.9}
+#view-resumen #fin-grid .cq-fin-dash-label,#view-resumen #fin-grid .cq-fin-dash-amount{display:flex;min-width:0;flex-direction:column;gap:4px}
+#view-resumen #fin-grid .cq-fin-dash-label strong{font-size:16px!important;color:#294944;font-weight:850;line-height:1.2;overflow-wrap:anywhere}
+#view-resumen #fin-grid .cq-fin-dash-label small,#view-resumen #fin-grid .cq-fin-dash-amount small{font-size:12px!important;color:#6A8079;line-height:1.2;font-weight:650}
+#view-resumen #fin-grid .cq-fin-dash-amount{align-items:flex-end;text-align:right;white-space:nowrap}
+#view-resumen #fin-grid .cq-fin-dash-amount strong{font-size:21px!important;line-height:1.2;letter-spacing:-.025em;font-weight:850;font-variant-numeric:tabular-nums;color:#2B5550}
+#view-resumen #fin-grid [data-tone="negativo"] .cq-fin-dash-amount strong{color:#AA403B}
+#view-resumen #fin-grid [data-tone="resultado"] .cq-fin-dash-amount strong{color:#267649}
+#view-resumen #fin-grid .cq-fin-dash-chevron{display:grid;place-items:center;color:var(--cq-dash-accent,#678A7C)}
+#view-resumen #fin-grid .cq-fin-dash-chevron svg{width:20px;height:20px;transition:transform .15s}
+#view-resumen #fin-grid details[open]>summary>.cq-fin-dash-chevron svg{transform:rotate(90deg)}
+#view-resumen #fin-grid .cq-fin-dash-panel[open]>.cq-fin-dash-summary{border-radius:10px 10px 0 0;border-bottom:1px solid #DFE8E3}
+#view-resumen #fin-grid .cq-fin-dash-panel:not([open])>.cq-fin-dash-content,#view-resumen #fin-grid .cq-fin-dash-detail:not([open])>.cq-fin-dash-detail-body{display:none!important}
+#view-resumen #fin-grid .cq-fin-dash-panel[open]>.cq-fin-dash-content{display:block!important;height:auto!important;max-height:none!important;overflow:visible!important;padding:12px!important;min-width:0}
+#view-resumen #fin-grid .cq-fin-dash-units,#view-resumen #fin-grid .cq-fin-dash-metrics,#view-resumen #fin-grid .cq-labor-groups,#view-resumen #fin-grid .cq-labor-extra-grid{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:10px;min-width:0
+}
+#view-resumen #fin-grid .cq-fin-dash-unit{min-width:0;background:var(--cq-dash-surface);border:1px solid #E0E9E6;border-radius:12px;padding:12px}
+#view-resumen #fin-grid .cq-fin-dash-unit-head{display:flex;align-items:center;gap:9px}
+#view-resumen #fin-grid .cq-fin-dash-unit-head strong{font-size:15px;color:#294944}
+#view-resumen #fin-grid .cq-fin-dash-unit-head small{display:block;font-size:11px;margin-top:3px;color:#6A8079;line-height:1.3}
+#view-resumen #fin-grid .cq-fin-dash-unit-amount{display:grid;gap:3px;margin:10px 0;color:#648076}
+#view-resumen #fin-grid .cq-fin-dash-unit-amount span{font-size:11px;font-weight:750}
+#view-resumen #fin-grid .cq-fin-dash-unit-amount strong{font-size:21px;color:#294F46;font-weight:850;font-variant-numeric:tabular-nums}
+#view-resumen #fin-grid .cq-fin-dash-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:5px 10px;padding:8px 2px;border-bottom:1px solid #E0E9E5;font-size:13px;color:#647D72}
+#view-resumen #fin-grid .cq-fin-dash-row>span{flex:1;min-width:0;overflow-wrap:anywhere}
+#view-resumen #fin-grid .cq-fin-dash-row>strong{font-size:14px;color:#304F48;white-space:nowrap;font-weight:800;font-variant-numeric:tabular-nums}
+#view-resumen #fin-grid .cq-fin-dash-detail{display:block;border:1px solid #DFE8E3;background:#F9FBFA;border-radius:8px;margin:7px 0 0;overflow:visible;height:auto;max-height:none}
+#view-resumen #fin-grid .cq-fin-dash-detail summary{display:flex;list-style:none;align-items:center;gap:7px;padding:9px;min-height:37px;font-size:13px;font-weight:750;cursor:pointer;color:#527269}
+#view-resumen #fin-grid .cq-fin-dash-detail summary>span:first-child{flex:1;min-width:0}
+#view-resumen #fin-grid .cq-fin-dash-detail summary>strong{font-size:14px;color:#34574C;white-space:nowrap;font-weight:850}
+#view-resumen #fin-grid .cq-fin-dash-detail-body{padding:2px 9px 6px;max-height:none}
+#view-resumen #fin-grid .cq-fin-dash-detail-body .cq-fin-dash-row{font-size:12px}
+#view-resumen #fin-grid .cq-fin-dash-hero{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:7px;margin-top:10px;padding:12px 14px;border-radius:10px;background:#294F53;color:#DBEEEA;font-size:13px;font-weight:750}
+#view-resumen #fin-grid .cq-fin-dash-hero strong{font-size:23px;font-weight:850;color:white;white-space:nowrap;font-variant-numeric:tabular-nums}
+#view-resumen #fin-grid .cq-dash-hero-negative{background:#974943!important}
+#view-resumen #fin-grid .cq-fin-dash-metric{display:flex;flex-direction:column;gap:5px;min-width:0;background:#F6F9F7;border:1px solid #E1EAE4;border-radius:10px;padding:12px}
+#view-resumen #fin-grid .cq-fin-dash-metric span{font-size:12px;line-height:1.25;color:#607C70;font-weight:700}
+#view-resumen #fin-grid .cq-fin-dash-metric strong{font-size:21px;line-height:1.2;color:#294F46;font-weight:850;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#view-resumen #fin-grid .cq-dash-warm{background:#FCF5E8;border-color:#EDE4CC}
+#view-resumen #fin-grid .cq-dash-warm strong{color:#8A6831}
+#view-resumen #fin-grid .cq-dash-green{background:#EAF5EE;border-color:#D6E9DD}
+#view-resumen #fin-grid .cq-dash-green strong{color:#24764C}
+#view-resumen #fin-grid .cq-dash-negative{background:#FBECEA;border-color:#EED4D0}
+#view-resumen #fin-grid .cq-dash-negative strong{color:#AF403A}
+#view-resumen #fin-grid .cq-fin-dash-rule{display:inline-block;padding:2px 6px;border-radius:6px;border:1px solid transparent;line-height:1.1}
+#view-resumen #fin-grid .cq-fin-dash-rule.fin-rule-green{color:#087A4A!important}
+#view-resumen #fin-grid .cq-fin-dash-rule.fin-rule-yellow{color:#A96C08!important}
+#view-resumen #fin-grid .cq-fin-dash-rule.fin-rule-red{color:#B73327!important}
+#view-resumen #fin-grid .cq-fin-dash-indicator-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:9px;gap:8px;color:#4B675D;font-size:14px}
+#view-resumen #fin-grid .cq-fin-dash-action{display:inline-flex;align-items:center;gap:5px;background:#ECF3F0;border:1px solid #D8E7DF;border-radius:9px;padding:7px 10px;min-height:34px;color:#365D4D;font:750 13px 'Space Grotesk',sans-serif;cursor:pointer;white-space:nowrap}
+#view-resumen #fin-grid .cq-fin-dash-subheading,#view-resumen #fin-grid .cq-labor-details h4{margin:10px 0;font-size:13px;color:#507064;font-weight:850}
+#view-resumen #fin-grid .cq-fin-dash-note,#view-resumen #fin-grid .cq-fin-dash-empty{padding:9px 2px;color:#71867F;font-size:11.5px;line-height:1.45}
+#view-resumen #fin-grid #cq-fin-real-cobros-target:empty{display:none}
+#view-resumen #fin-grid #cq-fin-real-cobros-target .cq-fin-cobro-block{margin:12px 0 0!important}
+#view-resumen #fin-grid #cq-fin-real-cobros-target .cq-fin-cobro-row{font-size:12px!important;gap:8px!important;line-height:1.3}
+#view-resumen #fin-grid .cq-labor-tile{background:var(--cq-dash-surface)!important;padding:12px!important;display:block!important}
+#view-resumen #fin-grid .cq-labor-title{display:flex;align-items:center;gap:8px;min-width:0;color:#34554E}
+#view-resumen #fin-grid .cq-labor-title .cq-fin-dash-icon{width:32px;height:32px;border-radius:8px}
+#view-resumen #fin-grid .cq-labor-title .cq-fin-dash-icon svg{width:19px;height:19px}
+#view-resumen #fin-grid .cq-labor-title strong{font-size:14px;line-height:1.25;overflow-wrap:anywhere}
+#view-resumen #fin-grid .cq-labor-title small{margin-left:auto;white-space:nowrap;font-size:11px;color:#71867B}
+#view-resumen #fin-grid .cq-labor-values{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:11px}
+#view-resumen #fin-grid .cq-labor-values>div,#view-resumen #fin-grid .cq-labor-total-grid>div{min-width:0;display:flex;flex-direction:column;gap:4px}
+#view-resumen #fin-grid .cq-labor-values>div>span,#view-resumen #fin-grid .cq-labor-total-grid>div>span{font-size:11.5px;color:#698077;font-weight:700}
+#view-resumen #fin-grid .cq-labor-values>div>strong,#view-resumen #fin-grid .cq-labor-total-grid>div>strong{font-size:16px;color:#2B5047;font-weight:850;font-variant-numeric:tabular-nums;line-height:1.2;overflow-wrap:anywhere}
+#view-resumen #fin-grid .cq-labor-values .cq-labor-over strong{color:#AF4B46}
+#view-resumen #fin-grid .cq-labor-progress{margin-top:10px}
+#view-resumen #fin-grid .cq-labor-track{height:7px;border-radius:8px;background:var(--cq-dash-icon);overflow:hidden}
+#view-resumen #fin-grid .cq-labor-track>span{height:100%;display:block;border-radius:8px;background:var(--cq-dash-accent)}
+#view-resumen #fin-grid .cq-labor-track>span.cq-labor-over{background:#B95E59}
+#view-resumen #fin-grid .cq-labor-progress>small{display:block;font-size:11px;color:#6F827C;margin-top:5px}
+#view-resumen #fin-grid .cq-labor-comments{border-top:1px solid #DDE8E3;padding-top:8px;margin-top:9px;font-size:11.5px;color:#657E72;line-height:1.4;overflow-wrap:anywhere}
+#view-resumen #fin-grid .cq-labor-comments>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:5px;margin:3px 0}
+#view-resumen #fin-grid .cq-labor-comments strong{color:#435E55;white-space:nowrap}
+#view-resumen #fin-grid .cq-labor-groups{margin-bottom:0}
+#view-resumen #fin-grid .cq-labor-extra-grid{margin-bottom:0}
+#view-resumen #fin-grid .cq-labor-details h4{margin-top:3px}
+#view-resumen #fin-grid .cq-labor-warning{color:#9A6B32;font-weight:700;font-size:11.5px;line-height:1.4;margin-top:9px}
+#view-resumen #fin-grid .cq-labor-total{background:#F5F8F6;border:1px solid #E0E9E4;border-radius:11px;padding:11px}
+#view-resumen #fin-grid .cq-labor-total-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#view-resumen #fin-grid .cq-labor-total-grid>div:last-child{text-align:right}
+@media(min-width:900px){
+  #view-resumen #fin-grid .cq-fin-dash-return{grid-template-columns:repeat(4,minmax(0,1fr))}
+  #view-resumen #fin-grid .cq-labor-extra-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #view-resumen #fin-grid .cq-fin-dash-summary{min-height:82px;padding:13px 18px}
+  #view-resumen #fin-grid .cq-fin-dash-amount strong{font-size:23px!important}
+  #view-resumen #fin-grid .cq-labor-values>div>strong{font-size:18px}
+}
+@media(max-width:600px){
+  #view-resumen #fin-grid>.cq-fin-dashboard,#view-resumen #fin-grid>.cq-labor-dashboard{padding:8px!important;gap:8px!important}
+  #view-resumen #fin-grid .cq-fin-dash-heading strong,#view-resumen #fin-grid .cq-labor-top strong{font-size:14px!important}
+  #view-resumen #fin-grid .cq-fin-dash-summary{grid-template-columns:32px minmax(0,1fr) max-content 17px;gap:7px;padding:10px 8px;min-height:69px}
+  #view-resumen #fin-grid .cq-fin-dash-icon{width:32px;height:32px;border-radius:8px}
+  #view-resumen #fin-grid .cq-fin-dash-icon svg{width:19px;height:19px}
+  #view-resumen #fin-grid .cq-fin-dash-label strong{font-size:13.5px!important}
+  #view-resumen #fin-grid .cq-fin-dash-label small,#view-resumen #fin-grid .cq-fin-dash-amount small{font-size:10px!important}
+  #view-resumen #fin-grid .cq-fin-dash-amount strong{font-size:16px!important}
+  #view-resumen #fin-grid .cq-fin-dash-chevron svg{width:17px;height:17px}
+  #view-resumen #fin-grid .cq-fin-dash-panel[open]>.cq-fin-dash-content{padding:9px!important}
+  #view-resumen #fin-grid .cq-fin-dash-units,#view-resumen #fin-grid .cq-labor-groups,#view-resumen #fin-grid .cq-labor-extra-grid{grid-template-columns:minmax(0,1fr);gap:8px}
+  #view-resumen #fin-grid .cq-fin-dash-metrics{gap:7px}
+  #view-resumen #fin-grid .cq-fin-dash-metric{padding:9px}
+  #view-resumen #fin-grid .cq-fin-dash-metric strong{font-size:18px}
+  #view-resumen #fin-grid .cq-fin-dash-hero strong{font-size:20px}
+  #view-resumen #fin-grid .cq-labor-values>div>strong,#view-resumen #fin-grid .cq-labor-total-grid>div>strong{font-size:14.5px}
+  #view-resumen #fin-grid .cq-labor-values{gap:5px}
+  #view-resumen #fin-grid .cq-labor-tile{padding:10px!important}
+}
+@media(max-width:340px){
+  #view-resumen #fin-grid .cq-fin-dash-summary{grid-template-columns:28px minmax(0,1fr) 16px}
+  #view-resumen #fin-grid .cq-fin-dash-summary>.cq-fin-dash-icon{grid-row:1/3;grid-column:1;width:28px;height:28px}
+  #view-resumen #fin-grid .cq-fin-dash-label{grid-row:1;grid-column:2}
+  #view-resumen #fin-grid .cq-fin-dash-amount{grid-row:2;grid-column:2;align-items:flex-start;text-align:left}
+  #view-resumen #fin-grid .cq-fin-dash-summary>.cq-fin-dash-chevron{grid-column:3;grid-row:1/3}
+  #view-resumen #fin-grid .cq-labor-values{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+</style>
+
+<style id="cq-resumen-fin-laborancho">
+@media(min-width:601px) and (max-width:799px){
+  #view-resumen #fin-grid .cq-labor-groups,#view-resumen #fin-grid .cq-labor-extra-grid{grid-template-columns:minmax(0,1fr)}
 }
 </style>
