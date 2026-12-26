@@ -16117,6 +16117,38 @@ body.cq-productividad-mode #cert-sticky-real{display:none!important}
  #view-productividad .cqp-work-card-top{gap:5px}
 }
 
+/* Opción A: banda pastel de identidad, estado de productividad independiente. */
+#view-productividad .cqp-rank-card .cqp-rank-card-top{
+ margin:-12px -12px 0;padding:9px 12px;background:var(--cqp-identity-soft,#e9f1ec);
+ border-bottom:1px solid #e2ebe5;min-width:0;
+}
+#view-productividad .cqp-rank-card .cqp-rank-position{background:var(--cqp-identity-rank,#e4eee8);color:var(--cqp-identity-ink,#315844)}
+#view-productividad .cqp-rank-card .cqp-card-name strong{color:var(--cqp-identity-ink,#315844)}
+#view-productividad .cqp-rank-card .cqp-card-foot{color:var(--cqp-identity-ink,#315844)}
+#view-productividad .cqp-rank-card .cqp-chevron{border-color:var(--cqp-identity-ink,#315844)}
+#view-productividad .cqp-fold-summary{
+ cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;
+ list-style:none;background:#edf4ef;padding:12px!important;min-height:42px;
+ font-size:13px!important;font-weight:800!important;line-height:1.25;color:#315844!important;box-sizing:border-box;
+}
+#view-productividad .cqp-fold-summary::-webkit-details-marker{display:none}
+#view-productividad .cqp-fold-summary::marker{content:""}
+#view-productividad .cqp-fold-label{display:flex;align-items:center;gap:9px;flex:1;min-width:0}
+#view-productividad .cqp-fold-label strong{font-size:13px;font-weight:800;overflow-wrap:anywhere}
+#view-productividad .cqp-fold-summary small{font-size:10px!important;color:var(--cqp-muted)!important;font-weight:600!important;float:none!important;flex:0 0 auto;text-align:right}
+#view-productividad .cqp-fold-arrow{width:7px;height:7px;flex:0 0 7px;border-right:1.8px solid #718e7d;border-bottom:1.8px solid #718e7d;transform:rotate(-45deg);margin-left:2px}
+#view-productividad .cqp-fold-panel[open]>.cqp-fold-summary .cqp-fold-arrow{transform:rotate(45deg);margin-top:-3px}
+#view-productividad .cqp-fold-panel[open]>.cqp-fold-summary{border-bottom:1px solid #dce7df}
+#view-productividad .cqp-monthly-controls{padding:10px 12px;background:#f7faf8;border-bottom:1px solid #edf1ee}
+#view-productividad .cqp-monthly-controls .cqp-filters{width:100%;justify-content:flex-start;align-items:end}
+#view-productividad .cqp-monthly-controls .cqp-filters label:first-child{flex:1 1 160px;max-width:340px}
+#view-productividad .cqp-monthly-controls .cqp-filters select{width:100%;max-width:100%}
+@media(max-width:740px){
+ #view-productividad .cqp-rank-card .cqp-rank-card-top{margin:-10px -10px 0;padding:8px 10px}
+ #view-productividad .cqp-fold-summary{padding:10px!important;min-height:41px}
+ #view-productividad .cqp-fold-label{gap:8px}
+}
+
 </style>
 <script id="cq-productividad-js">
 /* CQ · Productividad certificada. Consultas y cálculos locales; ninguna escritura. */
@@ -16137,7 +16169,7 @@ const dateText=v=>{const s=iso(v);return s?s.slice(8,10)+'/'+s.slice(5,7)+'/'+s.
 const label=o=>String(o.label||o.obraNum||o.id);
 const finished=(o,c)=>!!(o.terminado||c?.terminado);
 let selected='*',monthCount=6,refreshing=false,refreshProgress='',refreshToken=0,refreshAt='',rerenderTimer=null;
-let workConstructor='*',workStatus='active',workSort='delay',workPanelOpen=false;
+let workConstructor='*',workStatus='active',workSort='delay',workPanelOpen=false,monthPanelOpen=false,historyPanelOpen=false,historyDetailOpen=false;
 const rankOpen=new Set(),workOpen=new Set();
 const remoteReads=new Map(),cache=new Map();
 // Datos fechados de los certificados. Retroceder cambios desde el estado bloqueado
@@ -16404,16 +16436,59 @@ function workFilters(data){
  const order=option('delay','Mayor atraso acumulado',workSort)+option('low',low,workSort)+option('high',high,workSort)+option('name','Constructor / obra',workSort);
  return '<div class="cqp-work-controls"><div class="cqp-work-filters"><label>Constructor<select id="cqp-work-constructor">'+names+'</select></label><label>Estado<select id="cqp-work-status">'+states+'</select></label><label>Ordenar por<select id="cqp-work-sort">'+order+'</select></label></div><div class="cqp-expand-actions"><button type="button" class="cqp-action-link" id="cqp-work-expand">Desplegar todas</button><button type="button" class="cqp-action-link" id="cqp-work-collapse">Contraer todas</button></div></div>';
 }
+// Identidad visual: usar el color de cada constructor, sin modificar configuración.
+// Sólo se generan colores visuales alternativos si faltan o están repetidos.
+function constructorHex(value){
+ if(typeof value!=='string')return null;
+ const v=value.trim().toLowerCase();
+ if(/^#[a-f0-9]{6}$/.test(v))return v;
+ if(/^#[a-f0-9]{3}$/.test(v))return '#'+[...v.slice(1)].map(c=>c+c).join('');
+ return null;
+}
+function colorMix(a,b,portion){
+ const ar=[1,3,5].map(i=>parseInt(a.slice(i,i+2),16)),br=[1,3,5].map(i=>parseInt(b.slice(i,i+2),16));
+ return '#'+ar.map((n,i)=>Math.round(n*(1-portion)+br[i]*portion).toString(16).padStart(2,'0')).join('');
+}
+function luminance(hex){const c=[1,3,5].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4);return .2126*c[0]+.7152*c[1]+.0722*c[2]}
+function hueColor(h){
+ const rgb=[0,8,4].map(n=>{const k=(n+h/30)%12;return Math.round(255*(.48-.25*Math.max(-1,Math.min(k-3,9-k,1))))});
+ return '#'+rgb.map(v=>v.toString(16).padStart(2,'0')).join('');
+}
+function rankIdentityColors(data){
+ const palette=['#397e81','#5e79b0','#aa8241','#8766a9','#50906a','#b66c65','#688b9b','#a47b9d','#8f935a','#bf8b61','#597499','#8f6d72'];
+ const configured=new Map(constructoresConfig.map(c=>[String(c.id),constructorHex(c.color)]));
+ const reserved=new Set([...configured.values()].filter(Boolean)),used=new Set(),out=new Map();
+ // Mantener orden original de la configuración, no el orden dinámico por productividad.
+ for(const g of data){
+  let color=configured.get(g.id);
+  if(!color||used.has(color)){
+   color=palette.find(c=>!used.has(c)&&!reserved.has(c));
+   if(!color)for(let i=0;i<360;i++){const c=hueColor((i*137.508)%360);if(!used.has(c)&&!reserved.has(c)){color=c;break}}
+   color=color||'#397e81';
+  }
+  used.add(color);
+  const soft=colorMix(color,'#ffffff',.82),rank=colorMix(color,'#ffffff',.71);
+  let ink=colorMix(color,'#203d32',.28);
+  for(let i=0;i<10&&(luminance(soft)+.05)/(luminance(ink)+.05)<4.5;i++)ink=colorMix(ink,'#203d32',.22);
+  out.set(g.id,{soft,rank,ink});
+ }
+ return out;
+}
+function identityStyle(identity){
+ return identity?'--cqp-identity-soft:'+identity.soft+';--cqp-identity-rank:'+identity.rank+';--cqp-identity-ink:'+identity.ink:'';
+}
+
 function rankTable(data){
  const ordered=data.filter(g=>g.active.length).sort((a,b)=>(b.recent.value??-1)-(a.recent.value??-1)||(b.acc.value??-1)-(a.acc.value??-1)||a.name.localeCompare(b.name,'es'));
  if(!ordered.length)return '<div class="cqp-empty">No hay constructores con obras en ejecución.</div>';
+ const identities=rankIdentityColors(data);
  return '<div class="cqp-rank-intro"><span><i class="cqp-key-recent"></i> Últimos 28 días</span><span><i class="cqp-key-acc"></i> Acumulada</span><span>Meta: 100%</span></div><div class="cqp-expand-actions cqp-rank-expand"><button type="button" class="cqp-action-link" id="cqp-rank-expand">Desplegar obras</button><button type="button" class="cqp-action-link" id="cqp-rank-collapse">Contraer obras</button></div><div class="cqp-card-grid">'+ordered.map((g,i)=>{
   const ratio=g.recent?.value,rank=Number.isFinite(ratio)?(i+1)+'°':'—';
   const mini=filterWorkRows(g.active,g.id,'active','delay').map(r=>{
    const gap=workGapText(r);
    return '<button class="cqp-rank-mini" type="button" data-cqp-work="'+E(r.id)+'"><span><strong>'+E(r.label)+'</strong><small class="'+gap.cls+'">'+E(gap.text)+'</small></span><b class="'+tone(r.recent?.value)+'">'+pct(r.recent?.value)+'</b><span aria-hidden="true">›</span></button>';
   }).join('');
-  return '<details class="cqp-rank-card" data-cqp-rank-details="'+E(g.id)+'" '+(rankOpen.has(g.id)?'open':'')+'><summary class="cqp-rank-summary"><span class="cqp-rank-card-top"><span class="cqp-rank-position">'+rank+'</span><span class="cqp-card-name"><strong>'+E(g.name)+'</strong><small>'+g.active.length+' '+(g.active.length===1?'obra':'obras')+' en curso'+(g.approx?' · ≈ '+g.approx+' inicio'+(g.approx===1?'':'s'):'')+'</small></span><span class="cqp-main-metric '+tone(ratio)+'"><b>'+pct(ratio)+'</b><small>Actual</small></span></span>'+compactBars(g.recent,g.acc)+compactEquivalent(g.recent)+compactTrend(g.trend)+'<span class="cqp-card-foot"><span>'+g.recent.count+'/'+g.active.length+' obras con datos · Ver obras</span><span class="cqp-chevron" aria-hidden="true"></span></span></summary><div class="cqp-rank-children">'+mini+'<div class="cqp-expand-actions cqp-rank-child-actions"><button type="button" class="cqp-action-link" data-cqp-filter-work="'+E(g.id)+'">Ver detalle por obra</button><button type="button" class="cqp-action-link" data-cqp-select="'+E(g.id)+'">Ver evolución mensual</button></div></div></details>';
+  return '<details class="cqp-rank-card" style="'+identityStyle(identities.get(g.id))+'" data-cqp-rank-details="'+E(g.id)+'" '+(rankOpen.has(g.id)?'open':'')+'><summary class="cqp-rank-summary"><span class="cqp-rank-card-top"><span class="cqp-rank-position">'+rank+'</span><span class="cqp-card-name"><strong>'+E(g.name)+'</strong><small>'+g.active.length+' '+(g.active.length===1?'obra':'obras')+' en curso'+(g.approx?' · ≈ '+g.approx+' inicio'+(g.approx===1?'':'s'):'')+'</small></span><span class="cqp-main-metric '+tone(ratio)+'"><b>'+pct(ratio)+'</b><small>Actual</small></span></span>'+compactBars(g.recent,g.acc)+compactEquivalent(g.recent)+compactTrend(g.trend)+'<span class="cqp-card-foot"><span>'+g.recent.count+'/'+g.active.length+' obras con datos · Ver obras</span><span class="cqp-chevron" aria-hidden="true"></span></span></summary><div class="cqp-rank-children">'+mini+'<div class="cqp-expand-actions cqp-rank-child-actions"><button type="button" class="cqp-action-link" data-cqp-filter-work="'+E(g.id)+'">Ver detalle por obra</button><button type="button" class="cqp-action-link" data-cqp-select="'+E(g.id)+'">Ver evolución mensual</button></div></div></details>';
  }).join('')+'</div>';
 }
 function workTiles(r){
@@ -16437,6 +16512,9 @@ function rememberOpen(view){
  view.querySelectorAll('[data-cqp-rank-details]').forEach(el=>el.open?rankOpen.add(el.dataset.cqpRankDetails):rankOpen.delete(el.dataset.cqpRankDetails));
  view.querySelectorAll('[data-cqp-work-details]').forEach(el=>el.open?workOpen.add(el.dataset.cqpWorkDetails):workOpen.delete(el.dataset.cqpWorkDetails));
  const panel=view.querySelector('#cqp-work-detail');if(panel)workPanelOpen=panel.open;
+ const month=view.querySelector('#cqp-monthly-detail');if(month)monthPanelOpen=month.open;
+ const hist=view.querySelector('#cqp-history-panel');if(hist)historyPanelOpen=hist.open;
+ const histDetail=view.querySelector('#cqp-history-detail');if(histDetail)historyDetailOpen=histDetail.open;
 }
 function setAllDetails(view,selector,open){view.querySelectorAll(selector).forEach(el=>{el.open=open;});rememberOpen(view);}
 function historyTable(data){
@@ -16447,7 +16525,7 @@ function historyTable(data){
 function finishedDetails(rows){
  const closed=rows.filter(r=>r.finished).sort((a,b)=>(b.end??-1)-(a.end??-1)||a.label.localeCompare(b.label,'es',{numeric:true}));
  if(!closed.length)return '';
- return '<details class="cqp-finished-detail"><summary>Ver detalle de las '+closed.length+' obras terminadas</summary><div class="cqp-history-wrap"><table class="cqp-history"><thead><tr><th>Obra</th><th>Plazo previsto</th><th>Plazo real</th><th>Productividad final</th><th>Atraso</th></tr></thead><tbody>'+closed.map(r=>'<tr><td><button type="button" class="cqp-closed-link" data-cqp-work="'+E(r.id)+'">'+E(r.label)+'</button><small>'+E(r.constructor)+(r.approx&&r.start!==null?' · ≈ Inicio':'')+'</small>'+(!r.final?'<small>'+E(r.reason||'Sin datos comparables')+'</small>':'')+'</td><td>'+weeks(r.plan)+'</td><td>'+weeks(r.calendar)+'</td><td>'+badge(r.final)+'</td><td class="'+(r.final?.late>EPS?'negative':'muted')+'">'+weeks(r.final?.late)+'</td></tr>').join('')+'</tbody></table></div></details>';
+ return '<details class="cqp-finished-detail" id="cqp-history-detail" '+(historyDetailOpen?'open':'')+'><summary>Ver detalle de las '+closed.length+' obras terminadas</summary><div class="cqp-history-wrap"><table class="cqp-history"><thead><tr><th>Obra</th><th>Plazo previsto</th><th>Plazo real</th><th>Productividad final</th><th>Atraso</th></tr></thead><tbody>'+closed.map(r=>'<tr><td><button type="button" class="cqp-closed-link" data-cqp-work="'+E(r.id)+'">'+E(r.label)+'</button><small>'+E(r.constructor)+(r.approx&&r.start!==null?' · ≈ Inicio':'')+'</small>'+(!r.final?'<small>'+E(r.reason||'Sin datos comparables')+'</small>':'')+'</td><td>'+weeks(r.plan)+'</td><td>'+weeks(r.calendar)+'</td><td>'+badge(r.final)+'</td><td class="'+(r.final?.late>EPS?'negative':'muted')+'">'+weeks(r.final?.late)+'</td></tr>').join('')+'</tbody></table></div></details>';
 }
 function render(){
  const view=$('view-productividad');if(!view||currentScreen!=='productividad')return;
@@ -16462,7 +16540,7 @@ function render(){
  const options='<option value="*">Todos los constructores</option>'+data.map(g=>'<option value="'+E(g.id)+'" '+(selected===g.id?'selected':'')+'>'+E(g.name)+'</option>').join('');
  const isRemote=isFirebaseEnabled();
  const status=refreshing?refreshProgress:!isRemote?'Modo prueba · datos de este dispositivo':refreshProgress||('Datos disponibles de '+received+'/'+rows.length+' obras · lectura de Firebase'+(refreshAt?' · '+refreshAt:''));
- view.innerHTML='<section class="cqp-shell"><div class="cqp-head"><div><h2>Productividad</h2><p>Ritmo físico certificado por constructor</p></div><button class="cqp-btn cqp-back" type="button" id="cqp-back">← Volver</button></div><div class="cqp-tools"><span class="cqp-readonly">● Solo lectura</span><span class="cqp-status" role="status">'+E(status)+'</span><button class="cqp-btn" id="cqp-refresh" '+(refreshing?'disabled':'')+'>↻ Actualizar</button></div><div class="cqp-kpis">'+kpi('Productividad acumulada',pct(acc.value),acc.count+'/'+active.length+' obras con datos',tone(acc.value),weekLines(acc))+kpi('Últimos 28 días',pct(recent.value),recent.count+'/'+active.length+' obras con datos',tone(recent.value),weekLines(recent,true))+kpi('Tendencia vs 28 días previos',signedPP(trend.value),trend.count+' obras comparables',Number.isFinite(trend.value)?trend.value>=0?'positive':'negative':'muted',trendDetail(trend))+kpi('Obras en ejecución',String(active.length),active.filter(r=>r.late).length+' con avance certificado atrasado','blue')+'</div><p class="cqp-week-hint">Semanas equivalentes certificadas / semanas transcurridas. En grupos se suman las semanas de cada obra; el déficit o adelanto es neto.'+(active.some(r=>r.initialReview)?' ⚠ '+active.filter(r=>r.initialReview).length+' obra(s) activa(s) con inicio histórico a revisar; el acumulado es orientativo.':'')+'</p><section class="cqp-panel"><h3>Ranking de constructores <small>Ordenado por productividad de los últimos 28 días · tocá para desplegar las obras</small></h3>'+rankTable(data)+'<div class="cqp-legend"><span class="positive">≥ 100% · En ritmo</span><span class="watch">90–99% · Seguimiento</span><span class="warn">80–89% · Bajo ritmo</span><span class="negative">&lt; 80% · Crítico</span></div></section><section class="cqp-panel"><div class="cqp-section-head"><h3>Evolución mensual</h3><div class="cqp-filters"><label>Constructor<select id="cqp-select">'+options+'</select></label><label>Período<select id="cqp-months"><option value="6" '+(monthCount===6?'selected':'')+'>6 meses</option><option value="12" '+(monthCount===12?'selected':'')+'>12 meses</option></select></label></div></div>'+monthlyChart(scope,now)+'<p class="cqp-note">Incluye obras activas y terminadas con períodos comparables. Se muestran las semanas ejecutadas / transcurridas sumadas por mes. Los inicios históricos dudosos se excluyen solo del período afectado.</p></section><details class="cqp-panel cqp-work-detail" id="cqp-work-detail" '+(workPanelOpen?'open':'')+'><summary>Rendimiento por obra <small>'+visibleWorks.length+' '+(visibleWorks.length===1?'obra':'obras')+'</small></summary>'+workFilters(data)+workTable(visibleWorks)+(workStatus==='all'&&workSort!=='delay'&&workSort!=='name'?'<p class="cqp-note">Activas: últimos 28 días. Terminadas: productividad final. Sin datos, al final.</p>':'')+'</details><section class="cqp-panel"><h3>Historial de obras terminadas <small>Plazo previsto frente a última certificación</small></h3>'+historyTable(scopeGroups)+finishedDetails(scope)+'<p class="cqp-note">Solo ingresan a los cálculos definitivos las obras terminadas con certificación física completa y fechas válidas. ≈ Inicio inferido cuando falta el real de Gantt; la última certificación es la referencia de cierre.</p></section><details class="cqp-method"><summary>Cómo se calcula la productividad</summary><p>Semanas equivalentes de tareas físicas certificadas ÷ semanas calendario en ejecución. La ponderación vigente por tarea y el umbral del 99% son los mismos de Control de obras. Se excluyen Conforme, pagos por fuera y avances sin certificar. Para las tres obras antiguas se normaliza el plan a 23 semanas pactadas. No se asigna 0% por falta de certificados: se indica sin datos. El ranking reciente usa los últimos 28 días, y la tendencia compara las mismas obras con datos en los dos períodos. La productividad equivale al ritmo respecto del cronograma, no a horas por trabajador. Los inicios inferidos y los primeros 30 días son orientativos. Se excluye del período mensual o de 28 días afectado la obra con inicio estimado y primera carga no reconstruible, avance anterior no fechado, o al menos 2 semanas certificadas de una vez que superan en más de media semana el tiempo estimado hasta la primera certificación. No se recortan valores altos verificables. La tendencia compara los mismos casos: el cambio en semanas cada 4 es una equivalencia del cambio de ritmo, no un nuevo atraso real. El acumulado conserva el cálculo original y los inicios estimados siguen identificados.</p></details></section>';
+ view.innerHTML='<section class="cqp-shell"><div class="cqp-head"><div><h2>Productividad</h2><p>Ritmo físico certificado por constructor</p></div><button class="cqp-btn cqp-back" type="button" id="cqp-back">← Volver</button></div><div class="cqp-tools"><span class="cqp-readonly">● Solo lectura</span><span class="cqp-status" role="status">'+E(status)+'</span><button class="cqp-btn" id="cqp-refresh" '+(refreshing?'disabled':'')+'>↻ Actualizar</button></div><div class="cqp-kpis">'+kpi('Productividad acumulada',pct(acc.value),acc.count+'/'+active.length+' obras con datos',tone(acc.value),weekLines(acc))+kpi('Últimos 28 días',pct(recent.value),recent.count+'/'+active.length+' obras con datos',tone(recent.value),weekLines(recent,true))+kpi('Tendencia vs 28 días previos',signedPP(trend.value),trend.count+' obras comparables',Number.isFinite(trend.value)?trend.value>=0?'positive':'negative':'muted',trendDetail(trend))+kpi('Obras en ejecución',String(active.length),active.filter(r=>r.late).length+' con avance certificado atrasado','blue')+'</div><p class="cqp-week-hint">Semanas equivalentes certificadas / semanas transcurridas. En grupos se suman las semanas de cada obra; el déficit o adelanto es neto.'+(active.some(r=>r.initialReview)?' ⚠ '+active.filter(r=>r.initialReview).length+' obra(s) activa(s) con inicio histórico a revisar; el acumulado es orientativo.':'')+'</p><section class="cqp-panel"><h3>Ranking de constructores <small>Ordenado por productividad de los últimos 28 días · tocá para desplegar las obras</small></h3>'+rankTable(data)+'<div class="cqp-legend"><span class="positive">≥ 100% · En ritmo</span><span class="watch">90–99% · Seguimiento</span><span class="warn">80–89% · Bajo ritmo</span><span class="negative">&lt; 80% · Crítico</span></div></section><details class="cqp-panel cqp-fold-panel" id="cqp-monthly-detail" '+(monthPanelOpen?'open':'')+'><summary class="cqp-fold-summary"><span class="cqp-fold-label"><span class="cqp-fold-arrow" aria-hidden="true"></span><strong>Evolución mensual</strong></span><small>'+monthCount+' meses</small></summary><div class="cqp-monthly-controls"><div class="cqp-filters"><label>Constructor<select id="cqp-select">'+options+'</select></label><label>Período<select id="cqp-months"><option value="6" '+(monthCount===6?'selected':'')+'>6 meses</option><option value="12" '+(monthCount===12?'selected':'')+'>12 meses</option></select></label></div></div>'+monthlyChart(scope,now)+'<p class="cqp-note">Incluye obras activas y terminadas con períodos comparables. Se muestran las semanas ejecutadas / transcurridas sumadas por mes. Los inicios históricos dudosos se excluyen solo del período afectado.</p></details><details class="cqp-panel cqp-work-detail cqp-fold-panel" id="cqp-work-detail" '+(workPanelOpen?'open':'')+'><summary class="cqp-fold-summary"><span class="cqp-fold-label"><span class="cqp-fold-arrow" aria-hidden="true"></span><strong>Rendimiento por obra</strong></span><small>'+visibleWorks.length+' '+(visibleWorks.length===1?'obra':'obras')+'</small></summary>'+workFilters(data)+workTable(visibleWorks)+(workStatus==='all'&&workSort!=='delay'&&workSort!=='name'?'<p class="cqp-note">Activas: últimos 28 días. Terminadas: productividad final. Sin datos, al final.</p>':'')+'</details><details class="cqp-panel cqp-fold-panel" id="cqp-history-panel" '+(historyPanelOpen?'open':'')+'><summary class="cqp-fold-summary"><span class="cqp-fold-label"><span class="cqp-fold-arrow" aria-hidden="true"></span><strong>Historial de obras terminadas</strong></span><small>'+scope.filter(r=>r.finished).length+' '+(scope.filter(r=>r.finished).length===1?'obra':'obras')+'</small></summary><p class="cqp-note">Plazo previsto frente a última certificación</p>'+historyTable(scopeGroups)+finishedDetails(scope)+'<p class="cqp-note">Solo ingresan a los cálculos definitivos las obras terminadas con certificación física completa y fechas válidas. ≈ Inicio inferido cuando falta el real de Gantt; la última certificación es la referencia de cierre.</p></details><details class="cqp-method"><summary>Cómo se calcula la productividad</summary><p>Semanas equivalentes de tareas físicas certificadas ÷ semanas calendario en ejecución. La ponderación vigente por tarea y el umbral del 99% son los mismos de Control de obras. Se excluyen Conforme, pagos por fuera y avances sin certificar. Para las tres obras antiguas se normaliza el plan a 23 semanas pactadas. No se asigna 0% por falta de certificados: se indica sin datos. El ranking reciente usa los últimos 28 días, y la tendencia compara las mismas obras con datos en los dos períodos. La productividad equivale al ritmo respecto del cronograma, no a horas por trabajador. Los inicios inferidos y los primeros 30 días son orientativos. Se excluye del período mensual o de 28 días afectado la obra con inicio estimado y primera carga no reconstruible, avance anterior no fechado, o al menos 2 semanas certificadas de una vez que superan en más de media semana el tiempo estimado hasta la primera certificación. No se recortan valores altos verificables. La tendencia compara los mismos casos: el cambio en semanas cada 4 es una equivalencia del cambio de ritmo, no un nuevo atraso real. El acumulado conserva el cálculo original y los inicios estimados siguen identificados.</p></details></section>';
  $('cqp-back').onclick=()=>showHome();
  $('cqp-refresh').onclick=()=>void refresh();
  $('cqp-select').onchange=e=>{selected=e.target.value;render()};
@@ -16480,7 +16558,7 @@ function render(){
   const panel=$('cqp-work-detail');if(panel)panel.open=true;
   render();$('cqp-work-detail')?.scrollIntoView({block:'start',behavior:'smooth'});
  });
- view.querySelectorAll('[data-cqp-select]').forEach(btn=>btn.onclick=()=>{selected=btn.dataset.cqpSelect;render();$('cqp-select')?.scrollIntoView({block:'nearest',behavior:'smooth'});});
+ view.querySelectorAll('[data-cqp-select]').forEach(btn=>btn.onclick=()=>{selected=btn.dataset.cqpSelect;const panel=$('cqp-monthly-detail');if(panel)panel.open=true;else monthPanelOpen=true;render();$('cqp-monthly-detail')?.scrollIntoView({block:'start',behavior:'smooth'});});
  view.querySelectorAll('[data-cqp-work]').forEach(btn=>btn.onclick=()=>{const o=obrasConfig.find(x=>String(x.id)===btn.dataset.cqpWork);if(o){currentConstructorId=o.constructorId||null;currentObraTab='avances';switchObra(o.id)}});
  if(Number.isFinite(scroll))window.scrollTo(0,scroll);
 }
@@ -16511,7 +16589,12 @@ window.showProductividad=function(){
  $('view-reporte').style.display='none';$('obra-switch')?.classList.add('home-hidden');
  ['tab-avances','tab-finanzas','tab-reporte','tab-gantt'].forEach(id=>{const el=$(id);if(el){el.classList.remove('active');el.style.display='none'}});
  $('header-home-btn')?.style.setProperty('display','inline-flex');setHeaderForHome();$('view-productividad').style.display='block';
- remoteReads.clear();cache.clear();refreshProgress='';refreshAt='';render();
+ remoteReads.clear();cache.clear();refreshProgress='';refreshAt='';
+ // Al entrar, los dos paneles solicitados arrancan contraídos. Los filtros
+ // y actualizaciones mientras permanece en pantalla conservan su apertura.
+ monthPanelOpen=false;historyPanelOpen=false;historyDetailOpen=false;
+ for(const id of ['cqp-monthly-detail','cqp-history-panel','cqp-history-detail']){const panel=$(id);if(panel)panel.open=false;}
+ render();
 };
 window.cqRefreshProductividadVisible=function(){if(currentScreen!=='productividad')return;clearTimeout(rerenderTimer);rerenderTimer=setTimeout(()=>{if(currentScreen==='productividad')render()},160)};
 })();
