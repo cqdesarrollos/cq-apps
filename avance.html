@@ -16126,6 +16126,16 @@ body.cq-productividad-mode #cert-sticky-real{display:none!important}
 #view-productividad .cqp-rank-card .cqp-card-name strong{color:var(--cqp-identity-ink,#315844)}
 #view-productividad .cqp-rank-card .cqp-card-foot{color:var(--cqp-identity-ink,#315844)}
 #view-productividad .cqp-rank-card .cqp-chevron{border-color:var(--cqp-identity-ink,#315844)}
+/* Opción A por obra: misma identidad visual de las obras, sin colorear el rendimiento. */
+#view-productividad .cqp-work-card .cqp-work-card-top{
+ margin:-12px -12px 0;padding:9px 12px;background:var(--cqp-identity-soft,#e9f1ec);
+ border-bottom:1px solid var(--cqp-identity-rank,#e2ebe5);min-width:0;
+}
+#view-productividad .cqp-work-card .cqp-card-name strong,
+#view-productividad .cqp-work-card .cqp-card-name small,
+#view-productividad .cqp-work-card .cqp-main-metric small,
+#view-productividad .cqp-work-card .cqp-card-more{color:var(--cqp-identity-ink,#315844)}
+#view-productividad .cqp-work-card .cqp-chevron{border-color:var(--cqp-identity-ink,#315844)}
 #view-productividad .cqp-fold-summary{
  cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;
  list-style:none;background:#edf4ef;padding:12px!important;min-height:42px;
@@ -16144,7 +16154,8 @@ body.cq-productividad-mode #cert-sticky-real{display:none!important}
 #view-productividad .cqp-monthly-controls .cqp-filters label:first-child{flex:1 1 160px;max-width:340px}
 #view-productividad .cqp-monthly-controls .cqp-filters select{width:100%;max-width:100%}
 @media(max-width:740px){
- #view-productividad .cqp-rank-card .cqp-rank-card-top{margin:-10px -10px 0;padding:8px 10px}
+ #view-productividad .cqp-rank-card .cqp-rank-card-top,
+ #view-productividad .cqp-work-card .cqp-work-card-top{margin:-10px -10px 0;padding:8px 10px}
  #view-productividad .cqp-fold-summary{padding:10px!important;min-height:41px}
  #view-productividad .cqp-fold-label{gap:8px}
 }
@@ -16505,6 +16516,40 @@ function identityStyle(identity){
  return identity?'--cqp-identity-soft:'+identity.soft+';--cqp-identity-rank:'+identity.rank+';--cqp-identity-ink:'+identity.ink:'';
 }
 
+// Los colores de obra son únicamente visuales. Se asignan con toda la configuración
+// (incluidas archivadas), para que no cambien al ordenar, filtrar o desplegar.
+function workBaseHex(value){
+ const hex=constructorHex(value);if(hex)return hex;
+ const hsl=/^hsl\((\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)%\s+(\d+(?:\.\d+)?)%\)$/i.exec(value||'');
+ if(!hsl)return null;
+ const h=Number(hsl[1]),s=Number(hsl[2])/100,l=Number(hsl[3])/100,a=s*Math.min(l,1-l);
+ return '#'+[0,8,4].map(n=>{const k=(n+h/30)%12;return Math.round(255*(l-a*Math.max(-1,Math.min(k-3,9-k,1)))).toString(16).padStart(2,'0')}).join('');
+}
+function workIdentityColors(rows){
+ const all=[...obrasConfig],known=new Set(all.map(o=>String(o.id)));
+ for(const r of rows)if(!known.has(String(r.id))){all.push(r);known.add(String(r.id))}
+ const configured=cqAtrasoCardColors(all),alternates=cqObraCardColors(all);
+ const reserved=new Set([...configured.values()].map(workBaseHex).filter(Boolean));
+ const palette=[...new Set([...alternates.values()].map(workBaseHex).filter(Boolean))];
+ const used=new Set(),out=new Map(),softUsed=new Set();
+ for(const o of all){
+  const id=String(o.id);let color=workBaseHex(configured.get(id));
+  const available=c=>c&&!used.has(c)&&!softUsed.has(colorMix(c,'#ffffff',.68));
+  if(!available(color)){
+   color=palette.find(c=>available(c)&&!reserved.has(c));
+   if(!color)for(let i=0;i<720;i++){
+    const c=hueColor((i*137.508)%360);
+    if(available(c)&&!reserved.has(c)){color=c;break}
+   }
+   color=color||'#6796c9';
+  }
+  const soft=colorMix(color,'#ffffff',.68),rank=colorMix(color,'#ffffff',.5);
+  let ink=colorMix(color,'#203d32',.42);
+  for(let i=0;i<10&&(luminance(soft)+.05)/(luminance(ink)+.05)<4.5;i++)ink=colorMix(ink,'#203d32',.22);
+  used.add(color);softUsed.add(soft);out.set(id,{soft,rank,ink});
+ }
+ return out;
+}
 function rankTable(data){
  const ordered=data.filter(g=>g.active.length).sort((a,b)=>(b.recent.value??-1)-(a.recent.value??-1)||(b.acc.value??-1)-(a.acc.value??-1)||a.name.localeCompare(b.name,'es'));
  if(!ordered.length)return '<div class="cqp-empty">No hay constructores con obras en ejecución.</div>';
@@ -16526,12 +16571,13 @@ function workTiles(r){
 }
 function workTable(rows){
  if(!rows.length)return '<div class="cqp-empty">No hay obras que coincidan con estos filtros.</div>';
+ const identities=workIdentityColors(rows);
  return '<div class="cqp-card-grid cqp-work-grid">'+rows.map(r=>{
   const main=r.finished?r.final:r.recent,acc=r.finished?null:(r.acc||{value:null}),gap=workGapText(r);
   const note=r.finished?'Productividad final · plazo real frente al previsto. No tiene ritmo reciente.':!Number.isFinite(r.recent?.value)?E(r.recent?.reason||r.reason||'Sin datos comparables en los últimos 28 días.'):'';
   const warning=r.initialReview?'<p class="cqp-card-note cqp-warning">⚠ '+E(r.initialReview.reason)+'</p>':'';
   const dateSpan=r.start!==null||r.end!==null?'<p class="cqp-card-note">'+(r.approx?'≈ Inicio estimado: ':'Inicio: ')+dateText(r.start)+(r.finished?' · Últ. certificación: '+dateText(r.end):'')+'</p>':'';
-  return '<details class="cqp-work-card" data-cqp-work-details="'+E(r.id)+'" '+(workOpen.has(r.id)?'open':'')+'><summary class="cqp-work-summary"><span class="cqp-work-card-top"><span class="cqp-card-name"><strong>'+E(r.label)+'</strong><small>'+E(r.constructor)+(r.approx&&r.start!==null?' · ≈ Inicio':'')+'</small></span><span class="cqp-work-state '+(r.finished?'closed':'active')+'">'+(r.finished?'Terminada':'En curso')+'</span><span class="cqp-main-metric '+tone(main?.value)+'"><b>'+pct(main?.value)+'</b><small>'+(r.finished?'Final':'Actual')+'</small></span></span>'+workTiles(r)+compactBars(main,acc,r.finished?'Productividad final':'Últimos 28 días')+
+  return '<details class="cqp-work-card" style="'+identityStyle(identities.get(String(r.id)))+'" data-cqp-work-details="'+E(r.id)+'" '+(workOpen.has(r.id)?'open':'')+'><summary class="cqp-work-summary"><span class="cqp-work-card-top"><span class="cqp-card-name"><strong>'+E(r.label)+'</strong><small>'+E(r.constructor)+(r.approx&&r.start!==null?' · ≈ Inicio':'')+'</small></span><span class="cqp-work-state '+(r.finished?'closed':'active')+'">'+(r.finished?'Terminada':'En curso')+'</span><span class="cqp-main-metric '+tone(main?.value)+'"><b>'+pct(main?.value)+'</b><small>'+(r.finished?'Final':'Actual')+'</small></span></span>'+workTiles(r)+compactBars(main,acc,r.finished?'Productividad final':'Últimos 28 días')+
    (!r.finished?compactEquivalent(r.recent):'')+'<span class="cqp-card-foot"><span class="'+gap.cls+'">'+(gap.cls==='muted'?E(gap.text):r.finished?'Resumen final':'Ritmo certificado')+'</span><span class="cqp-card-more">Ver detalle <span class="cqp-chevron" aria-hidden="true"></span></span></span></summary><div class="cqp-work-body">'+(!r.finished?compactTrend(comparison([r])):'')+dateSpan+warning+(note?'<p class="cqp-card-note">'+note+'</p>':'')+'<button class="cqp-action-link cqp-work-go" type="button" data-cqp-work="'+E(r.id)+'">Abrir avances de esta obra ›</button></div></details>';
  }).join('')+'</div>';
 }
