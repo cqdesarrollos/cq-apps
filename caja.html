@@ -632,7 +632,12 @@ nav.tabs>.tab:focus-visible{outline:2px solid #C2EADB;outline-offset:2px}
   </div>
 </div>
 <div class="modal-bg" id="movementModal"><div class="modal"><div class="modal-hd"><h3 id="movementTitle">Agregar gasto</h3><button class="close" onclick="closeModal('movementModal')">×</button></div><div class="modal-body"><form class="grid" id="movementForm" onsubmit="saveMovement(event)"><div id="cq-caja-config-msg" class="field full" role="status" aria-live="polite" hidden></div><input id="movementId" type="hidden"/><input id="movementType" type="hidden"/><div class="field"><label>Fecha</label><input id="mDate" required="" type="date"/></div><div class="field"><label>Importe</label><input id="mAmount" min="0.01" placeholder="0,00" required="" step="0.01" type="number"/></div><div class="field"><label>Moneda</label><select id="mCurrency"><option value="ars">Pesos (ARS)</option><option value="usd">Dólares (USD)</option></select></div><div class="field" id="mTcField"><label>Tipo de cambio</label><div class="cq-mtc-wrap"><span>$</span><input id="mTc" inputmode="decimal" type="number" min="0.01" step="0.01" placeholder="TC Gerencia"/></div><small class="cq-mtc-help" id="mTcHelp">Caja Gerencia · editable para este movimiento</small></div><div class="field full" id="destinationField"><label>Destino del gasto</label><div class="destination"><div class="dest-option office" id="destOffice" onclick="selectDestination('oficina')">🏢 Oficina</div><div class="dest-option work" id="destWork" onclick="selectDestination('obra',true)">🏗 Obra</div></div><input id="mDestType" type="hidden"/><select class="hide" id="mWork" style="margin-top:9px" onchange="fillCategories();updateMaterialesButtonCC()"><option value="">Seleccionar obra</option></select></div><input id="mConcept" type="hidden"/>
-<div class="field full" id="categoryField"><label>Categoría</label><select id="mCategory" onchange="fillSubrubros();updateMaterialesButtonCC()"><option value="">Seleccionar categoría</option></select></div>
+<div class="field full" id="categoryField"><label for="cqCategoriaBtnCC">Categoría</label>
+<select id="mCategory" hidden aria-hidden="true" tabindex="-1" onchange="fillSubrubros()"><option value="">Seleccionar categoría</option></select>
+<div id="cqCategoriaPickerCC">
+  <button type="button" id="cqCategoriaBtnCC" aria-expanded="false" aria-controls="cqCategoriaPanelCC"><span id="cqCategoriaLabelCC">Seleccionar categoría</span><span aria-hidden="true">▾</span></button>
+  <div class="cq-search-panel" id="cqCategoriaPanelCC"></div>
+</div></div>
 <div class="field full" id="subrubroField"><label>Subrubro</label>
 <div class="cq-search-combo">
   <input id="mSubrubroSearch" type="text" placeholder="Seleccionar o escribir subrubro..." autocomplete="off"
@@ -1455,8 +1460,64 @@ function fillCategories(selected=''){
   el.innerHTML='<option value="">Seleccionar categoría</option>'+cats.map(k=>`<option value="${k}">${esc(CAT_LABELS_CC[k]||k)}${selected===k&&!categoriasPermitidasCC(obraId).includes(k)?' (histórica)':''}</option>`).join('');
   if(selected&&cats.includes(selected))el.value=selected;
   else if(cats.length===1)el.value=cats[0];
+  syncCategoriaCC();
   fillSubrubros();
 }
+// Selector de rubros local, sin diálogo nativo ni consultas al tocarlo.
+function cerrarCategoriaCC(){
+  document.getElementById('cqCategoriaPanelCC').classList.remove('open');
+  document.getElementById('cqCategoriaBtnCC').setAttribute('aria-expanded','false');
+}
+function syncCategoriaCC(){
+  const el=document.getElementById('mCategory');
+  const btn=document.getElementById('cqCategoriaBtnCC');
+  const panel=document.getElementById('cqCategoriaPanelCC');
+  btn.disabled=el.disabled;
+  document.getElementById('cqCategoriaLabelCC').textContent=el.selectedOptions[0]?.textContent||'Seleccionar categoría';
+  // No reconstruir el menú si Firebase devolvió exactamente las mismas opciones.
+  const opciones=Array.from(el.options).filter(o=>o.value).map(o=>[o.value,o.textContent]);
+  const firma=JSON.stringify(opciones);
+  if(panel.dataset.firma!==firma){
+    panel.dataset.firma=firma;
+    panel.innerHTML=opciones.length?opciones.map(([id,label])=>'<button type="button" class="cq-search-option" data-cq-cat="'+esc(id)+'">'+esc(label)+'</button>').join(''):'<div class="note" style="padding:9px">Elegí primero el destino del gasto.</div>';
+  }
+  panel.querySelectorAll('[data-cq-cat]').forEach(b=>{
+    const activo=b.dataset.cqCat===el.value;
+    b.classList.toggle('active',activo);
+    b.setAttribute('aria-pressed',String(activo));
+  });
+  if(btn.disabled)cerrarCategoriaCC();
+}
+document.getElementById('cqCategoriaBtnCC').addEventListener('click',()=>{
+  const el=document.getElementById('mCategory');
+  if(el.disabled)return;
+  const panel=document.getElementById('cqCategoriaPanelCC');
+  if(panel.classList.contains('open')){cerrarCategoriaCC();return;}
+  document.getElementById('mSubrubroPanel').classList.remove('open');
+  document.getElementById('cq-obras-picker-cc')?.classList.remove('open');
+  syncCategoriaCC();
+  panel.classList.add('open');
+  document.getElementById('cqCategoriaBtnCC').setAttribute('aria-expanded','true');
+});
+document.getElementById('cqCategoriaPanelCC').addEventListener('click',e=>{
+  const opcion=e.target.closest('[data-cq-cat]');
+  const el=document.getElementById('mCategory');
+  if(!opcion||el.disabled)return;
+  const valor=opcion.dataset.cqCat;
+  if(!Array.from(el.options).some(o=>o.value===valor))return;
+  cerrarCategoriaCC();
+  if(el.value!==valor){
+    el.value=valor;
+    syncCategoriaCC();
+    el.dispatchEvent(new Event('change',{bubbles:true}));
+  }
+});
+document.addEventListener('click',e=>{
+  if(!document.getElementById('cqCategoriaPickerCC').contains(e.target))cerrarCategoriaCC();
+});
+document.getElementById('cqCategoriaPickerCC').addEventListener('keydown',e=>{
+  if(e.key==='Escape'){e.stopPropagation();cerrarCategoriaCC();document.getElementById('cqCategoriaBtnCC').focus();}
+});
 function fillSubrubros(selected=''){
   const cat=document.getElementById('mCategory').value||'';
   const arr=(gastosConfigCC?.subrubros&&Array.isArray(gastosConfigCC.subrubros[cat]))?gastosConfigCC.subrubros[cat]:[];
@@ -2510,6 +2571,7 @@ async function openMovement(type,id=''){
   ccMaterialesCantidad=0;
   ccMaterialSeleccionado=null;
   document.getElementById('mCategory').value='';
+  cerrarCategoriaCC();
   document.getElementById('mSubrubro').value='';
   document.getElementById('mSubrubroSearch').value='';
   document.getElementById('mDestType').value='';
@@ -2533,6 +2595,7 @@ async function openMovement(type,id=''){
   const faltaConfig=isGasto&&!gastosConfigCC;
   modal.dataset.cqPreparando=faltaConfig?'1':'0';
   ['mCategory','mSubrubroSearch','mWork'].forEach(id=>document.getElementById(id).disabled=!!faltaConfig);
+  syncCategoriaCC();
   document.getElementById('destinationField').style.pointerEvents=faltaConfig?'none':'';
   document.getElementById('categoryField').style.pointerEvents=faltaConfig?'none':'';
   document.getElementById('subrubroField').style.pointerEvents=faltaConfig?'none':'';
@@ -2563,6 +2626,7 @@ async function openMovement(type,id=''){
   ['destinationField','categoryField','subrubroField'].forEach(id=>document.getElementById(id).style.pointerEvents='');
   modal.dataset.cqPreparando='0';
   ['mCategory','mSubrubroSearch','mWork'].forEach(id=>document.getElementById(id).disabled=false);
+  syncCategoriaCC();
   if(avisoConfig){avisoConfig.hidden=true;avisoConfig.classList.remove('error');avisoConfig.textContent='';}
   if(btnGuardar)btnGuardar.disabled=false;
 }
@@ -4754,6 +4818,22 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
 
 /* Categoría y subrubro comparten ancho completo y se ven claros */
 #categoryField,#subrubroField,#cq-obras-field-cc{grid-column:1/-1!important}
+#categoryField #mCategory{display:none!important}
+#cqCategoriaPickerCC{position:relative;width:100%}
+#cqCategoriaBtnCC{
+  width:100%;min-height:39px;padding:8px 11px;border:1px solid #cfddd2;
+  border-radius:10px;background:#fff;color:var(--txt);font:inherit;font-size:12px;font-weight:800;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;text-align:left;
+  touch-action:manipulation;
+}
+#cqCategoriaBtnCC:disabled{opacity:.55;cursor:default}
+#cqCategoriaBtnCC span:last-child{color:var(--green2)}
+#cqCategoriaPanelCC{z-index:245;max-height:min(260px,48vh)}
+#cqCategoriaPanelCC button{
+  display:block;width:100%;border:0;background:#fff;text-align:left;color:var(--txt);font:inherit;
+  font-size:12px;font-weight:700;padding:10px;min-height:35px;touch-action:manipulation;
+}
+#cqCategoriaPanelCC button.active,#cqCategoriaPanelCC button:hover{background:#eef7f1;color:var(--green2)}
 #categoryField select{
   min-height:39px;
   font-size:12px;
@@ -5001,7 +5081,7 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
 #destinationField #mWork{display:none!important}
 
 @media(max-width:760px){
-  #categoryField select,
+  #categoryField select,#cqCategoriaBtnCC,
   #subrubroField .cq-search-combo input,
   #cq-obras-btn-cc{min-height:36px!important;font-size:11px!important}
   .cq-obras-list-cc{max-height:210px}
@@ -5128,9 +5208,7 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
       renderDistribucion();
       syncLegacyWork();
       const catActual=document.getElementById('mCategory').value;
-      const subActual=document.getElementById('mSubrubro').value;
       fillCategories(catActual);
-      if(subActual&&document.getElementById('mCategory').value===catActual)fillSubrubros(subActual);
       updateMaterialesButtonCC();
     });
 
@@ -5147,11 +5225,13 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
 
     document.getElementById('mCategory').addEventListener('change',function(){
       // Si cambia la categoría, descartar obras que ya no admiten esa categoría.
-      const validos=new Set(getObrasDisponibles().map(o=>String(o.id)));
-      cqObrasSeleccionadasCC=cqObrasSeleccionadasCC.filter(id=>validos.has(String(id)));
-      Object.keys(cqImportesPorObraCC).forEach(id=>{
-        if(!validos.has(String(id)))delete cqImportesPorObraCC[id];
-      });
+      if(cqObrasSeleccionadasCC.length){
+        const validos=new Set(getObrasDisponibles().map(o=>String(o.id)));
+        cqObrasSeleccionadasCC=cqObrasSeleccionadasCC.filter(id=>validos.has(String(id)));
+        Object.keys(cqImportesPorObraCC).forEach(id=>{
+          if(!validos.has(String(id)))delete cqImportesPorObraCC[id];
+        });
+      }
       syncAfterCategoryOrSubrubro();
     });
 
@@ -5313,7 +5393,8 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
       document.getElementById('cq-obras-picker-cc')?.classList.remove('open');
     }
 
-    renderObrasLista();
+    // No construir toda la lista de obras archivadas y activas si está cerrada.
+    if(document.getElementById('cq-obras-picker-cc')?.classList.contains('open'))renderObrasLista();
     syncObrasLabel();
     renderDistribucion();
     syncLegacyWork();
@@ -5342,8 +5423,9 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
     }
 
     if(selected&&!cats.includes(selected)&&document.getElementById('movementId').value)cats.push(selected);
-    el.innerHTML='<option value="">Seleccionar categoría</option>'+
-      cats.map(k=>'<option value="'+k+'">'+esc(CAT_LABELS_CC[k]||k)+'</option>').join('');
+    const opciones=[['','Seleccionar categoría'],...cats.map(k=>[String(k),String(CAT_LABELS_CC[k]||k)])];
+    const iguales=el.options.length===opciones.length&&opciones.every(([id,label],i)=>el.options[i].value===id&&el.options[i].textContent===label);
+    if(!iguales)el.innerHTML=opciones.map(([id,label])=>'<option value="'+esc(id)+'">'+esc(label)+'</option>').join('');
 
     if(selected&&cats.includes(selected))el.value=selected;
     else if(cats.length===1)el.value=cats[0];
@@ -5352,11 +5434,17 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
     // Mantener subrubro y texto si la categoría no cambió. No vaciar el formulario
     // por reconstruir opciones tras elegir una obra o recibir parámetros.
     const conservar=el.value===actual&&!!actual;
-    fillSubrubros(conservar?subActual:'');
-    if(conservar&&!subActual&&textoActual){
-      document.getElementById('mSubrubroSearch').value=textoActual;
-      renderSubrubroComboCC(textoActual);
+    const nuevos=gastosConfigCC?.subrubros?.[el.value]||[];
+    const anteriores=window._ccSubrubrosActuales||[];
+    const mismosSubrubros=Array.isArray(nuevos)&&nuevos.length===anteriores.length&&nuevos.every((v,i)=>v===anteriores[i]);
+    if(!conservar||!mismosSubrubros){
+      fillSubrubros(conservar?subActual:'');
+      if(conservar&&!subActual&&textoActual){
+        document.getElementById('mSubrubroSearch').value=textoActual;
+        renderSubrubroComboCC(textoActual);
+      }
     }
+    syncCategoriaCC();
     setTimeout(syncAfterCategoryOrSubrubro,0);
   };
 
@@ -5421,7 +5509,7 @@ window.cqLimpiarMovimientosCajaGerenciaEliminados=function(){
         // texto de búsqueda mientras siga habilitada la categoría elegida.
         const categoriaActual=document.getElementById('mCategory').value||'';
         fillCategories(categoriaActual);
-        renderObrasLista();syncObrasLabel();syncLegacyWork();updateMaterialesButtonCC();
+        // fillCategories ya programa la sincronización; no repetir el render.
       }).catch(e=>console.warn('Caja Chica · actualización de obras de Gastos',e));
     }
   };
