@@ -15376,6 +15376,148 @@ function cqgtToday(){return cqgtDay(cqCertToday());}
 function cqgtPct(p){return Number.isFinite(p)?Math.round(p*100)+'%':'—';}
 function cqgtWeeks(n){return Number.isFinite(n)?n.toLocaleString('es-AR',{minimumFractionDigits:1,maximumFractionDigits:1})+' sem.':'—';}
 function cqgtFinished(meta){return !!(meta?.terminado||constructoresConfig.find(c=>c.id===meta?.constructorId)?.terminado);}
+// Cumplimiento histórico, sólo lectura: 99% físico certificado, sin pagos de Conforme.
+const cqgcEPS=1e-6;
+function cqgcFrac(v){if(v==null||String(v).trim()==='')return null;const n=Number(v);return Number.isFinite(n)&&n>=-cqgcEPS&&n<=1+cqgcEPS?Math.max(0,Math.min(1,n)):null;}
+function cqgcSummary(weeks){
+ const z={onTime:0,late:0,overdue:0,upcoming:0,unknown:0,evaluated:0,total:weeks.length,value:null};
+ for(const w of weeks){const k=w.compliance?.kind||'unknown';z[k]++;}
+ z.evaluated=z.onTime+z.late+z.overdue;z.value=z.evaluated?z.onTime/z.evaluated:null;return z;
+}
+function cqgcUnknown(r,reason){
+ for(const w of r.weeks)w.compliance={kind:'unknown',label:'Sin historial verificable',reason,due:null,completed:null,days:null,certified:null,approx:true};
+ return {...cqgcSummary(r.weeks),reason,approx:true};
+}
+function cqgcBuild(r,certificates){
+ const approx=r.origin?.approx??!(Number.isFinite(r.manual)&&r.manual<=r.today&&(!Number.isFinite(r.first)||r.manual<=r.first));
+ const end=r.finished?r.last:r.today;
+ if(!Number.isFinite(r.start)||!Number.isFinite(end)||end<r.start||r.start>r.today||(Number.isFinite(r.first)&&r.start>r.first))return cqgcUnknown(r,'Sin fecha de inicio o cierre verificable.');
+ const dates=(Array.isArray(certificates)?certificates:[]).map((c,i)=>({c,i,day:cqgtDay(c?.fecha)}));
+ if(!dates.length)return cqgcUnknown(r,'Sin certificaciones históricas.');
+ if(dates.some(x=>x.day===null||x.day>r.today||x.day>end))return cqgcUnknown(r,'Hay certificados sin fecha válida o posterior al corte.');
+ dates.sort((a,b)=>b.day-a.day||(Number(b.c.num)||0)-(Number(a.c.num)||0)||b.i-a.i);
+ const byWeek=new Map(),byKey=new Map(),byName=new Map(),invalid=new Set();
+ for(const w of r.weeks){const id=String(w.id);byWeek.set(id,w);
+  for(const t of w.tasks){
+   const key=t.key,name=normalizarNombreTarea(t.name),lock=cqgcFrac(t.lock);
+   if(!key||byKey.has(key)||lock===null||!Number.isFinite(t.weight)||t.weight<0){invalid.add(id);if(byKey.has(key))invalid.add(byKey.get(key).week);continue;}
+   const task={...t,week:id,lock,name};byKey.set(key,task);
+   const named=id+'|'+name;if(!byName.has(named))byName.set(named,[]);byName.get(named).push(task);
+  }
+ }
+ // Reglas por etapa: una certificación opaca bloquea el retroceso de historial;
+ // una tarea irreconocible afecta su etapa, no automáticamente las demás.
+ const events=dates.map(({c,day})=>{
+  const changes=new Map(),bad=new Set();let globalBad=!Array.isArray(c?.detalleItems)||!c.detalleItems.length;
+  if(!globalBad)for(const det of c.detalleItems){
+   if(!det||typeof det!=='object'){globalBad=true;continue;}
+   const name=normalizarNombreTarea(det.desc);
+   if(esNombreConforme(det.desc)||/\bconforme\s+obra\b/.test(name))continue;
+   const id=String(det.snum??''),hits=byName.get(id+'|'+name)||[];
+   const task=det.taskKey?byKey.get(det.taskKey):(name&&hits.length===1?hits[0]:null);
+   if(!task||task.week!==id||(name&&name!==task.name)){if(byWeek.has(id))bad.add(id);if(task)bad.add(task.week);if(!id||(!byWeek.has(id)&&!task))globalBad=true;continue;}
+   const from=cqgcFrac(det.from),to=cqgcFrac(det.to);
+   if(from===null||to===null||to+cqgcEPS<from){bad.add(id);continue;}
+   if(!changes.has(id))changes.set(id,[]);changes.get(id).push({key:task.key,from,to});
+  }
+  return {day,changes,bad,globalBad};
+ });
+ // No imputar una carga histórica acumulada a un inicio estimado.
+ if(approx){
+  const first=dates.at(-1).day,firstEvents=events.filter(e=>e.day===first),early=new Map();
+  let uncertain=firstEvents.some(e=>e.globalBad||e.bad.size>0),earned=0;
+  for(const e of [...firstEvents].reverse())for(const arr of e.changes.values())for(const x of arr){const p=early.get(x.key);if(!p&&x.from>cqgcEPS)uncertain=true;if(p&&Math.abs(p.to-x.from)>cqgcEPS)uncertain=true;early.set(x.key,{to:x.to});}
+  for(const w of r.weeks){const weight=w.tasks.reduce((n,t)=>n+t.weight,0);if(weight>0)earned+=w.tasks.reduce((n,t)=>n+t.weight*(early.get(t.key)?.to||0),0)/weight;}
+  if(earned>Math.max(1,(first-r.start)/7)+.5)uncertain=true;
+  if(uncertain)return cqgcUnknown(r,'Inicio estimado y primera certificación acumulada o no reconstruible. Confirmá el inicio real en Gantt para comparar.');
+ }
+ for(const w of r.weeks){
+  const id=String(w.id),start=r.start+w.offset,due=start+7,weight=w.tasks.reduce((n,t)=>n+t.weight,0),vals=new Map();
+  for(const t of w.tasks)if(byKey.has(t.key))vals.set(t.key,byKey.get(t.key).lock);
+  const sum=v=>weight>0?w.tasks.reduce((n,t)=>n+t.weight*(v.get(t.key)??0),0)/weight:null;
+  const cert=weight>0&&!invalid.has(id)&&vals.size===w.tasks.length?sum(vals):null;
+  const base={due,completed:null,days:null,certified:cert,approx,reason:''};
+  const unknown=reason=>({...base,kind:'unknown',label:'Sin historial verificable',reason});
+  if(!Number.isFinite(due)||cert===null){w.compliance=unknown('Tareas, pesos o bloqueos físicos no verificables.');continue;}
+  const complete=cert>=.99;let completed=null,barrier=false,changed=false;
+  for(const e of events){
+   if(e.globalBad||e.bad.has(id)){barrier=true;break;}
+   const arr=e.changes.get(id)||[];if(!arr.length)continue;
+   const prior=new Map(vals);let valid=true;
+   for(const x of [...arr].reverse()){if(!prior.has(x.key)||Math.abs(prior.get(x.key)-x.to)>cqgcEPS){valid=false;break;}prior.set(x.key,x.from);}
+   if(!valid){barrier=true;break;}
+   const before=sum(prior),after=sum(vals);changed=true;
+   if(complete&&after>=.99&&before<.99){completed=e.day;break;}
+   for(const [key,val] of prior)vals.set(key,val);
+  }
+  if(complete){
+   if(completed===null){w.compliance=unknown('La fecha en que llegó al 99% certificado no se puede reconstruir.');continue;}
+   const days=completed-due;
+   w.compliance={...base,kind:days>0?'late':'onTime',label:days>0?'Terminada tarde':'En plazo',completed,days};
+  }else{
+   if(barrier||sum(vals)>cqgcEPS||(cert>cqgcEPS&&!changed)){w.compliance=unknown('Historial pendiente incompleto o incoherente.');continue;}
+   if(r.finished&&end<due){w.compliance=unknown('Obra archivada antes del vencimiento sin etapa certificada completa.');continue;}
+   if(end>due||(r.finished&&end===due))w.compliance={...base,kind:'overdue',label:r.finished?'Pendiente al cierre':'Vencida pendiente',days:Math.max(0,end-due)};
+   else w.compliance={...base,kind:'upcoming',label:end>=start?'En curso / por vencer':'Próxima',days:Math.max(0,due-end)};
+  }
+ }
+ return {...cqgcSummary(r.weeks),approx,reason:''};
+}
+function cqgcPct(v){return Number.isFinite(v)?(v*100).toLocaleString('es-AR',{maximumFractionDigits:1})+'%':'—'}
+function cqgcDays(n){return Math.abs(n)+' '+(Math.abs(n)===1?'día':'días')}
+function cqgcDelta(c){if(!c)return '';if(c.kind==='late'||c.kind==='overdue')return '+'+cqgcDays(c.days);if(c.kind==='onTime')return c.days<0?'−'+cqgcDays(c.days):'0 días';if(c.kind==='upcoming')return c.days===0?'Vence hoy':'Faltan '+cqgcDays(c.days);return '';}
+function cqgcDateLine(c){return !c||c.due===null?'':'Vence '+(c.approx?'≈ ':'')+cqgtDate(c.due,false)+(c.completed!==null?' · Cert. '+cqgtDate(c.completed,false):'');}
+function cqgcStatusText(c){if(!c)return 'Sin historial verificable';const d=cqgcDelta(c);return c.label+(d?' · '+d:'');}
+function cqgcStageMarkup(w){
+ const c=w.compliance;if(!c)return '<small>Sin historial verificable</small>';
+ const msg=cqgcStatusText(c),dates=cqgcDateLine(c),pct=Number.isFinite(c.certified)?'Cert. '+cqgcPct(c.certified):'';
+ return '<small class="cqgc-stage-status cqgc-'+c.kind+'" title="'+escHtml(c.reason||msg)+'">'+escHtml(msg)+'</small>'+(dates?'<small class="cqgc-stage-date">'+escHtml(dates)+'</small>':'')+(pct?'<small class="cqgc-stage-cert">'+escHtml(pct)+'</small>':'');
+}
+function cqgcClass(c){return ({onTime:'done',late:'cqgc-late-complete',overdue:'cqgc-overdue',upcoming:'cqgc-upcoming',unknown:'cqgc-unknown'})[c?.kind]||'cqgc-unknown';}
+function cqgcLegend(){return '<div class="cqgt-legend cqgc-legend"><span><i class="done"></i>En plazo</span><span><i class="cqgc-late-complete"></i>Terminada tarde</span><span><i class="cqgc-overdue"></i>Vencida pendiente</span><span><i class="cqgc-upcoming"></i>Próxima / en curso</span><span><i class="cqgc-unknown"></i>No comparable</span><span><i class="today"></i>Hoy</span></div>';}
+const cqgcOpenByWork=new Map(),cqgcRankCache=new Map();
+let cqgcRankingOpen=false;
+function cqgcSummaryMarkup(r){
+ const z=r.compliance||cqgcSummary(r.weeks),has=z.evaluated>0,opened=cqgcOpenByWork.get(r.id)!==false;
+ const metric=(kind,n,label)=>'<div class="cqgc-stat cqgc-stat-'+kind+'"><strong>'+n+'</strong><small>'+label+'</small></div>';
+ return '<details id="cqgc-obra-summary" class="cqgc-panel" '+(opened?'open':'')+'><summary class="cqgc-heading"><span><span class="cqgc-icon" aria-hidden="true">✓</span> Cumplimiento del cronograma</span><small>'+z.total+' etapas</small><i class="cqgc-fold-arrow" aria-hidden="true"></i></summary>'+
+ '<div class="cqgc-summary-grid"><div class="cqgc-stat cqgc-stat-main"><div><small>En plazo</small><span>'+z.onTime+' de '+z.evaluated+' evaluadas</span></div><strong class="'+(has?(z.value>=.9?'cqgc-positive':z.value>=.75?'cqgc-watch':'cqgc-negative'):'')+'">'+cqgcPct(z.value)+'</strong></div>'+
+ metric('onTime',z.onTime,'Completadas en plazo')+metric('late',z.late,'Completadas tarde')+metric('overdue',z.overdue,r.finished?'Vencidas al cierre':'Vencidas pendientes')+metric('upcoming',z.upcoming,'Próximas / en curso')+'</div>'+
+ (has?'<div class="cqgc-stack" role="img" aria-label="'+z.onTime+' en plazo, '+z.late+' terminadas tarde, '+z.overdue+' vencidas pendientes"><i class="onTime" style="width:'+(100*z.onTime/z.evaluated)+'%"></i><i class="late" style="width:'+(100*z.late/z.evaluated)+'%"></i><i class="overdue" style="width:'+(100*z.overdue/z.evaluated)+'%"></i></div>':'')+
+ '<p class="cqgc-note">Sin historial verificable: <b>'+z.unknown+'</b> · '+(z.approx?'Inicio estimado (≈); ':'')+'Evaluadas: vencidas o completadas anticipadamente. 99% físico certificado.'+(z.reason?' <span class="cqgc-reason">'+escHtml(z.reason)+'</span>':'')+'</p></details>';
+}
+function cqgcRankGroupData(today){
+ const useServer=isFirebaseEnabled(),groups=new Map(),ids=new Set(obrasConfig.map(o=>String(o.id)));
+ for(const id of cqgcRankCache.keys())if(!ids.has(id))cqgcRankCache.delete(id);
+ for(const o of obrasConfig){
+  const id=String(o.id),cid=String(o.constructorId||'__sin__'),config=constructoresConfig.find(c=>String(c.id)===cid);
+  const group=groups.get(cid)||{id:cid,name:String(config?.nombre||o.constructor||'Sin constructor'),active:0,archived:0,without:0,onTime:0,late:0,overdue:0,upcoming:0,unknown:0,evaluated:0};
+  groups.set(cid,group);if(cqgtFinished(o))group.archived++;else group.active++;
+  // Sólo snapshots confirmados por el sincronizador existente (no escrituras).
+  const raw=useServer?cqRemoteObraBaselines.get(o.id):estadosObras[o.id];
+  if(!raw||typeof raw!=='object'){group.without++;continue;}
+  const key=JSON.stringify([today,o.label,o.obraNum,o.constructorId,o.terminado,o.tipoPlantas,o.plantillaVersion,o.tipoCimentacion,config?.terminado,config?.nombre,String(window._auth?.currentUser?.uid||window._cqFirebaseUser?.uid||'')]);
+  const cached=cqgcRankCache.get(id);let r;
+  if(useServer&&!cqIsLegacy(o)&&cached?.raw===raw&&cached?.key===key)r=cached.row;
+  else{r=cqgtData(o,raw,today);if(useServer&&!cqIsLegacy(o))cqgcRankCache.set(id,{raw,key,row:r});}
+  const z=r.compliance||cqgcSummary(r.weeks);if(!z.total){group.without++;continue;}
+  for(const k of ['onTime','late','overdue','upcoming','unknown','evaluated'])group[k]+=z[k];
+ }
+ return [...groups.values()].map(g=>({...g,value:g.evaluated?g.onTime/g.evaluated:null})).sort((a,b)=>(b.value??-1)-(a.value??-1)||b.evaluated-a.evaluated||a.name.localeCompare(b.name,'es'));
+}
+function cqgcRankMarkup(today){
+ let groups;try{groups=cqgcRankGroupData(today);}catch(e){console.warn('Gantt: ranking no disponible',e);return '<p class="cqgc-note">No se pudo reconstruir el ranking. El cronograma sigue disponible.</p>';}if(!groups.length)return '<p class="cqgc-note">No hay constructores para comparar.</p>';
+ let pos=0;
+ const rows=groups.map(g=>{
+  const has=Number.isFinite(g.value),rank=has?++pos+'°':'—',tone=has?(g.value>=.9?'positive':g.value>=.75?'watch':'negative'):'muted';
+  return '<div class="cqgc-rank-row"><span class="cqgc-rank-pos">'+rank+'</span><div class="cqgc-rank-name"><strong>'+escHtml(g.name)+'</strong><small>'+g.active+' en curso · '+g.archived+' archivadas</small><small>'+(has?g.onTime+'/'+g.evaluated+' en plazo · '+g.late+' tarde · '+g.overdue+' vencidas':'Sin etapas evaluables')+'</small>'+
+  (g.unknown||g.without?'<small class="cqgc-rank-excluded">'+(g.unknown?g.unknown+' etapas no comparables':'')+(g.unknown&&g.without?' · ':'')+(g.without?g.without+' obras sin datos confirmados':'')+'</small>':'')+'</div>'+
+  '<span class="cqgc-rank-track" aria-hidden="true"><i class="cqgc-rank-'+tone+'" style="width:'+(has?g.value*100:0)+'%"></i></span><strong class="cqgc-rank-pct cqgc-'+tone+'">'+cqgcPct(g.value)+'</strong></div>';
+ }).join('');
+ return '<div class="cqgc-rank-list">'+rows+'</div><p class="cqgc-note">Ponderado por etapas evaluadas. Incluye obras en curso y archivadas; no depende de los filtros del calendario. ≥ 90% verde · 75–89,9% seguimiento · &lt; 75% rojo.</p>';
+}
+function cqgcRankPanel(today){return '<details id="cqgc-ranking" class="cqgc-panel cqgc-rank-panel" '+(cqgcRankingOpen?'open':'')+'><summary class="cqgc-heading"><span><span class="cqgc-icon" aria-hidden="true">▥</span> Ranking de cumplimiento</span><small>En curso + archivadas</small><i class="cqgc-fold-arrow" aria-hidden="true"></i></summary><div id="cqgc-rank-content">'+(cqgcRankingOpen?cqgcRankMarkup(today):'')+'</div></details>';}
+
 function cqgtData(meta,raw,today=cqgtToday()){
   const c=constructoresConfig.find(x=>x.id===meta.constructorId);
   const certs=cqCertDateRange(raw);
@@ -15394,7 +15536,7 @@ function cqgtData(meta,raw,today=cqgtToday()){
     let totalWeight=0,totalProgress=0,totalTasks=0,taskProgress=0;
     for(const s of getSemanas()){
       const idx=(s.displayNum||s.num)-1;
-      const tasks=getItems(s.num).map((it,i)=>({it,i})).filter(x=>esTareaFisica(s.num,x.i,x.it,conforme)).map(({it,i})=>({name:String(it.desc||'Tarea'),pct:cqgtClamp(getAv(s.num,i)),weight:Math.max(0,Number(getMontoRaw(s.num,i))||0)}));
+      const tasks=getItems(s.num).map((it,i)=>({it,i})).filter(x=>esTareaFisica(s.num,x.i,x.it,conforme)).map(({it,i})=>({name:String(it.desc||'Tarea'),pct:cqgtClamp(getAv(s.num,i)),weight:Math.max(0,Number(getMontoRaw(s.num,i))||0),key:taskStateKey(s.num,i,it),lock:getLockedAv(s.num,i)}));
       if(!tasks.length)continue;
       const weight=tasks.reduce((a,t)=>a+t.weight,0), progress=tasks.reduce((a,t)=>a+t.weight*t.pct,0), sum=tasks.reduce((a,t)=>a+t.pct,0);
       const pct=weight>0?cqgtClamp(progress/weight):cqgtClamp(sum/tasks.length);
@@ -15403,6 +15545,7 @@ function cqgtData(meta,raw,today=cqgtToday()){
       result.duration=Math.max(result.duration,idx+1);
     }
     if(!result.weeks.length)return result;
+    try{result.compliance=cqgcBuild(result,getCertificados());}catch(e){console.warn('Gantt: cumplimiento no disponible',meta.id,e);result.compliance=cqgcUnknown(result,'No se pudo reconstruir el historial.');}
     result.pct=totalWeight>0?cqgtClamp(totalProgress/totalWeight):cqgtClamp(taskProgress/totalTasks);
     const executed=result.weeks.reduce((a,w)=>a+(w.pct>=.99?1:w.pct),0);
     result.remaining=Math.max(0,result.weeks.length-executed);
@@ -15434,8 +15577,8 @@ function cqgtStatus(pct,day,r){
   if(day!==null&&r.today>=day&&r.today<day+7&&!r.finished)return ['current','Pendiente · semana actual'];
   return ['planned',r.finished?'Pendiente':'Programada'];
 }
-function cqgtBar(pct,offset,day,r,label,title,week=null){
-  const [cls,status]=cqgtStatus(pct,day,r),tip=`${title} · ${cqgtPct(pct)} · ${status}${day!==null?' · '+cqgtDate(day)+' a '+cqgtDate(day+6):''}`;
+function cqgtBar(pct,offset,day,r,label,title,week=null,compliance=undefined){
+  const [cls,status]=compliance===undefined?cqgtStatus(pct,day,r):[cqgcClass(compliance),cqgcStatusText(compliance)+(cqgcDateLine(compliance)?' · '+cqgcDateLine(compliance):'')+(Number.isFinite(compliance?.certified)?' · Cert. '+cqgcPct(compliance.certified):'')],tip=`${title} · ${cqgtPct(pct)} · ${status}${day!==null?' · '+cqgtDate(day)+' a '+cqgtDate(day+6):''}`;
   const tag=week===null?'span':'button',attrs=week===null?'':`type="button" data-cqgt-inspect="${escHtml(r.id)}" data-week="${escHtml(week)}"`;
   return `<${tag} ${attrs} class="cqgt-bar ${cls}" style="left:calc(var(--cqgt-unit) * ${offset/7});width:calc(var(--cqgt-unit) - 4px)" title="${escHtml(tip)}" aria-label="${escHtml(tip)}"><i style="width:${Math.min(100,Math.max(0,pct*100))}%"></i><b>${escHtml(label)}</b></${tag}>`;
 }
@@ -15472,6 +15615,7 @@ function cqgtRestoreScroll(el,s){const sc=el.querySelector('.cqgt-scroll');if(s&
 function renderGanttObra(){
   const el=document.getElementById('view-gantt'),meta=currentObra();if(!el||!meta)return;
   const previous=el.dataset.obra===String(meta.id)?cqgtScrollState(el):null;
+  if(el.dataset.obra===String(meta.id)){const previousSummary=el.querySelector('#cqgc-obra-summary');if(previousSummary)cqgcOpenByWork.set(String(meta.id),previousSummary.open); }
   el.dataset.obra=String(meta.id);
   const r=cqgtData(meta,state), count=Math.max(1,r.duration);
   const opened=w=>cqgtOpenWeeks.has(r.id+'|'+w.id);
@@ -15479,8 +15623,8 @@ function renderGanttObra(){
   for(const w of r.weeks){
     const day=r.start===null?null:r.start+w.offset;
     const status=cqgtStatus(w.pct,day,r)[1];
-    const name=`<button type="button" class="cqgt-stage-btn" data-cqgt-week="${escHtml(w.id)}" aria-expanded="${opened(w)}"><span class="cqgt-chevron">${opened(w)?'▾':'▸'}</span><span class="cqgt-week-badge">S${w.number}</span><span class="cqgt-stage-name"><strong>${escHtml(w.title)}</strong><small>${escHtml(status)}</small></span><b class="cqgt-pct">${cqgtPct(w.pct)}</b></button>`;
-    rows+=cqgtRow(name,cqgtBar(w.pct,w.offset,day,r,cqgtPct(w.pct),w.title),r.start,count,r.today,'cqgt-stage-row');
+    const name=`<button type="button" class="cqgt-stage-btn" data-cqgt-week="${escHtml(w.id)}" aria-expanded="${opened(w)}"><span class="cqgt-chevron">${opened(w)?'▾':'▸'}</span><span class="cqgt-week-badge">S${w.number}</span><span class="cqgt-stage-name"><strong>${escHtml(w.title)}</strong>${cqgcStageMarkup(w)}</span><b class="cqgt-pct">${cqgtPct(w.pct)}</b></button>`;
+    rows+=cqgtRow(name,cqgtBar(w.pct,w.offset,day,r,cqgtPct(w.pct),w.title,null,w.compliance??null),r.start,count,r.today,'cqgt-stage-row');
     if(opened(w))for(const t of w.tasks){
       rows+=cqgtRow(`<span class="cqgt-task-label"><span>${escHtml(t.name)}</span><b>${cqgtPct(t.pct)}</b></span>`,cqgtBar(t.pct,w.offset,day,r,cqgtPct(t.pct),t.name),r.start,count,r.today,'cqgt-task-row');
     }
@@ -15491,8 +15635,10 @@ function renderGanttObra(){
     <section class="cqgt-date-card"><div class="cqgt-date-summary"><div class="cqgt-date-field"><label for="cqgt-start">Inicio de obra</label><strong>${r.origin?.approx&&r.start!==null?'≈ ':''}${cqgtDate(r.start)}</strong></div><small class="cqgt-date-source">${escHtml(source)}</small><button type="button" class="cqgt-btn cqgt-edit" id="cqgt-edit" aria-controls="cqgt-date-editor" aria-expanded="false" onclick="cqgtToggleDateEditor(true)"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m15.5 5.5 3 3M4 20l4.5-1 12-12-3.5-3.5-12 12L4 20Z"/></svg>Editar</button></div>
     <div class="cqgt-controls cqgt-date-editor" id="cqgt-date-editor" hidden><input id="cqgt-start" type="date" aria-label="Fecha de inicio de obra" value="${cqgtIso(r.start)}" min="1900-01-01" max="9998-12-31"><button type="button" class="cqgt-btn cqgt-primary" onclick="cqgtApplyDate(false)">Guardar fecha</button><button type="button" class="cqgt-btn" onclick="cqgtApplyDate(true)" ${r.manual===null?'disabled':''}>Usar inicio automático</button><button type="button" class="cqgt-btn" onclick="cqgtToggleDateEditor(false)">Cancelar</button></div></section>
     <div class="cqgt-kpis cqgt-individual-kpis"><div class="cqgt-progress-card"><div class="cqgt-progress-part"><small>Avance físico</small><div class="cqgt-ring" style="--cqgt-progress:${Number.isFinite(r.pct)?cqgtClamp(r.pct)*100:0}%"><strong>${cqgtPct(r.pct)}</strong></div></div><div class="cqgt-plan-part"><small>Plazo planificado</small><strong>${r.contractWeeks?r.contractWeeks+' semanas':r.duration?r.duration+' semanas':'—'}</strong></div></div>${cqgtKpi('Fin previsto',cqgtDate(r.planEnd),'','blue')}${cqgtKpi(r.finished?'Última certificación':'Fin estimado',r.finished?cqgtDate(r.last):cqgtEstimateText(r),r.finished?'Referencia':r.estimate!==null?'Proyección orientativa':'')}<div class="cqgt-delay-strip${r.delay!==null&&r.delay>=.05?' is-late':''}"><small>Atraso calendario</small><strong>${cqgtWeeks(r.delay)}</strong></div></div>
-    ${r.weeks.length?`<div class="cqgt-chart-heading"><div class="cqgt-chart-title"><strong>Semanas y tareas</strong><small>Tocá una etapa para desplegar sus tareas.</small></div><div class="cqgt-chart-actions"><button type="button" class="cqgt-btn cqgt-expand" onclick="cqgtSetAllWeeks(${!anyOpened})">${anyOpened?'⌃ Contraer':'⌄ Expandir'}</button>${cqgtNav()}</div></div>${cqgtChart('Etapa / avance',r.start,count,r.today,rows,true)}${cqgtLegend()}`:'<div class="cqgt-empty">No hay semanas de ejecución física en este cronograma.</div>'}
+    ${cqgcSummaryMarkup(r)}
+    ${r.weeks.length?`<div class="cqgt-chart-heading"><div class="cqgt-chart-title"><strong>Semanas y tareas</strong><small>Tocá una etapa para desplegar sus tareas.</small></div><div class="cqgt-chart-actions"><button type="button" class="cqgt-btn cqgt-expand" onclick="cqgtSetAllWeeks(${!anyOpened})">${anyOpened?'⌃ Contraer':'⌄ Expandir'}</button>${cqgtNav()}</div></div>${cqgtChart('Etapa / avance',r.start,count,r.today,rows,true)}${cqgcLegend()}${anyOpened?'<small class="cqgc-note">Tareas desplegadas: colores de avance originales.</small>'+cqgtLegend():''}`:'<div class="cqgt-empty">No hay semanas de ejecución física en este cronograma.</div>'}
     <p class="cqgt-note">Las barras indican la semana planificada y el avance actual, no fechas reales de ejecución de cada tarea. Atraso: misma regla que Control de obras. Se cuentan certificaciones o semanas calendario vencidas, la cantidad mayor. Solo 5.98, 2.99 y 27.99: al vencer 23 semanas se suman semanas excedidas y pendientes. Fin estimado = inicio + plazo + atraso, con el trabajo pendiente como mínimo. No modifica certificaciones. Conforme de obra no integra el cronograma.</p></section>`;
+  const compliancePanel=el.querySelector('#cqgc-obra-summary');if(compliancePanel)compliancePanel.addEventListener('toggle',()=>{if(compliancePanel.isConnected)cqgcOpenByWork.set(r.id,compliancePanel.open);});
   el.querySelectorAll('[data-cqgt-week]').forEach(btn=>btn.addEventListener('click',()=>{const key=r.id+'|'+btn.dataset.cqgtWeek;if(cqgtOpenWeeks.has(key))cqgtOpenWeeks.delete(key);else cqgtOpenWeeks.add(key);renderGanttObra();}));
   cqgtRestoreScroll(el,previous);
 }
@@ -15531,12 +15677,13 @@ function showGanttGeneral(){
   document.getElementById('obra-switch')?.classList.add('home-hidden');
   ['tab-avances','tab-finanzas','tab-reporte','tab-gantt'].forEach(id=>{const el=document.getElementById(id);if(el){el.classList.remove('active');el.style.display='none';}});
   document.getElementById('header-home-btn')?.style.setProperty('display','inline-flex');setHeaderForHome();
-  document.getElementById('view-gantt-general').style.display='block';renderGanttGeneral();
+  document.getElementById('view-gantt-general').style.display='block';cqgcRankingOpen=false;const oldRank=document.getElementById('cqgc-ranking');if(oldRank)oldRank.open=false;renderGanttGeneral();
 }
 function cqgtOpenObra(id){const o=obrasConfig.find(m=>String(m.id)===String(id));if(!o)return;currentConstructorId=o.constructorId||null;currentObraTab='gantt';switchObra(o.id);}
 function renderGanttGeneral(){
   const el=document.getElementById('view-gantt-general');if(!el)return;
   const before=cqgtScrollState(el),today=cqgtToday();
+  const oldRanking=el.querySelector('#cqgc-ranking');if(oldRanking)cqgcRankingOpen=oldRanking.open;
   const metas=obrasConfig.filter(m=>(cqgtGeneralFilter==='all'||(cqgtGeneralFilter==='finished'?cqgtFinished(m):!cqgtFinished(m)))&&(cqgtGeneralConstructor==='all'||String(m.constructorId)===cqgtGeneralConstructor));
   const data=metas.map(m=>cqgtData(m,estadosObras[m.id],today)).sort((a,b)=>(a.start??Infinity)-(b.start??Infinity)||a.label.localeCompare(b.label,'es',{numeric:true}));
   const dated=data.filter(r=>r.start!==null&&r.weeks.length),undated=data.filter(r=>r.start===null||!r.weeks.length);
@@ -15550,7 +15697,7 @@ function renderGanttGeneral(){
     for(const r of dated){
       const task=r.current?'Pendiente: S'+r.current.number+' '+r.current.title:'Tareas completas';
       const label=`<button type="button" class="cqgt-obra-btn" data-cqgt-obra="${escHtml(r.id)}"><span class="cqgt-obra-title"><b>${escHtml(r.label)}</b><strong>${cqgtPct(r.pct)}</strong></span><small>${escHtml(r.constructor)}${r.finished?' · Terminada':''}</small><span class="cqgt-obra-next" title="${escHtml(task)}">${escHtml(task)}</span><span class="cqgt-obra-dates">Prev. ${cqgtDate(r.planEnd,false)} · ${r.finished?'Últ. cert. '+cqgtDate(r.last,false):'Est. '+(r.estimate!==null?cqgtDate(r.estimate,false):cqgtEstimateText(r))}</span>${r.delay!==null&&r.delay>=.05?`<span class="cqgt-delay-chip">Atraso ${cqgtWeeks(r.delay)}</span>`:''}</button>`;
-      let marks='';for(const w of r.weeks){const day=r.start+w.offset;marks+=cqgtBar(w.pct,day-start,day,r,'S'+w.number+' · '+w.title,w.title,w.id);}
+      let marks='';for(const w of r.weeks){const day=r.start+w.offset;marks+=cqgtBar(w.pct,day-start,day,r,'S'+w.number+' · '+w.title,w.title,w.id,w.compliance??null);}
       if(r.estimate!==null&&r.estimate>r.planEnd){const from=r.planEnd+1;marks+=`<span class="cqgt-extension" style="left:calc(var(--cqgt-unit) * ${(from-start)/7});width:max(2px,calc(var(--cqgt-unit) * ${(r.estimate-from+1)/7} - 3px))" title="Extensión proyectada hasta ${cqgtDate(r.estimate)}"></span>`;}
       rows+=cqgtRow(label,marks,start,count,today,'cqgt-general-row');
     }
@@ -15559,16 +15706,18 @@ function renderGanttGeneral(){
   el.innerHTML=`<section class="cqgt-panel cqgt-general-panel">${cqgtHeading('Gantt general','Cronograma de obras',false)}
     <div class="cqgt-controls cqgt-general-filters"><div class="cqgt-filter-group"><label>Estado</label><div class="cqgt-status-segments" role="group" aria-label="Estado de las obras">${[['active','En curso'],['all','Todas'],['finished','Terminadas']].map(([v,name])=>`<button type="button" class="cqgt-btn${cqgtGeneralFilter===v?' is-selected':''}" aria-pressed="${cqgtGeneralFilter===v}" onclick="cqgtGeneralFilter='${v}';renderGanttGeneral()">${name}</button>`).join('')}</div></div><div class="cqgt-filter-group"><label for="cqgt-general-constructor">Constructor</label><select id="cqgt-general-constructor" onchange="cqgtGeneralConstructor=this.value;renderGanttGeneral()">${options}</select></div></div>
     <div class="cqgt-kpis cqgt-general-kpis">${cqgtKpi('Obras',String(data.length),'','blue')}${cqgtKpi('Con cronograma fechado',String(dated.length),'','green')}${cqgtKpi('Con atraso calendario',String(dated.filter(r=>!r.finished&&r.delay>=.05).length),'','red')}${cqgtKpi('Sin fecha / cronograma',String(undated.length))}</div>
-    ${dated.length?`<div class="cqgt-chart-heading"><div class="cqgt-chart-title"><strong>Calendario por obra</strong><small>Tocá un bloque para ver tareas; tocá la obra para abrir su Gantt.</small></div><div class="cqgt-chart-actions"><span class="cqgt-view-label">Vista semanal</span>${cqgtNav()}</div></div><div id="cqgt-inspector" class="cqgt-inspector" hidden></div>${cqgtChart('Obra / avance / fechas',start,count,today,rows,false)}${cqgtLegend()}<p class="cqgt-note cqgt-extension-note"><span></span> Extensión estimada posterior al fin planificado.</p>`:'<div class="cqgt-empty">No hay obras con fecha y semanas para los filtros elegidos.</div>'}
+    ${cqgcRankPanel(today)}
+    ${dated.length?`<div class="cqgt-chart-heading"><div class="cqgt-chart-title"><strong>Calendario por obra</strong><small>Tocá un bloque para ver tareas; tocá la obra para abrir su Gantt.</small></div><div class="cqgt-chart-actions"><span class="cqgt-view-label">Vista semanal</span>${cqgtNav()}</div></div><div id="cqgt-inspector" class="cqgt-inspector" hidden></div>${cqgtChart('Obra / avance / fechas',start,count,today,rows,false)}${cqgcLegend()}<p class="cqgt-note cqgt-extension-note"><span></span> Extensión estimada posterior al fin planificado.</p>`:'<div class="cqgt-empty">No hay obras con fecha y semanas para los filtros elegidos.</div>'}
     ${undated.length?`<div class="cqgt-undated"><h3>Obras sin fecha o cronograma</h3>${undated.map(r=>`<button type="button" class="cqgt-undated-btn" data-cqgt-obra="${escHtml(r.id)}"><b>${escHtml(r.label)}</b><span>${escHtml(r.constructor)} · ${r.start===null?'Sin fecha de inicio':'Sin semanas físicas'}</span><strong>${cqgtPct(r.pct)} →</strong></button>`).join('')}</div>`:''}
     <p class="cqgt-note">Inicio: fecha exacta de Gantt o estimación de la semana anterior a la primera certificación; para las tres obras antiguas se conserva su referencia especial. Los bloques son semanas planificadas con el avance físico actual. El atraso y fin estimado son referencias de calendario, no cálculos financieros.</p></section>`;
+  const rankPanel=el.querySelector('#cqgc-ranking');if(rankPanel)rankPanel.addEventListener('toggle',()=>{if(!rankPanel.isConnected)return;cqgcRankingOpen=rankPanel.open;const content=rankPanel.querySelector('#cqgc-rank-content');if(rankPanel.open&&content&&!content.innerHTML)content.innerHTML=cqgcRankMarkup(today);});
   el.querySelectorAll('[data-cqgt-obra]').forEach(btn=>btn.addEventListener('click',()=>cqgtOpenObra(btn.dataset.cqgtObra)));
   el.querySelectorAll('[data-cqgt-inspect]').forEach(btn=>btn.addEventListener('click',()=>{
     const r=data.find(x=>x.id===btn.dataset.cqgtInspect),w=r?.weeks.find(x=>String(x.id)===btn.dataset.week);
     const info=el.querySelector('#cqgt-inspector');if(!r||!w||!info)return;
     const day=r.start+w.offset;
     info.hidden=false;
-    info.innerHTML=`<div><b>${escHtml(r.label)} · S${w.number} · ${escHtml(w.title)}</b><span>${cqgtDate(day)} al ${cqgtDate(day+6)} · ${cqgtPct(w.pct)} · ${escHtml(cqgtStatus(w.pct,day,r)[1])}</span></div><div class="cqgt-inspector-tasks">${w.tasks.map(t=>`<span>${escHtml(t.name)} <b>${cqgtPct(t.pct)}</b></span>`).join('')}</div><button type="button" class="cqgt-btn" aria-label="Cerrar detalle">Cerrar</button>`;
+    info.innerHTML=`<div><b>${escHtml(r.label)} · S${w.number} · ${escHtml(w.title)}</b><span>${cqgtDate(day)} al ${cqgtDate(day+6)} · ${cqgtPct(w.pct)} · ${escHtml(cqgcStatusText(w.compliance))}</span><span>${escHtml(cqgcDateLine(w.compliance))}${Number.isFinite(w.compliance?.certified)?' · Cert. '+cqgcPct(w.compliance.certified):''}</span></div><div class="cqgt-inspector-tasks">${w.tasks.map(t=>`<span>${escHtml(t.name)} <b>${cqgtPct(t.pct)}</b></span>`).join('')}</div><button type="button" class="cqgt-btn" aria-label="Cerrar detalle">Cerrar</button>`;
     info.querySelector('button').addEventListener('click',()=>{info.hidden=true;});
   }));
   cqgtRestoreScroll(el,before);
@@ -15766,6 +15915,86 @@ html.cq-employee-readonly-avances #view-gantt #cqgt-edit{display:none!important}
 }
 
 </style>
+<style id="cq-gantt-cumplimiento-v1">
+/* Historial de cumplimiento: estilos exclusivamente del Gantt. */
+.cqgt-panel .cqgc-panel{background:#fff;border:1px solid #dbe6ef;border-radius:12px;overflow:hidden;margin:0 0 14px;min-width:0;color:#203c37}
+.cqgt-panel .cqgc-heading{display:flex;align-items:center;justify-content:space-between;gap:7px;padding:10px 12px;cursor:pointer;list-style:none;background:#e8f0fa;color:#386e9e;font-size:14px;font-weight:800;line-height:1.25;margin:0}
+.cqgt-panel .cqgc-heading::-webkit-details-marker{display:none}
+.cqgt-panel .cqgc-heading::marker{content:""}
+.cqgt-panel .cqgc-heading>span{display:flex;align-items:center;min-width:0;gap:7px;flex:1}
+.cqgt-panel .cqgc-icon{display:grid;place-items:center;width:24px;height:24px;background:#d4e4f4;border-radius:6px;color:#315f8a;flex:none;font-size:16px}
+.cqgt-panel .cqgc-heading small{color:#57778e;font-size:11px;font-weight:700;line-height:1.2;text-align:right;flex:none}
+.cqgt-panel .cqgc-fold-arrow{width:8px;height:8px;flex:0 0 8px;border-right:2px solid #527f9d;border-bottom:2px solid #527f9d;transform:rotate(45deg);margin:0 2px 4px 2px}
+.cqgt-panel .cqgc-panel[open]>.cqgc-heading .cqgc-fold-arrow{transform:rotate(225deg);margin-bottom:-2px}
+.cqgt-panel .cqgc-summary-grid{padding:9px 10px;display:grid;grid-template-columns:1.25fr repeat(4,minmax(0,1fr));gap:7px}
+.cqgt-panel .cqgc-stat{min-width:0;border-radius:9px;padding:9px 10px;display:flex;flex-direction:column;justify-content:center;gap:4px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.cqgt-panel .cqgc-stat strong{font-size:23px;line-height:1.08;font-weight:850;white-space:nowrap;letter-spacing:-.035em}
+.cqgt-panel .cqgc-stat small{font-size:11px;line-height:1.25;font-weight:700}
+.cqgt-panel .cqgc-stat-main{background:#f5f8f9;border:1px solid #e1e9eb;color:#315844}
+.cqgt-panel .cqgc-stat-main small,.cqgt-panel .cqgc-stat-main span{display:block;font-size:11px;color:#647a76;line-height:1.25}
+.cqgt-panel .cqgc-stat-main span{font-weight:500;margin:3px 0 0}
+.cqgt-panel .cqgc-stat-onTime{background:#e8f4ee;color:#247553}
+.cqgt-panel .cqgc-stat-late{background:#fbefd9;color:#98601f}
+.cqgt-panel .cqgc-stat-overdue{background:#fae9e7;color:#a94541}
+.cqgt-panel .cqgc-stat-upcoming{background:#e8f0fa;color:#386e9e}
+.cqgt-panel .cqgc-stack{height:8px;display:flex;overflow:hidden;border-radius:6px;background:#eaf0ef;margin:0 10px 9px}
+.cqgt-panel .cqgc-stack i.onTime{background:#62a982}.cqgt-panel .cqgc-stack i.late{background:#d9ae64}.cqgt-panel .cqgc-stack i.overdue{background:#d57c78}
+.cqgt-panel .cqgc-note{font-size:11px;color:#617473;line-height:1.45;margin:0;padding:0 11px 10px;overflow-wrap:anywhere}
+.cqgt-panel .cqgc-reason{color:#96611f;display:block;margin-top:4px}
+.cqgt-panel .cqgc-stage-status{font-weight:750!important;line-height:1.24;overflow-wrap:anywhere}
+.cqgt-panel .cqgc-onTime,.cqgt-panel .cqgc-positive{color:#247553!important}
+.cqgt-panel .cqgc-late,.cqgt-panel .cqgc-watch{color:#98601f!important}
+.cqgt-panel .cqgc-overdue,.cqgt-panel .cqgc-negative{color:#a94541!important}
+.cqgt-panel .cqgc-upcoming{color:#386e9e!important}
+.cqgt-panel .cqgc-unknown,.cqgt-panel .cqgc-muted{color:#737e83!important}
+.cqgt-panel .cqgc-stage-date,.cqgt-panel .cqgc-stage-cert{font-size:10px;line-height:1.25;color:#687f7a;overflow-wrap:anywhere}
+.cqgt-panel .cqgt-stage-row{min-height:66px}
+.cqgt-panel .cqgt-bar.cqgc-late-complete,.cqgt-panel .cqgc-legend i.cqgc-late-complete{background:#efd7a6;border-color:#d9b879;color:#77511a!important}
+.cqgt-panel .cqgt-bar.cqgc-late-complete i{background:#e7c587}
+.cqgt-panel .cqgt-bar.cqgc-overdue,.cqgt-panel .cqgc-legend i.cqgc-overdue{background:#f7dedb;border-color:#d99d98;color:#8e3835!important}
+.cqgt-panel .cqgt-bar.cqgc-overdue i{background:#df9a94}
+.cqgt-panel .cqgt-bar.cqgc-upcoming,.cqgt-panel .cqgc-legend i.cqgc-upcoming{background:#e4ecf8;border-color:#adc8e3;color:#386e9e!important}
+.cqgt-panel .cqgt-bar.cqgc-upcoming i{background:#9fbbd8}
+.cqgt-panel .cqgt-bar.cqgc-unknown,.cqgt-panel .cqgc-legend i.cqgc-unknown{background:#e6ebed;border-color:#bac6cb;color:#68767c!important}
+.cqgt-panel .cqgt-bar.cqgc-unknown i{background:#c3cbd0}
+.cqgt-panel .cqgc-rank-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:10px}
+.cqgt-panel .cqgc-rank-row{display:grid;grid-template-columns:28px minmax(0,1fr) 60px;align-items:center;gap:6px;background:#fbfcfd;border:1px solid #e1e8eb;border-radius:9px;padding:9px 8px}
+.cqgt-panel .cqgc-rank-pos{display:grid;place-items:center;background:#dce9f7;color:#386e9e;border-radius:6px;padding:5px;font-size:12px;font-weight:800;align-self:start}
+.cqgt-panel .cqgc-rank-name{display:flex;flex-direction:column;gap:3px;min-width:0;overflow-wrap:anywhere}
+.cqgt-panel .cqgc-rank-name strong{font-size:14px;color:#203c37}
+.cqgt-panel .cqgc-rank-name small{font-size:10px;color:#647b76;line-height:1.3}
+.cqgt-panel .cqgc-rank-name .cqgc-rank-excluded{color:#98601f}
+.cqgt-panel .cqgc-rank-track{grid-column:2/4;grid-row:2;background:#e5ecea;border-radius:5px;height:7px;overflow:hidden}
+.cqgt-panel .cqgc-rank-track i{display:block;height:100%;border-radius:5px}
+.cqgt-panel .cqgc-rank-positive{background:#62a982}.cqgt-panel .cqgc-rank-watch{background:#d9ae64}.cqgt-panel .cqgc-rank-negative{background:#d57c78}
+.cqgt-panel .cqgc-rank-pct{grid-column:3;grid-row:1;text-align:right;font-size:19px;font-weight:850;letter-spacing:-.035em;white-space:nowrap;font-variant-numeric:tabular-nums}
+@media(max-width:900px){
+ .cqgt-panel .cqgc-summary-grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+ .cqgt-panel .cqgc-stat-main{grid-column:1/-1;flex-direction:row;align-items:center;justify-content:space-between}
+ .cqgt-panel .cqgc-stat-main strong{font-size:25px}
+}
+@media(max-width:700px){
+ .cqgt-panel .cqgc-summary-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:8px}
+ .cqgt-panel .cqgc-stat{padding:9px;gap:3px}
+ .cqgt-panel .cqgc-stat:not(.cqgc-stat-main){flex-direction:row;align-items:center;justify-content:flex-start;gap:8px}
+ .cqgt-panel .cqgc-stat strong{font-size:21px}
+ .cqgt-panel .cqgc-stat-main strong{font-size:26px}
+ .cqgt-panel .cqgc-heading{font-size:13px;padding:10px 9px}
+ .cqgt-panel .cqgc-heading small{font-size:10px;max-width:98px}
+ .cqgt-panel .cqgc-rank-list{grid-template-columns:minmax(0,1fr)}
+ .cqgt-panel .cqgc-rank-row{grid-template-columns:28px minmax(0,1fr) 65px}
+ .cqgt-panel .cqgt-stage-row{min-height:80px}
+ .cqgt-panel .cqgc-stage-status,.cqgt-panel .cqgc-stage-date,.cqgt-panel .cqgc-stage-cert{font-size:10px}
+ /* Más ancho para fechas y estado, manteniendo el calendario desplazable existente. */
+ .cqgt-individual-panel .cqgt-chart{--cqgt-label:172px}
+}
+@media(max-width:355px){
+ .cqgt-panel .cqgc-heading small{max-width:76px}
+ .cqgt-panel .cqgc-stat:not(.cqgc-stat-main){flex-direction:column;align-items:flex-start}
+ .cqgt-individual-panel .cqgt-chart{--cqgt-label:155px}
+}
+</style>
+
 
 
 <style id="cq-control-obras-finalizacion-responsive-v2">
