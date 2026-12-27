@@ -19456,13 +19456,35 @@ function ffIdentity(v){
  const s=ffNorm(v);let m=s.match(/^l\s*(\d+)\s*[_ -]*mz\s*(\d+)(?:\s*\([^)]*\))?$/)||s.match(/^obra[_ -](\d+)[_ -](\d+)$/)||s.match(/^(\d+)\s*[/.]\s*(\d+)$/);
  return m?Number(m[1])+'/'+Number(m[2]):null;
 }
-function ffMetaIdentity(o){const ids=[...new Set([o?.id,o?.label,o?.obraNum].map(ffIdentity).filter(Boolean))];return ids.length===1?ids[0]:null;}
+// El ID de Firebase identifica la planilla, no necesariamente su lote actual:
+// al editar el nombre de una obra, saveObra conserva ese ID para no perder los gastos.
+// Priorizar los campos visibles de lote/manzana; usar el ID histórico solo como fallback.
+// Si los datos explícitos discrepan entre sí o hay dos obras para el mismo lote,
+// mantener el bloqueo para no cruzar gastos y certificaciones de obras diferentes.
+function ffIdentityInfo(o){
+ const declared=[...new Set([o?.label,o?.obraNum].map(ffIdentity).filter(Boolean))];
+ const legacy=ffIdentity(o?.id),candidates=declared.length?declared:(legacy?[legacy]:[]);
+ return {id:candidates.length===1?candidates[0]:null,candidates,conflict:declared.length>1};
+}
+function ffMetaIdentity(o){return ffIdentityInfo(o).id}
+function ffIdentityMatches(list,id){return list.filter(x=>ffIdentityInfo(x).candidates.includes(id))}
+function ffProjectName(o){return String(o?.label||o?.short||o?.obraNum||o?.id||'Obra')}
+function ffGastosIdentity(o,list){
+ const info=ffIdentityInfo(o);
+ if(info.conflict)ffFail('El nombre y el número de obra no coinciden en Gastos ('+info.candidates.join(' vs. ')+')');
+ if(!info.id)ffFail('No se pudo identificar el lote y la manzana en Gastos');
+ const matches=ffIdentityMatches(list,info.id);
+ if(matches.length!==1)ffFail('Identificación duplicada en Gastos para '+info.id+': '+matches.map(ffProjectName).join(' / '));
+ return info.id;
+}
 function ffMatch(o,list){
  const id=ffMetaIdentity(o);
  if(!id)ffFail('Lote y manzana no identificados de forma inequívoca');
- const matches=list.filter(x=>ffMetaIdentity(x)===id);
- if(matches.length!==1)ffFail(matches.length?'Obra duplicada en Avances':'No existe una obra vinculada en Avances');
- return matches[0];
+ const matches=ffIdentityMatches(list,id);
+ if(matches.length!==1)ffFail(matches.length?'Obra duplicada en Avances para '+id+': '+matches.map(ffProjectName).join(' / '):'No existe una obra vinculada en Avances para '+id);
+ const match=matches[0];
+ if(ffMetaIdentity(match)!==id)ffFail('El nombre y número de obra no coinciden en Avances ('+ffProjectName(match)+')');
+ return match;
 }
 function ffDay(v){
  const t=String(v??'').trim();const m=t.match(/^(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{2}|\d{4})$/);
@@ -19639,7 +19661,7 @@ function ffProject(s,id){
  const promise=(async()=>{
   const m=projects().find(o=>o.id===id);
   if(!m)ffFail('Obra no disponible');
-  const identity=ffMetaIdentity(m);if(!identity||projects().filter(o=>ffMetaIdentity(o)===identity).length!==1)ffFail('Identificación duplicada o incompleta en Gastos');
+  ffGastosIdentity(m,projects());
   const am=ffMatch(m,await ffLoadList(s));
   const [raw,g]=await Promise.all([ffRead('obras',am.id),ffRead('gastos',id)]);
   return {phys:ffPhysical(raw,am,s.cutoff),cost:ffExpenses(migrateState(clone(g)),s.cutoff),meta:m,am};
@@ -19648,13 +19670,20 @@ function ffProject(s,id){
  return promise;
 }
 async function ffPair(s,id,ref){
- let a;
+ let a,phase='target';
  try{
   a=await ffProject(s,id);
   if(!ref)return {a,error:'Elegí una obra como referencia'};
+  phase='reference';
   const r=await ffProject(s,ref);
+  phase='comparison';
   return {a,r,value:ffCompare(a,r,a.meta,r.meta)};
- }catch(e){return {a,error:e?.message||'No se pudo calcular'};}
+ }catch(e){
+  const msg=e?.message||'No se pudo calcular';
+  const who=phase==='reference'?ref:phase==='target'?id:null;
+  const m=who?projects().find(o=>o.id===who):null;
+  return {a,error:m?(phase==='reference'?'Referencia ':'Obra analizada ')+ffProjectName(m)+': '+msg:msg};
+ }
 }
 function ffEnsurePair(){
  const s=ffGetSession();
