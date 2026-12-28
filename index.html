@@ -1,10 +1,12 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
+<meta name="cq-build" content="caja-v2-r5-produccion">
+<link rel="manifest" href="manifest.webmanifest">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <title>CQ Desarrollos</title>
-<link rel="manifest" href="manifest.webmanifest">
+
 <meta name="theme-color" content="#0b1b51">
 <script id="cq-retiro-control-obras-local">
 (function(){
@@ -2480,7 +2482,7 @@ window.cqOpenFirebaseDiagnostic=function(){
 @media(max-width:360px){#cqFirebaseModal .cq-fb-tabs button{font-size:11px}#cqFirebaseModal .cq-diag-localhero{gap:8px;padding:10px}#cqFirebaseModal .cq-diag-probe{padding-left:8px}#cqFirebaseModal .cq-diag-localhero .cq-diag-big{font-size:23px}}
 </style>
 
-</head>
+<style>#btnIAMenu,#cqIAModal,#cqAccionModal,#cqAlertasIA,#cqSysIA,#cqSysIAParent{display:none!important}</style></head>
 <body>
 <div id="cq-boot-loader" role="status" aria-live="polite">
   <div class="cq-boot-spinner" aria-hidden="true"></div>
@@ -2498,7 +2500,7 @@ window.cqOpenFirebaseDiagnostic=function(){
         <span class="cq-sys-sep"></span>
         <span class="cq-sys-item">◆ <b>Netlify</b> <span class="cq-sys-state" id="cqSysNetlify">OK</span></span>
         <span class="cq-sys-sep"></span>
-        <span class="cq-sys-item">🧠 <b>IA</b> <span class="cq-sys-state" id="cqSysIA">OK</span></span>
+        <span class="cq-sys-item" id="cqSysIAParent">🧠 <b>IA</b> <span class="cq-sys-state" id="cqSysIA">OK</span></span>
       </div>
       <button type="button" id="cqDiagOpen" data-cq-gerencia-only="1" data-cq-control-duenos="1" aria-label="Abrir diagnóstico Firebase" aria-controls="cqFirebaseModal" aria-haspopup="dialog" onclick="return window.cqOpenFirebaseDiagnostic()" title="Diagnóstico de Firebase"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.9"><path d="M2 12h4l3-7 5 14 3-7h5"/></svg></button>
     </div>
@@ -3902,7 +3904,7 @@ form.addEventListener("submit",async e=>{
 <script type="module" id="cq-ia-etapa1-real-js">
 import { getApps, getApp, initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-import { getFirestore, doc, getDoc, setDoc, runTransaction, collection, addDoc, getDocs, query, orderBy, limit, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, doc, getDoc, getDocFromServer, setDoc, runTransaction, collection, addDoc, getDocs, query, orderBy, limit, serverTimestamp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 const firebaseConfig={
   apiKey:"AIzaSyAf7vM8Og4jSe7QGHQUK-afvuXka9MCKU8",
@@ -4189,8 +4191,12 @@ function topBy(arrIn,keyFn,valueFn,n=15){
 function recentByDate(arrIn,n=25){return [...arr(arrIn)].sort((a,b)=>String(b?.fecha||b?.date||b?.createdAt||b?.updatedAt||'').localeCompare(String(a?.fecha||a?.date||a?.createdAt||a?.updatedAt||''))).slice(0,n)}
 function balanceMovs(initial,movs){let s=moneyNum(initial);arr(movs).forEach(m=>{const tipo=norm(m?.tipo||m?.type);const val=moneyNum(m?.monto??m?.amount??m?.importe);s+=/ingreso|entrada|credito|crédito/.test(tipo)?val:-val});return s}
 
+import {crearLectorCaja} from './cq-caja-v2-lector-r5.mjs';
+const leerCajaAlertas=crearLectorCaja({db,doc,getDocFromServer,runTransaction,auth});
 async function readCajaGerencia(){
- const d=await cached('cq_caja/gastos_compartidos_v1')||{};const db0=d.db&&typeof d.db==='object'?d.db:{};
+ const lectura=await leerCajaAlertas();
+ if(!lectura.raw)throw Error('Caja sin datos confirmados');
+ const d=lectura.raw;const db0=d.db&&typeof d.db==='object'?d.db:{};
  const fp=arr(db0.fondoPesosMovs),fu=arr(db0.fondoUsdMovs),sp=arr(db0.santanderMovs),su=arr(db0.santanderUsdMovs);
  const saldoFP=balanceMovs(db0.fondoPesosSaldoInicial,fp),saldoFU=balanceMovs(db0.fondoUsdSaldoInicial,fu),saldoSP=balanceMovs(db0.santanderSaldoInicial,sp),saldoSU=balanceMovs(db0.santanderUsdSaldoInicial,su);
  const compact=m=>({fecha:m.fecha||m.date||'',tipo:m.tipo||m.type||'',monto:moneyNum(m.monto??m.amount),obra:m.obra||'',rubro:m.rubro||'',subrubro:m.subrubro||'',descripcion:m.desc||m.descripcion||'',comentario:m.comentario||'',tc:moneyNum(m.tc),integrationId:m.integrationId||'',sourceMovementId:m.sourceMovementId||''});
@@ -4937,6 +4943,7 @@ function cqResumenAlertasIA(alerts){
  ).join('\n');
 }
 async function cqAnalizarAlertasConIA(){
+ return;
  const alerts=await cqConstruirAlertas(false);
  cqCerrarAlertas();
  abrir();
@@ -5385,67 +5392,7 @@ function cq3bValidarCaja(){
  });
  return errs;
 }
-async function cq3bRegistrarCajaGerencia(){
- if(!auth.currentUser)throw new Error('Necesito que estés ingresado en Gerencia.');
- const errs=cq3bValidarCaja();if(errs.length)throw new Error(errs.join('\n'));
- const rows=cqAccionActual.rows||[],user=cq3bUser(),now=new Date().toISOString();
- const cajaRef=doc(db,'cq_caja','gastos_compartidos_v1'),cfg=await cqGastosCfgAccion();
- const rubLabels={lote:'Lote + Servicios + Impuestos',arq:'Arquitectura',mat:'Materiales',mo:'Mano de obra',ext:'Mano de obra extras',ofi:'Oficina / gastos generales'};
- let creados=0,gastosCreados=0;
- await runTransaction(db,async tx=>{
-  const cajaSnap=await tx.get(cajaRef);
-  if(!cajaSnap.exists()||!cajaSnap.data()?.db)throw new Error('Caja Gerencia remota no está disponible.');
-  const root=cajaSnap.data(),cdb=JSON.parse(JSON.stringify(root.db)),packs=new Map();
-  const usados=new Set(Object.keys(cdb.bajasMovimientos||{}));
-  ['deudaPesos','deudaUsd','fondoPesosMovs','fondoUsdMovs','santanderMovs','santanderUsdMovs'].forEach(k=>(cdb[k]||[]).forEach(m=>{if(m&&m.id!=null)usados.add(String(m.id));}));
-  function nuevoIdCaja(){let id=cq3bId();while(usados.has(String(id)))id++;usados.add(String(id));return id;}
-
-  const needed=new Set();
-  rows.forEach(r=>{
-   if(r.tipo!=='Egreso'||r.gastos===false||/U\$S/.test(String(r.cuenta||'')))return;
-   const os=r.destino==='Oficina'?['oficina']:(Array.isArray(r.obra)?r.obra:(r.obra?[r.obra]:[]));os.forEach(x=>needed.add(String(x)));
-  });
-  for(const oid of needed){
-   const ref=doc(db,'gastos',oid),snap=await tx.get(ref);
-   const data=snap.exists()?JSON.parse(JSON.stringify(snap.data())):{gastos:[],financiero:{venta:0,comision:0,acuerdosMO:{mo:{monto:0,moneda:'usd',tc:1400},ext:{}}}};
-   if(!Array.isArray(data.gastos))data.gastos=[];packs.set(oid,{ref,data});
-  }
-  rows.forEach(r=>{
-   const arrName=cq3bCajaArray(r.cuenta);if(!arrName)throw new Error('Cuenta inválida.');
-   if(!Array.isArray(cdb[arrName]))cdb[arrName]=[];
-   const tc=cq3bNum(cdb.lastTC),usd=/U\$S/.test(String(r.cuenta||''));
-   if(r.tipo==='Ingreso'){
-    const m={id:nuevoIdCaja(),tipo:'ingreso',monto:cq3bNum(r.importe),desc:String(r.comentario||'').trim(),fecha:r.fecha,creadoPor:user,creadoAt:now};if(tc>0)m.tc=tc;
-    cdb[arrName].push(m);creados++;return;
-   }
-   const os=r.destino==='Oficina'?['oficina']:(Array.isArray(r.obra)?r.obra:(r.obra?[r.obra]:[]));
-   os.forEach(oid=>{
-    const oc=(cfg.obras||[]).find(o=>String(o.id)===String(oid)),ol=oid==='oficina'?'Oficina':String(oc?.label||oc?.short||oid);
-    const sa=cfg.subrubros?.[r.rubro]||[],so=sa.find(x=>String(x.id||x.label||x)===String(r.subrubro)),sl=String(so?.label||so?.id||r.subrubro);
-    const m={id:nuevoIdCaja(),tipo:'gasto',monto:cq3bNum(r.importe),desc:String(r.comentario||sl||'Gasto').trim(),fecha:r.fecha,creadoPor:user,creadoAt:now,
-     imputaciones:[{obraId:String(oid),obra:ol,monto:cq3bNum(r.importe)}],imputacionRubro:r.rubro,imputacionRubroLabel:rubLabels[r.rubro]||r.rubro,
-     imputacionSubrubro:r.subrubro,imputacionSubrubroLabel:sl,imputacionComentario:String(r.comentario||'').trim(),
-     imputacionPendienteGastos:r.gastos!==false,gastosSyncEstado:r.gastos===false?'no':'ok',gastosSyncError:'',gastosSyncAt:now,
-     materialesAgregar:false,materialesSyncEstado:'no',materialesSyncError:'No se agregó a Materiales'};
-    if(/^Deuda/.test(String(r.cuenta||'')))m.pagador=r.pagador;if(tc>0)m.tc=tc;cdb[arrName].push(m);creados++;
-    if(r.gastos!==false&&!usd){
-     const p=packs.get(String(oid));if(p){const gid='caja_'+m.id+'_'+oid;p.data.gastos=p.data.gastos.filter(g=>String(g.id)!==gid);
-      p.data.gastos.push({id:gid,createdAt:now,createdBy:user,fecha:r.fecha,cat:r.rubro,subrubro:sl,moneda:'ars',monto:cq3bNum(r.importe),tc:tc||0,
-       nota:String(r.comentario||'').trim(),detalleMaterial:'',materialNombre:'',materialCantidad:0,materialUnidad:'u',
-       comentarioCajaGerencia:String(r.comentario||'').trim(),notaSecundaria:String(r.comentario||'').trim(),updatedAt:now,updatedBy:user,
-       origen:'cq_caja_gerencia',cajaMovimientoId:String(m.id),cajaGerenciaMovimientoId:String(m.id),cajaCuenta:String(r.cuenta),cajaObraId:String(oid)});
-      p.data.gastosItems={...(p.data.gastosItems||{}),[gid]:{...p.data.gastos[p.data.gastos.length-1],activo:true}};
-      p.data.updatedAt=now;gastosCreados++;
-     }
-    }
-   });
-  });
-  cdb.activity=Array.isArray(cdb.activity)?cdb.activity:[];cdb.activity.unshift({id:Date.now(),text:'IA Gerencia registró '+creados+' movimiento(s) en Caja Gerencia',at:now});cdb.activity=cdb.activity.slice(0,30);
-  tx.set(cajaRef,{...root,db:cdb,updatedAt:now,revision:(Number(root.revision)||0)+1,lastActivity:'IA Gerencia registró '+creados+' movimiento(s) en Caja Gerencia'});
-  packs.forEach(p=>tx.set(p.ref,p.data));
- });
- cache.delete('cq_caja/gastos_compartidos_v1');return {creados,gastosCreados};
-}
+async function cq3bRegistrarCajaGerencia(){throw Error('IA deshabilitada; usar Caja Gerencia.');}
 
 function cq3bValidarCajaChica(){
  const errs=[];
@@ -5808,6 +5755,7 @@ async function cq3bRegistrarPanol(){
 }
 
 async function cq3bConfirmar(){
+ alert("IA deshabilitada. Usá los módulos originales.");return;
  if(!cqAccionActual)return;
  const tipo=cqAccionActual.tipo;
  if(!['cajaGerencia','cajaChica','gastos','materiales','acopio','panol'].includes(tipo)){
@@ -5888,6 +5836,7 @@ setTimeout(function(){
  }
 },0);
 async function ask(q){
+ return; // IA deshabilitada: sin consultas ni escrituras asistidas.
  if(!q||busy)return;let user;try{user=await cqRequireAuth()}catch(e){msg('Necesito que estés ingresado en Gerencia para consultar los datos.');return}
 
  // Etapa 3A: si parece una instrucción operativa, primero preparar vista previa.
@@ -8193,15 +8142,17 @@ body{overflow-x:hidden!important;background:#061f49!important}
 <script type="module" id="cq-firebase-monitor-js-v1">
 import {initializeApp,getApps,getApp} from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js';
 import {getAuth,onAuthStateChanged} from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js';
-import {getFirestore,doc,getDocFromServer} from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+import {getFirestore,doc,getDocFromServer,runTransaction} from 'https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js';
+import {crearLectorCaja} from './cq-caja-v2-lector-r5.mjs';
 const cfg={apiKey:'AIzaSyAf7vM8Og4jSe7QGHQUK-afvuXka9MCKU8',authDomain:'cq-mano-de-obra.firebaseapp.com',projectId:'cq-mano-de-obra',storageBucket:'cq-mano-de-obra.firebasestorage.app',messagingSenderId:'502127540211',appId:'1:502127540211:web:8daefc75bdaafad412c486'};
 const app=getApps().length?getApp():initializeApp(cfg);
 const auth=getAuth(app),db=getFirestore(app);
+const leerCajaMonitor=crearLectorCaja({db,doc,getDocFromServer,runTransaction,auth});
 // Cada módulo tiene una fuente representativa que se conoce por el propio index CQ.
 // El listado no presupone que se haya validado la totalidad de sus documentos.
 const SOURCES=[
   {name:'Gastos',path:'config/app',group:'Finanzas',detail:'Configuración de obras'},
-  {name:'Caja Gerencia',path:'cq_caja/gastos_compartidos_v1',group:'Finanzas'},
+  {name:'Caja Gerencia',path:'cq_caja / cq_caja_gerencia_v2',group:'Finanzas',cajaVersionada:true},
   {name:'Caja Chica',path:'caja_chica_app/main',group:'Finanzas'},
   {name:'Flujo de fondos',path:'cq_gerencia_datos/flujo_fondos',group:'Finanzas'},
   {name:'Financieros',path:'cq_gerencia_datos/financieros',group:'Indicadores'},
@@ -8344,7 +8295,7 @@ function renderCloud(){
   const measured=rows.filter(x=>Number.isFinite(x.result.bytes));
   const total=measured.reduce((a,x)=>a+x.result.bytes,0);
   el('cqDiagCloudTotal').textContent=measured.length?formatBytes(total)+' · JSON estimado':'Sin medir';
-  el('cqDiagCloudCoverage').textContent=measured.length+'/'+SOURCES.length+' documentos medidos';
+  el('cqDiagCloudCoverage').textContent=measured.length+'/'+SOURCES.length+' fuentes medidas';
   rows.sort((a,b)=>(b.result.bytes??-1)-(a.result.bytes??-1));
   el('cqDiagCloudGroups').innerHTML=rows.map(x=>{
     const y=x.result,ok=Number.isFinite(y.bytes);
@@ -8480,6 +8431,17 @@ async function checkOne(i,epoch){
   if(epoch!==scanEpoch||!ownerSession())return;
   const x=SOURCES[i];results[i]={state:'checking',label:'Leyendo…',detail:x.detail||x.path};render();
   try{
+    if(x.cajaVersionada){
+      const v=await Promise.race([leerCajaMonitor(),sleepError(22000)]);
+      if(epoch!==scanEpoch||!ownerSession())return;
+      if(!v.raw)results[i]={state:'warn',label:'Sin datos',detail:'Caja no encontrada'};
+      else {
+        const bytes=new Blob([JSON.stringify(v.raw)]).size;
+        const cap=v.capacidad;
+        results[i]={state:'ok',label:'Lectura OK',detail:cap?'Caja V2 · '+cap.bloques+' bloques · mayor doc. '+formatBytes(cap.max)+' ('+(cap.max/1048576*100).toFixed(1)+'% de 1 MiB) · JSON reconstruido '+formatBytes(bytes):'Caja anterior · JSON aprox. '+formatBytes(bytes),bytes};
+      }
+      render();return;
+    }
     const snap=await Promise.race([getDocFromServer(doc(db,x.path)),sleepError(16000)]);
     if(epoch!==scanEpoch||!ownerSession())return;
     if(!snap.exists())results[i]={state:'warn',label:'Sin datos',detail:'Documento no encontrado (lectura del servidor OK)'};

@@ -2,6 +2,7 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
+<meta name="cq-build" content="caja-v2-r5-produccion">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>CQ Pañol — CQ Desarrollos</title>
@@ -10161,7 +10162,9 @@ document.addEventListener("DOMContentLoaded",function(){
 
 <script type="module" id="cq-panol-tc-caja-gerencia">
 import { getApps, getApp, initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, doc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, doc, getDoc, getDocFromServer, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getAuth,onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import { crearLectorTC } from './cq-caja-v2-tc-r5.mjs';
 
 const cfgTC={
   apiKey:"AIzaSyAf7vM8Og4jSe7QGHQUK-afvuXka9MCKU8",
@@ -10174,7 +10177,9 @@ const cfgTC={
 
 const appTC=getApps().length?getApp():initializeApp(cfgTC);
 const dbTC=getFirestore(appTC);
-const refTCGerencia=doc(dbTC,"cq_caja","gastos_compartidos_v1");
+const authTC=getAuth(appTC);
+const lectorTC=crearLectorTC({db:dbTC,doc,getDoc,getDocFromServer,onSnapshot});
+let tcEpoch=0,unsubTC=null,tcRetry=null;
 
 window.cqPanolTipoCambioGerencia=0;
 
@@ -10202,9 +10207,9 @@ function aplicarTCPanol(value){
 
 async function cargarTCGerencia(){
   try{
-    const snap=await getDoc(refTCGerencia);
-    if(!snap.exists()) return;
-    const data=snap.data()||{};
+    if(!authTC.currentUser)return;
+    const epoch=tcEpoch,data=await lectorTC.leer();
+    if(epoch!==tcEpoch||!authTC.currentUser)return;
     const tc=Number(data && data.db && data.db.lastTC)||0;
     if(tc>0) aplicarTCPanol(tc);
   }catch(e){
@@ -10212,12 +10217,26 @@ async function cargarTCGerencia(){
   }
 }
 
-onSnapshot(refTCGerencia,snap=>{
-  if(!snap.exists()) return;
-  const data=snap.data()||{};
-  const tc=Number(data && data.db && data.db.lastTC)||0;
-  if(tc>0) aplicarTCPanol(tc);
-},e=>console.warn("Pañol · sync TC Caja Gerencia",e));
+function escucharTC(){
+  if(!authTC.currentUser||unsubTC)return;
+  const epoch=tcEpoch;
+  unsubTC=lectorTC.escuchar(data=>{
+    if(epoch!==tcEpoch||!authTC.currentUser)return;
+    const tc=Number(data?.db?.lastTC);if(tc>0)aplicarTCPanol(tc);
+  },e=>{
+    if(epoch!==tcEpoch)return;
+    console.warn("Pañol · sync TC Caja Gerencia",e);
+    if(unsubTC){unsubTC();unsubTC=null;}
+    clearTimeout(tcRetry);
+    if(authTC.currentUser&&e?.code!=='permission-denied')tcRetry=setTimeout(escucharTC,1800);
+  });
+}
+onAuthStateChanged(authTC,user=>{
+  ++tcEpoch;clearTimeout(tcRetry);if(unsubTC){unsubTC();unsubTC=null;}
+  if(user)escucharTC();
+});
+window.addEventListener('online',escucharTC);
+window.addEventListener('focus',escucharTC);
 
 document.addEventListener("DOMContentLoaded",()=>{
   const individual=document.getElementById("cf-tc");
