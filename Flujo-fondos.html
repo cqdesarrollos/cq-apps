@@ -5437,7 +5437,7 @@ function cqFfGuardarConfirmado(key,v){
  return cqFfEscribirLocal(key,JSON.stringify(v));
 }let history=[];let openRows=new Set();let openCostSummary=null;let openCostMonth=null;
 const clone=o=>JSON.parse(JSON.stringify(o));const num=v=>Number(v)||0;const sum=a=>a.reduce((x,y)=>x+num(y),0);const fmt=n=>new Intl.NumberFormat('es-AR',{maximumFractionDigits:0}).format(num(n));const usd=n=>'U$S '+fmt(n);const ars=n=>'$ '+fmt(n);const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-function load(){state=cqFfLeerEstado(KEY,cqFfCostosValidos)||clone(SOURCE);cqFfAvisoLocal()}function snap(){history.push(clone(state));if(history.length>30)history.shift()}function persist(){if(window.__cqDraftActive)return true;const ok=cqFfEscribirLocal(KEY,JSON.stringify(state));if(typeof cqFfQueueRemoteSave==='function')cqFfQueueRemoteSave();return ok}function toast(t='Guardado'){let x=document.getElementById('toast');x.textContent=t;x.classList.add('show');setTimeout(()=>x.classList.remove('show'),1100)}
+function load(){state=cqFfLeerEstado(KEY,cqFfCostosValidos)||clone(SOURCE);cqFfAvisoLocal()}function snap(){history.push(clone(state));if(history.length>30)history.shift()}function persist(){if(window.__cqDraftActive)return true;if(!cqFfPuedePersistirOriginal())return false;const ok=cqFfEscribirLocal(KEY,JSON.stringify(state));if(typeof cqFfQueueRemoteSave==='function')cqFfQueueRemoteSave();return ok}function toast(t='Guardado'){let x=document.getElementById('toast');x.textContent=t;x.classList.add('show');setTimeout(()=>x.classList.remove('show'),1100)}
 function calcRow(c){let nominal=sum(c.months);let isLot=c.name.trim().toLowerCase()==='lote + escribanía'.toLowerCase();let updated=isLot?nominal:(nominal/num(state.params.baseDollar))*num(state.params.exchangeRate)*num(state.params.updateFactor);return{nominal,updated,isLot}}
 function totals(){let rs=state.costs.map(calcRow),months=Array(8).fill(0);state.costs.forEach(c=>c.months.forEach((v,i)=>months[i]+=num(v)));let monthUsd=months.map((v,i)=>{let lot=(state.costs.find(c=>calcRow(c).isLot)?.months[i])||0;let other=v-lot;return lot+(other/num(state.params.baseDollar))*num(state.params.exchangeRate)*num(state.params.updateFactor)});return{rows:rs,months,monthUsd,totalNominal:rs.reduce((a,r)=>a+r.nominal,0),totalUsd:rs.reduce((a,r)=>a+r.updated,0),lotUsd:rs.filter(r=>r.isLot).reduce((a,r)=>a+r.updated,0)}}
 function costGroupKey(name){let n=String(name||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();if(n==='lote + escribania'||n==='expensas / servicios'||n==='expensas/servicios')return'lote';if(n==='caja / colegio / arq'||n==='caja/colegio/arq')return'caja';if(n==='mano de obra')return'mano';return'materiales'}
@@ -5520,7 +5520,7 @@ function flowLoad(){
  const years=flowYears(); if(!years.includes(flowYear))flowYear=years[0];
  try{const v=JSON.parse(cqFfLeerLocal(FLOW_KEY+'_open')||'null');flowOpenMonths=cqFfObj(v)?v:{}}catch(e){flowOpenMonths={}}
 }
-function flowPersist(){if(window.__cqDraftActive)return true;const ok=cqFfEscribirLocal(FLOW_KEY,JSON.stringify(flowState));cqFfEscribirLocal(FLOW_KEY+'_open',JSON.stringify(flowOpenMonths));if(typeof cqFfQueueRemoteSave==='function')cqFfQueueRemoteSave();return ok}
+function flowPersist(){if(window.__cqDraftActive)return true;if(!cqFfPuedePersistirOriginal())return false;const ok=cqFfEscribirLocal(FLOW_KEY,JSON.stringify(flowState));cqFfEscribirLocal(FLOW_KEY+'_open',JSON.stringify(flowOpenMonths));if(typeof cqFfQueueRemoteSave==='function')cqFfQueueRemoteSave();return ok}
 function flowYears(){return [...new Set(flowState.months.map(m=>2000+Number(m.split('-')[1])))]}
 function flowMonthIndexes(year){return flowState.months.map((m,i)=>({m,i,y:2000+Number(m.split('-')[1])})).filter(x=>x.y===year)}
 function flowCalc(){
@@ -5551,7 +5551,7 @@ function flowToggleMonth(mi){
      });
    }
  }
- flowPersist();
+ if(!window.__cqDraftActive&&cqFfPuedePersistirOriginal())cqFfEscribirLocal(FLOW_KEY+'_open',JSON.stringify(flowOpenMonths));
  flowRender();
 }
 function flowRenderYears(){document.getElementById('flowYearTabs').innerHTML=flowYears().map(y=>`<button class="flow-year-tab ${y===flowYear?'active':''}" data-flow-year="${y}">${y}</button>`).join('');document.querySelectorAll('[data-flow-year]').forEach(b=>b.onclick=()=>{cqFlowPeriodManual=true;flowYear=+b.dataset.flowYear;flowRender()})}
@@ -5815,8 +5815,8 @@ function updateHeaderForActivePage(){
     val.textContent=fusd(calc.balance[lastWork>=0?lastWork:calc.balance.length-1]);
   }
 }
-document.getElementById('flowOpenAll').onclick=()=>{cqFlowPeriodManual=true;flowOpenMonths[flowYear]=flowMonthIndexes(flowYear).map(x=>x.i);flowPersist();flowRender()};
-document.getElementById('flowCloseAll').onclick=()=>{cqFlowPeriodManual=true;flowOpenMonths[flowYear]=[];flowPersist();flowRender()};
+document.getElementById('flowOpenAll').onclick=()=>{cqFlowPeriodManual=true;flowOpenMonths[flowYear]=flowMonthIndexes(flowYear).map(x=>x.i);if(!window.__cqDraftActive&&cqFfPuedePersistirOriginal())cqFfEscribirLocal(FLOW_KEY+'_open',JSON.stringify(flowOpenMonths));flowRender()};
+document.getElementById('flowCloseAll').onclick=()=>{cqFlowPeriodManual=true;flowOpenMonths[flowYear]=[];if(!window.__cqDraftActive&&cqFfPuedePersistirOriginal())cqFfEscribirLocal(FLOW_KEY+'_open',JSON.stringify(flowOpenMonths));flowRender()};
 
 document.querySelectorAll('.page-tab').forEach(b=>b.onclick=()=>{document.querySelectorAll('.page-tab').forEach(x=>x.classList.toggle('active',x===b));document.querySelectorAll('.app-page').forEach(p=>p.classList.toggle('active',p.id===b.dataset.page));const page=b.dataset.page,copy=document.querySelector('.brand-copy span');if(copy)copy.textContent=page==='projectsPage'?'Actualización proyectos · Evolución mensual':page==='flowPage'?'Flujo de Fondos · Por año y mes':page==='dashboardPage'?'Dashboard · Flujo de Fondos':'Costos de Obra · Modelo editable';if(page==='dashboardPage')dashboardRender();if(page==='projectsPage')cqProjectsRevealStartupMonth();updateHeaderForActivePage()});
 function dashNiceMax(v){if(v<=0)return 1;const p=Math.pow(10,Math.floor(Math.log10(v))),x=v/p;return (x<=1?1:x<=2?2:x<=5?5:10)*p}
@@ -5904,7 +5904,14 @@ let cqFfSaveTimer=null;
 let cqFfWriting=false;
 let cqFfStartPromise=null,cqFfRetryTimer=null,cqFfRetryCount=0,cqFfAuthUnsub=null;
 const CQ_FF_PENDING_KEY='cq_flujo_original_pendiente_v1';
-let cqFfRemoteVersion=null,cqFfDirty=cqFfLeerLocal(CQ_FF_PENDING_KEY)==='1',cqFfRevision=0;
+const CQ_FF_PENDING_RECORD='cq_flujo_original_pendiente_v2';
+let cqFfPendingRaw=cqFfLeerLocal(CQ_FF_PENDING_RECORD),cqFfPendingRecord=null;
+try{if(cqFfPendingRaw)cqFfPendingRecord=JSON.parse(cqFfPendingRaw)}catch(e){}
+let cqFfRemoteVersion=null,cqFfDirty=cqFfLeerLocal(CQ_FF_PENDING_KEY)==='1'||cqFfPendingRaw!==null||cqFfLecturasFallidas.has(CQ_FF_PENDING_RECORD),cqFfRevision=0;
+let cqFfInFlightVersion=null;
+function cqFfPuedePersistirOriginal(){
+ return !!cqFfRemoteVersion&&!cqFfRemoteApplying&&!cqFfRecoveryBlocking&&!window.__cqDraftActive;
+}
 let cqFfRecovery=null,cqFfRecoveryBlocking=false,cqFfRenderError=null;
 const CQ_FF_COLLECTION='cq_gerencia_datos';
 const CQ_FF_DOC='flujo_fondos';
@@ -5919,6 +5926,7 @@ function cqFfBlockOriginal(){
    el.inert=bloqueado&&!editableDraft;
  });
  ['cqDraftStart','cqDraftLibrary','cqUndoBtn'].forEach(id=>{const el=document.getElementById(id);if(el)el.inert=bloqueado&&!editableDraft;});
+ document.querySelectorAll('#flowSheetModal input,#flowSheetModal button:not(#flowSheetClose):not(#flowSheetDone),#flowOrderList button,#cqFlowCommentText,#cqFlowCommentSave,#cqFlowCommentDelete').forEach(el=>{el.inert=bloqueado&&!editableDraft;});
  const apply=document.getElementById('cqDraftApply');if(apply)apply.inert=bloqueado;
 }
 function cqFfStatus(text,cls='busy',err=null){
@@ -5937,7 +5945,7 @@ function cqFfRefreshDiag(text,cls){
  const down=document.getElementById('cqFfDownloadRecovery');if(down)down.hidden=!cqFfRecovery;
  if(note){
    const code=cqFfLastError&&(cqFfLastError.code||'');
-   note.textContent=cqFfRecoveryBlocking?'Hay una copia local pendiente que no pudo archivarse. Descargala antes de habilitar la edición del original.'
+   note.textContent=cqFfRecoveryBlocking?'Hay cambios del original pendientes y no se puede verificar que coincidan con la versión de Firebase. No son un borrador. Descargá la copia desde aquí antes de decidir qué versión conservar.'
     :code==='permission-denied'?'Firestore rechazó el acceso. Revisá el permiso de Gerencia para cq_gerencia_datos / flujo_fondos.'
     :text==='Esperando sesión de Gerencia'?'Esperando la sesión de Firebase del sitio de CQ.'
     :cls==='ok'?'Planilla confirmada en Firebase. '+(cqFfLocalFallos.size?'La copia local presenta limitaciones; Firebase sigue disponible.':'Lectura y sincronización activas.')
@@ -5965,36 +5973,49 @@ function cqFfValidateRemote(d){
  if(p.projectNames!=null&&(!cqFfObj(p.projectNames)||['total','new','previous'].some(k=>p.projectNames[k]!=null&&!Array.isArray(p.projectNames[k]))))throw new Error('Actualización proyectos: nombres de proyecto incompatibles.');
  if(p.extraProjects!=null&&(!Array.isArray(p.extraProjects)||p.extraProjects.some(x=>!cqFfObj(x)||!Array.isArray(x.values))))throw new Error('Actualización proyectos: proyectos adicionales incompatibles.');
 }
-function cqFfArchivePending(data){
- // Una marca histórica nunca tiene autoridad para sustituir una planilla remota.
- if(!window.__cqProjectsDirty&&!cqFfDirty)return true;
- if(!cqFfDirty&&cqFfStable(projectsState)===cqFfStable(data.projectsState)){
-   window.__cqProjectsDirty=false;cqFfBorrarLocal(PROJECTS_DIRTY_KEY);return true;
+// Una edición del original nunca se archiva en la biblioteca de borradores.
+// Conservamos su copia y la versión de Firebase sobre la que se hizo.
+function cqFfContentVersion(d){return cqFfStable({state:d.state,flowState:d.flowState,projectsState:d.projectsState});}
+function cqFfClearPending(){
+ cqFfDirty=false;window.__cqProjectsDirty=false;cqFfPendingRecord=null;cqFfPendingRaw=null;cqFfInFlightVersion=null;
+ cqFfBorrarLocal(PROJECTS_DIRTY_KEY);cqFfBorrarLocal(CQ_FF_PENDING_KEY);cqFfBorrarLocal(CQ_FF_PENDING_RECORD);
+}
+function cqFfSetPending(payload,base=cqFfRemoteVersion,inFlight=cqFfInFlightVersion){
+ cqFfPendingRecord={baseVersion:base,inFlightVersion:inFlight,payload:cqFfClean(payload)};
+ cqFfDirty=true;cqFfEscribirLocal(CQ_FF_PENDING_KEY,'1');
+ const raw=JSON.stringify(cqFfPendingRecord);
+ const ok=cqFfEscribirLocal(CQ_FF_PENDING_RECORD,raw);if(ok)cqFfPendingRaw=raw;
+ return ok;
+}
+function cqFfResolvePending(data){
+ if(!window.__cqProjectsDirty&&!cqFfDirty)return {data,replay:false,blocked:false};
+ const record=cqFfPendingRecord;
+ const local=record?.payload||cqFfRecovery?.snapshot||cqFfSnapshot();
+ let valido=false;try{cqFfValidateRemote(local);valido=true}catch(e){}
+ const version=cqFfVersion(data);
+ if(valido&&(!cqFfPendingRaw||record?.payload)&&cqFfContentVersion(local)===cqFfContentVersion(data)){
+   cqFfClearPending();return {data,replay:false,blocked:false};
  }
- if(!cqFfDirty&&!cqFfLocalPresentes.has(PROJECTS_KEY)&&!cqFfLocalPresentes.has('cq_actualizacion_proyectos_v26')){
-   window.__cqProjectsDirty=false;return true;
+ if(!cqFfDirty&&window.__cqProjectsDirty&&(!cqFfLocalPresentes.has(PROJECTS_KEY)&&!cqFfLocalPresentes.has('cq_actualizacion_proyectos_v26')||cqFfStable(local.projectsState)===cqFfStable(data.projectsState))){
+   cqFfClearPending();return {data,replay:false,blocked:false};
+ }
+ // Solo reenviar automáticamente si nadie cambió la base, o si la escritura
+ // propia que estaba en curso ya quedó confirmada al recargar.
+ if(valido&&record&&(record.baseVersion===version||record.inFlightVersion===version)){
+   cqFfDirty=true;return {data:local,replay:true,blocked:false};
  }
  const now=new Date().toISOString();
- if(!cqFfRecovery||!cqFfRecoveryBlocking)cqFfRecovery={id:'recupero_'+Date.now(),name:'Recuperación local · '+new Date().toLocaleString('es-AR'),createdAt:now,updatedAt:now,snapshot:{state:cqFfClean(state),flowState:cqFfClean(flowState),projectsState:cqFfClean(projectsState),flowOpenMonths:cqFfClean(flowOpenMonths),capturedAt:now}};
- const key='cq_flujo_drafts_library_v1',raw=cqFfLeerLocal(key);
- let items;
- try{items=raw===null&&!cqFfLecturasFallidas.has(key)?[]:JSON.parse(raw);if(!Array.isArray(items))throw Error('Biblioteca incompatible');}catch(e){items=null;}
- if(items&&!items.some(x=>x&&x.id===cqFfRecovery.id))items.unshift(cqFfRecovery);
- if(items&&cqFfEscribirLocal(key,JSON.stringify(items))){
-   cqFfRecoveryBlocking=false;window.__cqFfRecoveryBlocking=false;window.__cqProjectsDirty=false;cqFfDirty=false;cqFfBorrarLocal(PROJECTS_DIRTY_KEY);cqFfBorrarLocal(CQ_FF_PENDING_KEY);return true;
- }
- // No hay espacio para preservar en un borrador: conservar las claves
- // locales originales, mostrar la planilla remota y exigir una descarga.
- cqFfRecoveryBlocking=true;window.__cqFfRecoveryBlocking=true;return false;
+ cqFfRecovery={kind:'original-pendiente',capturedAt:now,baseVersion:record?.baseVersion||null,
+   snapshot:cqFfClean(local),flowOpenMonths:cqFfClean(flowOpenMonths),pendingRaw:valido?null:cqFfPendingRaw};
+ return {data,replay:false,blocked:true};
 }
 function cqFfDownloadRecovery(){
  if(!cqFfRecovery)return;
  const blob=new Blob([JSON.stringify(cqFfRecovery,null,2)],{type:'application/json'});
- const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download='flujo-fondos-recuperacion-local.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),3000);
- if(cqFfRecoveryBlocking&&confirm('¿Confirmás que conservaste el archivo de recuperación? La planilla original seguirá siendo la de Firebase.')){
-   cqFfRecoveryBlocking=false;window.__cqFfRecoveryBlocking=false;window.__cqProjectsDirty=false;cqFfDirty=false;cqFfBorrarLocal(PROJECTS_DIRTY_KEY);cqFfBorrarLocal(CQ_FF_PENDING_KEY);
-   if(cqFfRemoteReady){cqFfGuardarConfirmado(KEY,state);cqFfGuardarConfirmado(FLOW_KEY,flowState);cqFfGuardarConfirmado(PROJECTS_KEY,projectsState);cqFfPendiente='';cqFfStatus('Firebase conectado','ok');}
-   else cqFfReintentar();
+ const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download='flujo-fondos-original-pendiente.json';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),3000);
+ if(cqFfRecoveryBlocking&&confirm('¿Confirmás que guardaste el archivo y querés usar la versión de Firebase? Los cambios pendientes no se aplicarán; quedan en la copia descargada.')){
+   cqFfRecoveryBlocking=false;window.__cqFfRecoveryBlocking=false;cqFfClearPending();cqFfRecovery=null;
+   cqFfReintentar();
  }
 }
 async function cqFfSaveRemote(aplicarBorrador=false){
@@ -6008,37 +6029,50 @@ async function cqFfSaveRemote(aplicarBorrador=false){
  if(!user){cqFfStatus('Esperando sesión de Gerencia','busy');return false;}
  const rev=cqFfRevision,payload=cqFfSnapshot(),version=cqFfRemoteVersion;
  try{
-  cqFfWriting=true;cqFfStatus('Guardando en Firebase','busy');
+  cqFfWriting=true;
+  if(aplicarBorrador!==true){
+    cqFfInFlightVersion=cqFfVersion(payload);
+    cqFfSetPending(payload,version,cqFfInFlightVersion);
+  }
+  cqFfStatus('Guardando en Firebase','busy');
   const ref=fb.doc(fb.db,CQ_FF_COLLECTION,CQ_FF_DOC);
   await fb.runTransaction(fb.db,async tx=>{
     const snap=await tx.get(ref);
     if(!snap.exists()||cqFfVersion(snap.data())!==version){
-      const e=new Error('Otro dispositivo actualizó la planilla. Reintentá la lectura para conservar tu copia local sin reemplazar los datos remotos.');e.code='cq-conflicto';throw e;
+      const e=new Error('Otro dispositivo actualizó la planilla. Reintentá la conexión para revisar los cambios pendientes del original sin reemplazar los datos remotos.');e.code='cq-conflicto';throw e;
     }
     tx.set(ref,Object.assign({},snap.data(),payload));
   });
   cqFfRemoteVersion=cqFfVersion(payload);
   if(cqFfRevision===rev){
-    cqFfDirty=false;window.__cqProjectsDirty=false;cqFfBorrarLocal(PROJECTS_DIRTY_KEY);cqFfBorrarLocal(CQ_FF_PENDING_KEY);
+    if(aplicarBorrador!==true){
+      cqFfGuardarConfirmado(KEY,state);cqFfGuardarConfirmado(FLOW_KEY,flowState);cqFfGuardarConfirmado(PROJECTS_KEY,projectsState);
+    }
+    cqFfClearPending();
     cqFfPendiente='';cqFfStatus('Firebase sincronizado','ok');return true;
   }
-  cqFfStatus('Cambios pendientes','busy');return true;
+  // Las ediciones que llegaron durante la transacción parten de la versión
+  // recién confirmada; conservarlas para la siguiente escritura.
+  cqFfInFlightVersion=null;
+  cqFfSetPending(cqFfSnapshot(),cqFfRemoteVersion,null);
+  cqFfStatus('Cambios pendientes del original','busy');return true;
  }catch(e){
   console.warn('Flujo Firebase save',e);
   if(aplicarBorrador!==true)cqFfDirty=true;
   cqFfRemoteReady=false;
   cqFfPendiente='Cambios pendientes de confirmación. No borres los datos del navegador.';
-  cqFfStatus('Firebase error al guardar','err',e);return false;
+  cqFfStatus('Firebase error al guardar','err',e);if(aplicarBorrador!==true)cqFfProgramarRetry(e);return false;
  }finally{
   cqFfWriting=false;
   if(cqFfDirty&&cqFfRemoteReady&&cqFfRevision!==rev){clearTimeout(cqFfSaveTimer);cqFfSaveTimer=setTimeout(()=>cqFfSaveRemote(),180);}
  }
 }
 function cqFfQueueRemoteSave(){
- if(window.__cqDraftActive||cqFfRemoteApplying)return;
- cqFfDirty=true;cqFfRevision++;cqFfEscribirLocal(CQ_FF_PENDING_KEY,'1');
- if(!cqFfRemoteReady||cqFfRecoveryBlocking){cqFfPendiente='Copia local pendiente. El original de Firebase no se modificó.';cqFfAvisoLocal();return;}
- cqFfStatus('Cambios pendientes','busy');
+ if(!cqFfPuedePersistirOriginal())return;
+ cqFfRevision++;
+ cqFfSetPending(cqFfSnapshot());
+ if(!cqFfRemoteReady){cqFfPendiente='Cambios del original pendientes de sincronización.';cqFfAvisoLocal();return;}
+ cqFfStatus('Cambios pendientes del original','busy');
  clearTimeout(cqFfSaveTimer);
  cqFfSaveTimer=setTimeout(()=>cqFfSaveRemote(),180);
 }
@@ -6095,10 +6129,16 @@ async function cqFfStartFirebase(){
    if(!snap.exists())throw new Error('No existe la planilla de Firebase. No se creará desde datos locales antiguos; revisá los respaldos.');
    const data=snap.data();
    cqFfValidateRemote(data);
-   const guardarLocal=cqFfArchivePending(data);
-   cqFfApplyRemote(data,guardarLocal);
+   const pending=cqFfResolvePending(data);
+   cqFfRecoveryBlocking=pending.blocked;window.__cqFfRecoveryBlocking=pending.blocked;
+   if(!pending.blocked)cqFfRecovery=null;
+   cqFfApplyRemote(pending.data,!pending.blocked);
    cqFfRemoteVersion=cqFfVersion(data);
    cqFfRemoteReady=true;
+   if(pending.replay){
+     cqFfInFlightVersion=null;
+     cqFfSetPending(cqFfSnapshot(),cqFfRemoteVersion,null);
+   }
    cqFfRetryCount=0;clearTimeout(cqFfRetryTimer);
    if(cqFfUnsub)cqFfUnsub();
    cqFfUnsub=fb.onSnapshot(ref,snap=>{
@@ -6109,8 +6149,9 @@ async function cqFfStartFirebase(){
        if(cqFfApplyRemote(data)){cqFfRemoteVersion=version;cqFfPendiente='';cqFfStatus('Firebase actualizado','ok');}
      }catch(e){cqFfRemoteReady=false;cqFfStatus('Error al leer planilla','err',e);}
    },e=>{cqFfRemoteReady=false;console.warn(e);cqFfStatus('Firebase error','err',e);cqFfProgramarRetry(e);});
-   cqFfPendiente=cqFfRecoveryBlocking?'Firebase leído. Descargá la copia local pendiente desde el diagnóstico antes de editar.':'';
-   cqFfStatus(cqFfRecoveryBlocking?'Firebase leído · copia pendiente':'Firebase conectado',cqFfRecoveryBlocking?'busy':'ok');
+   cqFfPendiente=cqFfRecoveryBlocking?'Cambios del original pendientes de revisión. Tocá el estado de Firebase para ver el diagnóstico.':'';
+   cqFfStatus(cqFfRecoveryBlocking?'Original pendiente de revisión':pending.replay?'Sincronizando cambios del original':'Firebase conectado',cqFfRecoveryBlocking||pending.replay?'busy':'ok');
+   if(pending.replay){clearTimeout(cqFfSaveTimer);cqFfSaveTimer=setTimeout(()=>cqFfSaveRemote(),0);}
   }catch(e){
    cqFfRemoteReady=false;console.warn('Flujo Firebase load',e);
    cqFfPendiente='Mostrando copia local de consulta. El original de Firebase no se modificó.';
@@ -6132,15 +6173,14 @@ function cqFfWaitForAuth(){
 function cqFfReintentar(){
  if(cqFfWriting||cqFfStartPromise)return;
  if(window.__cqDraftActive){alert('Guardá o cerrá el borrador antes de volver a leer el original.');return;}
- if(cqFfDirty&&!confirm('Se conservará la copia local pendiente como borrador antes de volver a leer Firebase. ¿Continuar?'))return;
  if(cqFfUnsub){cqFfUnsub();cqFfUnsub=null;}
  clearTimeout(cqFfRetryTimer);clearTimeout(cqFfSaveTimer);cqFfRetryCount=0;cqFfRemoteReady=false;cqFfWaitForAuth();
 }
 document.addEventListener('cq-flujo-firebase-ready',cqFfWaitForAuth);
 document.addEventListener('cq-auth-ready',cqFfWaitForAuth);
 setTimeout(()=>cqFfWaitForAuth(),900);
-window.addEventListener('online',()=>{if(!cqFfRemoteReady&&!cqFfDirty)cqFfWaitForAuth();});
-window.addEventListener('focus',()=>{if(!cqFfRemoteReady&&!cqFfDirty)cqFfWaitForAuth();});
+window.addEventListener('online',()=>{if(!cqFfRemoteReady)cqFfWaitForAuth();});
+window.addEventListener('focus',()=>{if(!cqFfRemoteReady)cqFfWaitForAuth();});
 document.addEventListener('DOMContentLoaded',()=>{
  cqFfBlockOriginal();
  document.getElementById('cqFfSyncStatus')?.addEventListener('click',cqFfOpenDiag);
@@ -6211,6 +6251,7 @@ const pMonthLabel=d=>{const names=['Ene','Feb','Mar','Abr','May','Jun','Jul','Ag
 cqProjectsSelectStartupPeriod();
 const pPersist=()=>{
   if(window.__cqDraftActive)return true;
+  if(!cqFfPuedePersistirOriginal())return false;
   const ok=cqFfEscribirLocal(PROJECTS_KEY,JSON.stringify(projectsState));
   // Conservar la edición en memoria incluso cuando el dispositivo rechaza la copia.
   window.__cqProjectsDirty=true;
@@ -7428,7 +7469,7 @@ function cqUndo(){
     if(s.costState && typeof state!=='undefined'){
       Object.keys(state).forEach(k=>delete state[k]);
       Object.assign(state,s.costState);
-      if(!window.__cqDraftActive)cqFfEscribirLocal('cq_cost_model_premium',JSON.stringify(state));
+      if(!window.__cqDraftActive&&cqFfPuedePersistirOriginal())persist();
     }
     if(s.flowState && typeof flowState!=='undefined'){
       Object.keys(flowState).forEach(k=>delete flowState[k]);
@@ -8059,8 +8100,19 @@ function restore(snap,guardarLocal=true){
   try{updateHeaderForActivePage()}catch(e){}
   return localOk;
 }
+function cqFfPuedeAbrirBorrador(){
+  if(active)return true;
+  if(!cqFfRemoteReady||cqFfRecoveryBlocking||cqFfDirty||cqFfWriting){
+    alert('Esperá que Firebase confirme los cambios de la planilla original antes de abrir un borrador.');return false;
+  }
+  return true;
+}
+function resetUndoForMode(){
+  history.length=0;
+  if(typeof cqUndoStack!=='undefined'){cqUndoStack.length=0;cqUpdateUndoButton();}
+}
 function activateDraft(saved){
-  if(cqFfAplicandoBorrador)return;
+  if(cqFfAplicandoBorrador||!cqFfPuedeAbrirBorrador())return;
   if(!active){baseline=capture();if(!storeBaseline()){alert('No hay espacio para proteger el original.');return;}}
   else if(!baseline){try{baseline=JSON.parse(localStorage.getItem(CURRENT_KEY)||'null')}catch(e){baseline=null}}
   active=true;window.__cqDraftActive=true;
@@ -8069,14 +8121,14 @@ function activateDraft(saved){
   ui();
 }
 function startDraft(){
-  if(cqFfAplicandoBorrador)return;
+  if(cqFfAplicandoBorrador||!cqFfPuedeAbrirBorrador())return;
   if(active){
     if(!confirm('¿Crear un borrador nuevo? Los cambios no guardados del borrador actual se perderán.'))return;
     if(baseline)restore(baseline,false);
     active=false;window.__cqDraftActive=false;activeDraftId=null;activeDraftName='';
   }
   baseline=capture();if(!storeBaseline()){baseline=null;ui();alert('No hay espacio para proteger el original.');return;}
-  active=true;window.__cqDraftActive=true;activeDraftId=null;activeDraftName='';ui();
+  active=true;window.__cqDraftActive=true;activeDraftId=null;activeDraftName='';resetUndoForMode();ui();
   if(typeof toast==='function')toast('Borrador nuevo · el original queda protegido');
 }
 function saveDraft(){
@@ -8124,7 +8176,7 @@ function deleteDraft(id){
   ui();renderLibrary();
 }
 function loadDraft(id){
-  if(cqFfAplicandoBorrador)return;
+  if(cqFfAplicandoBorrador||!cqFfPuedeAbrirBorrador())return;
   const item=readLibrary().find(x=>x.id===id);if(!item)return;
   if(active&&activeDraftId!==id&&!confirm('¿Abrir “'+item.name+'”? Los cambios no guardados del borrador actual se perderán.'))return;
   if(active&&baseline){restore(baseline,false);}
@@ -8132,7 +8184,7 @@ function loadDraft(id){
   baseline=capture();if(!storeBaseline()){baseline=null;ui();alert('No hay espacio para proteger el original.');return;}
   active=true;window.__cqDraftActive=true;
   restore(item.snapshot,false);
-  activeDraftId=item.id;activeDraftName=item.name;ui();closeLibrary();
+  activeDraftId=item.id;activeDraftName=item.name;resetUndoForMode();ui();closeLibrary();
   if(typeof toast==='function')toast('Borrador abierto · '+item.name);
 }
 function renderLibrary(){
@@ -8150,14 +8202,14 @@ function closeLibrary(){const bg=document.getElementById('cqDraftLibraryBg');if(
 let cqFfAplicandoBorrador=false;
 async function applyDraft(){
   if(!active||cqFfAplicandoBorrador)return;
-  if(!confirm('¿Aplicar este borrador a la planilla ORIGINAL? Esta es la única acción que modificará el original.'))return;
+  if(!confirm('¿Aplicar este borrador a la planilla ORIGINAL? Los cambios del borrador pasarán al original y se guardarán en Firebase.'))return;
   cqFfAplicandoBorrador=true;
   const elegido=capture();
   try{
     if(typeof cqFfSaveRemote!=='function'||!await cqFfSaveRemote(true))throw new Error('Firebase sin confirmar');
     // La copia en disco sólo se modifica después de confirmar el original en Firebase.
     active=false;window.__cqDraftActive=false;baseline=null;activeDraftId=null;activeDraftName='';clearBaseline();
-    restore(elegido,true);ui();
+    restore(elegido,true);resetUndoForMode();ui();
     if(typeof toast==='function')toast('Borrador aplicado a la planilla original');
   }catch(e){console.warn(e);alert('Firebase no confirmó la aplicación. El borrador sigue abierto y el respaldo original se conserva.');}
   finally{cqFfAplicandoBorrador=false;}
@@ -8167,14 +8219,14 @@ function discardDraft(){
   if(!confirm('¿Cerrar el borrador y volver al original? El borrador guardado seguirá disponible en la carpeta.'))return;
   if(cqFfAplicandoBorrador)return;
   if(baseline)restore(baseline,false);
-  active=false;window.__cqDraftActive=false;baseline=null;activeDraftId=null;activeDraftName='';clearBaseline();ui();
+  active=false;window.__cqDraftActive=false;baseline=null;activeDraftId=null;activeDraftName='';clearBaseline();resetUndoForMode();ui();cqFfReintentar();
   if(typeof toast==='function')toast('Original restaurado · borradores guardados intactos');
 }
 
 document.addEventListener('DOMContentLoaded',function(){
-  /* Si una sesión se cerró con un borrador abierto, restaurar la base original local antes de continuar. */
-  let recuperado=true;try{const abandoned=JSON.parse(cqFfLeerLocal(CURRENT_KEY)||'null');if(abandoned){recuperado=restore(abandoned,true);cqFlowSelectStartupPeriod();cqProjectsSelectStartupPeriod();flowRender();projectsRender()}}catch(e){recuperado=false;}
-  if(recuperado)clearBaseline();active=false;window.__cqDraftActive=false;baseline=null;activeDraftId=null;activeDraftName='';ui();
+  // Un borrador nunca escribe las claves de la planilla original. Al volver
+  // a entrar se carga el original, sin sobrescribirlo con una base anterior.
+  clearBaseline();active=false;window.__cqDraftActive=false;baseline=null;activeDraftId=null;activeDraftName='';ui();
   const a=document.getElementById('cqDraftStart'),b=document.getElementById('cqDraftApply'),c=document.getElementById('cqDraftDiscard'),s=document.getElementById('cqDraftSave'),l=document.getElementById('cqDraftLibrary'),x=document.getElementById('cqDraftLibraryClose'),bg=document.getElementById('cqDraftLibraryBg');
   if(a)a.onclick=startDraft;if(b)b.onclick=applyDraft;if(c)c.onclick=discardDraft;if(s)s.onclick=saveDraft;if(l)l.onclick=openLibrary;if(x)x.onclick=closeLibrary;
   if(bg)bg.onclick=e=>{if(e.target===bg)closeLibrary()};
@@ -9181,8 +9233,8 @@ document.addEventListener('DOMContentLoaded',function(){
     if(modal)modal.onclick=e=>{ if(e.target===modal)window.cqFlowSheetClose(); };
   }
 
-  document.addEventListener('DOMContentLoaded',()=>{ ensureFlowExtras(); recalcAllStoredFormulas(); flowPersist(); setupSheetButtons(); if(typeof flowRender==='function')flowRender(); });
-  if(document.readyState!=='loading'){ ensureFlowExtras(); recalcAllStoredFormulas(); setTimeout(()=>{ setupSheetButtons(); try{flowPersist(); if(typeof flowRender==='function')flowRender();}catch(e){} },40); }
+  document.addEventListener('DOMContentLoaded',()=>{ ensureFlowExtras(); recalcAllStoredFormulas(); setupSheetButtons(); if(typeof flowRender==='function')flowRender(); });
+  if(document.readyState!=='loading'){ ensureFlowExtras(); recalcAllStoredFormulas(); setTimeout(()=>{ setupSheetButtons(); try{if(typeof flowRender==='function')flowRender();}catch(e){} },40); }
 })();
 </script>
 

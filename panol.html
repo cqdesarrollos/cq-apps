@@ -2,6 +2,7 @@
 <!DOCTYPE html>
 <html lang="es">
 <head>
+<meta name="cq-build" content="caja-v2-r5-produccion">
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>CQ Pañol — CQ Desarrollos</title>
@@ -3557,7 +3558,6 @@ function cqPanolConsumoOcupado(id){
   id=String(id);
   return !!((typeof cqPanolSalidasPendientesPersist!=='undefined'&&cqPanolSalidasPendientesPersist.has(id))||
     (typeof cqSyncIdsEnColaPanol!=='undefined'&&cqSyncIdsEnColaPanol.has(id))||
-    (typeof cqReparandoMaterialesPanol!=='undefined'&&cqReparandoMaterialesPanol.has(integracionConsumoId(id)))||
     cqPanolMaterialesActivos.has(id)||cqPanolGastosActivos.has(id));
 }
 async function cqPanolEsperarConsumoLibre(id){
@@ -4342,9 +4342,6 @@ async function loadFromFirebase(){
     // Tareas auxiliares, sin bloquear el acceso una vez confirmado el stock.
     cqPanolCacheInicialEnCurso.then(function(){
       cqPanolMigrarCopiasViejas().catch(function(e){console.warn(e);});
-      // Corre sólo cuando hay registros históricos pendientes de limpieza.
-      // No se ejecuta durante la sincronización inicial.
-      cqLimpiarTechiCau29_77Panol().catch(function(e){console.warn(e);});
     });
     panolGuardarBackupFirebase(copiaConfirmada,'carga válida desde Firebase').catch(function(e){console.warn(e);});
     return true;
@@ -4414,7 +4411,6 @@ function startFirebase(){
       var copiaSnapshot=panolClonarEstado(state);
       var cachéActualizado=await cqPanolGuardarLocalSeguro(DB_KEY,JSON.stringify(copiaSnapshot));
       await panolGuardarBackupLocal(copiaSnapshot,'snapshot Firebase');
-      cqLimpiarTechiCau29_77Panol().catch(function(e){console.warn(e);});
       if(!window.__cqPanolUltimoErrorGuardado)
         setSyncStatus(cachéActualizado?'Actualizado':'Firebase ON · memoria local llena','ok');
       renderActive();
@@ -5760,9 +5756,9 @@ function renderTodasObrasPanol(){
   html+='</div>';
 
   html+='<div class="cq-sync-manual-row">'
-    +'<button type="button" id="cq-sync-materiales-btn" class="cq-sync-manual-btn mat" onclick="window.actualizarMaterialesObraPanol()">↻ Actualizar Materiales · Todas</button>'
+    +'<button type="button" id="cq-sync-materiales-btn" class="cq-sync-manual-btn mat" onclick="window.actualizarMaterialesObraPanol()"'+(cqMatManualPanol.activa?' disabled':'')+'>↻ Actualizar Materiales · Todas</button>'
     +'<button type="button" id="cq-sync-gastos-btn" class="cq-sync-manual-btn gas" onclick="window.actualizarGastosObraPanol()">↻ Actualizar Gastos · Todas</button>'
-    +'</div>';
+    +'</div>'+cqMatManualEstadoHTMLPanol();
 
   html+='<div class="card"><div class="card-hd">Historial de todas las obras <span>'+fmtMoney(totalGastado)+'</span></div><div>';
 
@@ -6060,38 +6056,89 @@ async function cqSyncBtnPanol(id,texto,fn){
   }
 }
 
+// La operación manual se identifica por obra y no depende del DOM que
+// renderObrasTab vuelve a crear al recibir un snapshot.
+var cqMatManualPanol={activa:false,obra:'',texto:''};
+function cqMatManualEstadoHTMLPanol(){
+  var t=cqMatManualPanol.obra===String(curObra||'')?cqMatManualPanol.texto:'';
+  return '<div id="cq-mat-manual-estado" role="status" style="font-size:12px;margin:4px 0 10px;overflow-wrap:anywhere"'+(!t?' hidden':'')+'>'+escHTML(t)+'</div>';
+}
+function cqMatManualEstadoPanol(t){
+  cqMatManualPanol.texto=t;
+  var el=document.getElementById('cq-mat-manual-estado');
+  if(el&&cqMatManualPanol.obra===String(curObra||'')){el.textContent=t;el.hidden=!t;}
+  var b=document.getElementById('cq-sync-materiales-btn');
+  if(b)b.disabled=cqMatManualPanol.activa;
+}
 async function actualizarMaterialesObraPanol(){
-  var obraId=curObra;
-  return cqSyncBtnPanol('cq-sync-materiales-btn','Materiales',async function(){
+  if(cqMatManualPanol.activa)return;
+  var obraId=String(curObra||'');
+  cqMatManualPanol={activa:true,obra:obraId,texto:''};
+  cqMatManualEstadoPanol('Materiales: verificando cargas en Firebase…');
+  var ok=0,ocupados=0,errores=[],total=0,interrumpido=false;
+  try{
     if(!obraId)throw new Error('Elegí una obra o Todas');
-    if(!window._dbReady)throw new Error('Firebase no está disponible');
-
-    // Una sola lectura del documento real. Reparamos únicamente los faltantes:
-    // evita reescribir decenas de consumos que ya están verdes.
-    var snap=await window._getDoc(window._doc(window._db,'materiales','data_planilla_exacta_v4'));
-    var d=snap.exists()?(snap.data()||{}):{};
-    var existentes=new Set((Array.isArray(d.cargas)?d.cargas:[]).map(function(c){return String(c&&c.integracionId||'');}).filter(Boolean));
-    var movs=state.movimientos.filter(function(m){
-      if(!m||m.tipo!=='salida'||m.materialesAgregar===false||cqPanolBorrandoConsumos.has(String(m.id)))return false;
-      if(!movimientoVisiblePanol(m))return false;
-      if(m.gastosObraId && !obraPermiteMaterialesPanol(m.gastosObraId))return false;
-      if(obraId!=='__all__'&&m.gastosObraId!==obraId)return false;
-      return !existentes.has(String(integracionConsumoId(m.id)));
-    });
-    if(!movs.length){
-      materialesIntegradosPanol=existentes;
-      return;
-    }
-    var errores=[];
-    for(var i=0;i<movs.length;i++){
+    if(!window._dbReady||!window.__cqPanolDataReady||!window._getDocFromServer)
+      throw new Error('Pañol todavía no confirmó la conexión con Firebase.');
+    if(window.__cqPanolUltimoErrorGuardado||cqPanolColaPersistSalidasDetenida)
+      throw new Error('Hay cambios de Pañol sin confirmar. Revisá el aviso superior.');
+    await cqPanolConTimeout(cargarConfigGastosPanol(),12000,'Configuración de obras');
+    var snap=await cqPanolConTimeout(window._getDocFromServer(
+      window._doc(window._db,'materiales','data_planilla_exacta_v4')),12000,'Lectura de Materiales');
+    if(!snap.exists()||(snap.metadata&&(snap.metadata.fromCache||snap.metadata.hasPendingWrites)))
+      throw new Error('No se pudo confirmar la planilla de Materiales en el servidor.');
+    var d=snap.data()||{};
+    if(!Array.isArray(d.cargas))throw new Error('Firebase no devolvió el historial de Materiales esperado.');
+    materialesIntegradosPanol=new Set(d.cargas.filter(function(c){
+      return c&&c.activo!==false&&c.integracionId;
+    }).map(function(c){return String(c.integracionId);}));
+    var movIds=state.movimientos.filter(function(m){
+      return m&&m.tipo==='salida'&&m.materialesAgregar!==false&&movimientoVisiblePanol(m)&&
+        (!m.gastosObraId||obraPermiteMaterialesPanol(m.gastosObraId))&&
+        (obraId==='__all__'||String(m.gastosObraId||'')===obraId)&&
+        !materialesIntegradosPanol.has(integracionConsumoId(m.id));
+    }).map(function(m){return String(m.id);});
+    total=movIds.length;
+    for(var i=0;i<movIds.length;i++){
+      var id=movIds[i];
+      var mov=state.movimientos.find(function(m){return m&&String(m.id)===id&&m.tipo==='salida';});
+      if(!mov||cqPanolConsumoOcupado(id)||cqPanolBorrandoConsumos.has(id)){
+        ocupados++;continue;
+      }
+      if(mov.materialesAgregar===false||!movimientoVisiblePanol(mov)||
+        (mov.gastosObraId&&!obraPermiteMaterialesPanol(mov.gastosObraId))||
+        (obraId!=='__all__'&&String(mov.gastosObraId||'')!==obraId)){ocupados++;continue;}
+      var prod=state.productos.find(function(p){return String(p.id)===String(mov.prodId);});
+      cqMatManualEstadoPanol('Materiales: revisando '+(i+1)+' de '+total+' · '+String(prod&&prod.nombre||mov.materialName||id));
+      var concluida=false;
       try{
-        var prod=state.productos.find(function(p){return String(p.id)===String(movs[i].prodId);});
-        await cqPanolConTimeout(sincronizarConsumoConMateriales(movs[i],true,prod),15000,'Materiales');
-      }catch(e){errores.push(String(e&&e.message||e));}
+        cqPanolSetSyncEstadoActual(id,'materiales','pendiente','Revisando esta salida en Materiales');
+        var operacion=sincronizarConsumoConMateriales(mov,true,prod,{reparacionVerificada:true,limite:Date.now()+18000});
+        // No liberar el bloqueo de esta fila por un mero timeout de pantalla.
+        // El bloqueo se libera al liquidar la operación real de Firebase.
+        await cqPanolConTimeout(operacion.finally(function(){concluida=true;}),20000,'Materiales');
+        ok++;
+      }catch(e){
+        var detalle=String(e&&e.message||e);
+        if(e&&e.code)detalle=String(e.code)+': '+detalle;
+        errores.push(String(prod&&prod.nombre||mov.materialName||id)+': '+detalle);
+        if(concluida)cqPanolSetSyncEstadoActual(id,'materiales','error',detalle);
+        else {interrumpido=true;break;}
+        if(e&&/permission-denied|unavailable|resource-exhausted|deadline-exceeded|invalid-argument/.test(String(e.code||''))){interrumpido=true;break;}
+      }
     }
-    await persist();
-    if(errores.length)throw new Error(errores.length+' consumo(s) no pudieron sincronizarse');
-  });
+    var texto=total===0?'Materiales: no hay cargas faltantes en esta vista.':
+      'Materiales: '+ok+' de '+total+' cargas confirmadas'+(ocupados?' · '+ocupados+' omitidas por cambios o sincronización':'')+
+      (errores.length?' · '+errores.length+' con problema. '+errores[0]:'')+
+      (interrumpido?' · Se detuvo el resto del lote.':'');
+    cqMatManualEstadoPanol(texto);
+  }catch(e){
+    cqMatManualEstadoPanol('Materiales: '+String(e&&e.code?e.code+': ':'')+String(e&&e.message||e));
+  }finally{
+    cqMatManualPanol.activa=false;
+    cqMatManualEstadoPanol(cqMatManualPanol.texto);
+    try{if(curTab==='obras')renderObrasTab();}catch(_e){}
+  }
 }
 async function actualizarGastosObraPanol(){
   var obraId=curObra;
@@ -6250,9 +6297,9 @@ function renderObraDetalle(){
   histProds.sort(function(a,b){return String(a.nombre).localeCompare(String(b.nombre),'es',{sensitivity:'base',numeric:true});});
 
   html+='<div class="cq-sync-manual-row">'
-    +'<button type="button" id="cq-sync-materiales-btn" class="cq-sync-manual-btn mat" onclick="window.actualizarMaterialesObraPanol()">↻ Actualizar Materiales</button>'
+    +'<button type="button" id="cq-sync-materiales-btn" class="cq-sync-manual-btn mat" onclick="window.actualizarMaterialesObraPanol()"'+(cqMatManualPanol.activa?' disabled':'')+'>↻ Actualizar Materiales</button>'
     +'<button type="button" id="cq-sync-gastos-btn" class="cq-sync-manual-btn gas" onclick="window.actualizarGastosObraPanol()">↻ Actualizar Gastos</button>'
-    +'</div>';
+    +'</div>'+cqMatManualEstadoHTMLPanol();
 
   html+='<button type="button" class="cq-obra-filtros-toggle" onclick="window.toggleObraHistFiltros()">'
     +'<span>⚙ Filtros del historial</span><span id="cq-obra-filtros-resumen">'+window.resumenObraHistFiltros()+'</span><span class="arrow">⌄</span></button>';
@@ -6518,59 +6565,7 @@ var unsubVerificacionMaterialesPanol=null;
 var cqMaterialesDocCachePanol=null;
 var cqMaterialesDocCacheAtPanol=0;
 
-// CQ 14/09/2026 — si una salida que DEBE estar en Materiales desaparece del
-// documento principal, Pañol la vuelve a materializar. El Set evita bucles.
-var cqReparandoMaterialesPanol=new Set();
-
-function cqProgramarReparacionMaterialesPanol(mov){
-  if(!mov||mov.tipo!=='salida'||mov.materialesAgregar===false)return;
-  if(cqPanolBorrandoConsumos.has(String(mov.id)))return;
-  if(!movimientoVisiblePanol(mov) || (mov.gastosObraId&&!obraPermiteMaterialesPanol(mov.gastosObraId)))return;
-  var iid=integracionConsumoId(mov.id);
-  if(cqReparandoMaterialesPanol.has(String(iid)))return;
-
-  cqReparandoMaterialesPanol.add(String(iid));
-  mov.materialesSyncEstado='pendiente';
-  mov.materialesSyncError='Reconciliando automáticamente con Materiales…';
-
-  setTimeout(async function(){
-    try{
-      var actual=state.movimientos.find(function(x){
-        return x && String(x.id)===String(mov.id) && x.tipo==='salida';
-      });
-      // Nunca usar el objeto viejo como respaldo: si la salida ya se borró,
-      // repararla desde esa referencia la vuelve a crear en Materiales.
-      if(!actual||cqPanolBorrandoConsumos.has(String(mov.id)))return;
-      if(actual.materialesAgregar===false)return;
-
-      var prod=state.productos.find(function(p){
-        return String(p.id)===String(actual.prodId);
-      })||{
-        codigo:actual.materialCode||'',
-        nombre:actual.materialName||''
-      };
-
-      await sincronizarConsumoConMateriales(actual,true,prod);
-      actual.materialesSyncEstado='ok';
-      actual.materialesSyncError='';
-      // El listener de Materiales determina el punto verde; no publicar stock
-      // completo en Firebase para guardar sólo este indicador.
-    }catch(e){
-      var actualErr=state.movimientos.find(function(x){
-        return x && String(x.id)===String(mov.id);
-      });
-      if(actualErr&&!cqPanolBorrandoConsumos.has(String(mov.id))){
-        actualErr.materialesSyncEstado='error';
-        actualErr.materialesSyncError='No se pudo reparar Materiales: '+String(e&&e.message||e);
-      }
-      // Evitar sobrescribir el stock por un error en otra integración.
-      console.warn('Reparación automática Pañol → Materiales',e);
-    }finally{
-      cqReparandoMaterialesPanol.delete(String(iid));
-      try{if(curTab==='obras')renderObrasTab();}catch(_e){}
-    }
-  },250);
-}
+// Detectar faltantes no debe reescribir el historial ni bloquear la edición.
 function estadoMaterialesConsumo(mov){
   if(!mov)return {cls:'err',txt:'No se pudo verificar Materiales'};
   if(mov.materialesAgregar===false||mov.materialesSyncEstado==='no'){
@@ -6591,7 +6586,7 @@ function estadoMaterialesConsumo(mov){
     return {cls:'ok',txt:'Cargado y verificado en Materiales'};
   }
 
-  if(mov.materialesSyncEstado==='pendiente'){
+  if(cqPanolConsumoOcupado(String(mov.id))){
     return {cls:'wait',txt:'Sincronizando con Materiales…'};
   }
   return {
@@ -6617,7 +6612,8 @@ function iniciarVerificacionMaterialesPanol(){
   // Evitar desuscribir y reinstalar el mismo listener al recibir los dos
   // eventos de inicio (cq-db-ready y el reintento programado).
   if(unsubVerificacionMaterialesPanol)return;
-  unsubVerificacionMaterialesPanol=window._onSnapshot(window._doc(window._db,'materiales','data_planilla_exacta_v4'),function(snap){
+  unsubVerificacionMaterialesPanol=window._onSnapshot(window._doc(window._db,'materiales','data_planilla_exacta_v4'),{includeMetadataChanges:true},function(snap){
+    if(snap.metadata&&(snap.metadata.fromCache||snap.metadata.hasPendingWrites))return;
     materialesVerificacionErrorPanol=false;
     if(snap.exists()){
       cqMaterialesDocCachePanol=snap.data()||{};
@@ -6626,38 +6622,17 @@ function iniciarVerificacionMaterialesPanol(){
     var ids=new Set();
     if(snap.exists()){
       var d=snap.data()||{};
-      (d.cargas||[]).forEach(function(c){ if(c&&c.integracionId) ids.add(String(c.integracionId)); });
+      (d.cargas||[]).forEach(function(c){ if(c&&c.activo!==false&&c.integracionId) ids.add(String(c.integracionId)); });
     }
     materialesIntegradosPanol=ids;
 
-    // Reconciliar también el estado guardado de cada salida.
-    // Si falta una carga que debería existir, no alcanza con marcar rojo:
-    // Pañol la reconstruye automáticamente en Materiales.
-    var cambioEstado=false;
+    // La escucha sólo refleja lo que existe; no vuelve a enviar salidas previas.
     state.movimientos.forEach(function(m){
-      if(!m||m.tipo!=='salida'||m.materialesAgregar===false||cqPanolBorrandoConsumos.has(String(m.id))||!movimientoVisiblePanol(m)||(m.gastosObraId&&!obraPermiteMaterialesPanol(m.gastosObraId)))return;
-      var iid=integracionConsumoId(m.id);
-      var existe=ids.has(String(iid));
-
-      if(existe){
-        if(m.materialesSyncEstado!=='ok'||m.materialesSyncError){
-          m.materialesSyncEstado='ok';
-          m.materialesSyncError='';
-          cambioEstado=true;
-        }
-      }else{
-        if(!cqReparandoMaterialesPanol.has(String(iid)) &&
-           !(typeof cqSyncIdsEnColaPanol!=='undefined'&&cqSyncIdsEnColaPanol&&cqSyncIdsEnColaPanol.has(String(m.id)))){
-          m.materialesSyncEstado='pendiente';
-          m.materialesSyncError='La carga faltaba en Materiales · reparación automática en curso';
-          cambioEstado=true;
-          cqProgramarReparacionMaterialesPanol(m);
-        }
+      if(m&&m.tipo==='salida'&&m.materialesAgregar!==false&&ids.has(integracionConsumoId(m.id))){
+        m.materialesSyncEstado='ok';
+        m.materialesSyncError='';
       }
     });
-    if(cambioEstado){
-      cqPanolGuardarLocalSeguro(DB_KEY,JSON.stringify(state)).catch(function(e){console.warn(e);});
-    }
 
     try{ if(curTab==='obras') renderObrasTab(); }catch(_e){}
     try{
@@ -6862,7 +6837,7 @@ function cqMatOrigenDirecto(ev){
   if(s.indexOf('panol')>=0||s.indexOf('pañol')>=0)return 'panol';
   return s||'integracion';
 }
-function cqMatAplicarEventoDirecto(data,ev){
+function cqMatAplicarEventoDirecto(data,ev,soloFaltante){
   data=data||{};
   if(!Array.isArray(data.cargas))data.cargas=[];
   if(!Array.isArray(data.extraObras))data.extraObras=[];
@@ -6952,6 +6927,8 @@ function cqMatAplicarEventoDirecto(data,ev){
   // versión canónica con la cantidad actual, incluso si la anterior era idéntica.
   data.cargas.push(entry);
 
+  if(soloFaltante)return {data:data,cambio:true};
+
   // Consolidación básica por integrationId para blindar duplicados.
   var vistos={};
   data.cargas=data.cargas.filter(function(c){
@@ -6971,10 +6948,54 @@ async function cqMaterializarEnMaterialesDirecto(ev,ctx){
   var ref=docFn(db,'materiales','data_planilla_exacta_v4');
   var resultado=await runTx(db,async function(tx){
     var snap=await tx.get(ref);
+    var eventoRef=null;
     var data=snap.exists()?(snap.data()||{}):{};
+    if(ctx.reparacionVerificada){
+      if(Date.now()>ctx.limite)throw new Error('Venció el tiempo de verificación. No se inició otra escritura.');
+      if(!(Number(ev.qty)>0))throw new Error('La salida no tiene cantidad positiva para Materiales.');
+      if(!snap.exists())throw new Error('No se confirmó la planilla de Materiales');
+      var origen=await tx.get(docFn(db,DOC_COL,DOC_ID));
+      var raw=origen.exists()?origen.data()||{}:{};
+      var fuente=raw.db||raw;
+      var movs=(Array.isArray(fuente.movimientos)?fuente.movimientos:[]).filter(function(m){
+        return m&&String(m.id)===String(ev.sourceMovementId);
+      });
+      var m=movs.length===1?movs[0]:null;
+      var cant=m?Number(m.materialesCantidad!=null?m.materialesCantidad:m.cantidad):NaN;
+      var fecha=m&&m.ts?new Date(m.ts).toISOString().slice(0,10):'';
+      if(!m||m.tipo!=='salida'||m.materialesAgregar===false||!m.ts||fecha!==ev.fecha||
+         !Number.isFinite(cant)||Math.abs(cant-Number(ev.qty))>0.000001||
+         String(m.gastosObraId||'')!==String(ctx.obraId)||
+         String(m.prodId||'')!==String(ctx.prodId)||!movimientoVisiblePanol(m)||
+         (m.gastosObraId&&!obraPermiteMaterialesPanol(m.gastosObraId))||
+         cqMatNormDirecto(nombreObraMovPanol(m))!==cqMatNormDirecto(ev.obraName))
+        return {ok:false,motivo:'La salida ya no coincide con el origen confirmado; revisar antes de reparar'};
+
+      var bajas=await tx.get(docFn(db,'materiales','tombstones_cargas_v2'));
+      var bad=bajas.exists()?bajas.data()||{}:{};
+      var id=String(ev.integrationId);
+      var normObra=cqMatNormDirecto(ev.obraName);
+      var key='src:panol|mov:'+String(ev.sourceMovementId)+'|obra:'+normObra;
+      var list=function(xs){return Array.isArray(xs)?xs.map(String):[];};
+      var restaurado=list(data.restoredIntegrationIds).includes(id);
+      if(!restaurado&&(list(data.ignoredIntegrationIds).concat(list(bad.ids),list(bad.ignoredIntegrationIds)).includes(id)||
+          list(data.ignoredIntegrationKeys).concat(list(bad.keys),list(bad.ignoredIntegrationKeys)).includes(key)))
+        return {ok:false,motivo:'Carga dada de baja expresamente en Materiales; no se recreó'};
+      // No tocar una carga existente, incluso si la pestaña se quedó con una copia vieja.
+      if((data.cargas||[]).some(function(c){return c&&c.activo!==false&&String(c.integracionId||'')===id;}))
+        return {ok:true,cambio:false};
+      if((data.cargas||[]).some(function(c){return c&&(String(c.integracionId||'')===id||
+        (String(c.sourceMovementId||'')===String(ev.sourceMovementId)&&cqMatOrigenDirecto({source:c.origen||c.source})==='panol'));
+      }))return {ok:false,motivo:'Hay una carga histórica de esa salida con otro estado o ID; no se reemplazó'};
+      eventoRef=docFn(db,'materiales_integraciones',id);
+      var evento=await tx.get(eventoRef);
+      if(evento.exists()&&(evento.data()||{}).active===false&&!restaurado)
+        return {ok:false,motivo:'El vínculo de auditoría está inactivo; no se recreó'};
+      if(Date.now()>ctx.limite)throw new Error('Venció el tiempo de verificación. No se publicó otra carga.');
+    }
     try{delete data.updatedAt;}catch(_e){}
 
-    var r=cqMatAplicarEventoDirecto(data,ev);
+    var r=cqMatAplicarEventoDirecto(data,ev,ctx.reparacionVerificada===true);
     var iid=String(ev.integrationId||'');
     var existe=(r.data.cargas||[]).some(function(c){
       return String(c&&c.integracionId||'')===iid;
@@ -6991,6 +7012,7 @@ async function cqMaterializarEnMaterialesDirecto(ev,ctx){
       r.data.updatedAt=new Date().toISOString();
       r.data.updatedByIntegration=iid;
       tx.set(ref,r.data);
+      if(eventoRef)tx.set(eventoRef,ev);
     }
     return {ok:true,cambio:!!r.cambio};
   });
@@ -7006,56 +7028,23 @@ async function cqMaterializarEnMaterialesDirecto(ev,ctx){
 // Una salida a obra genera/actualiza un único movimiento automático.
 // ═══════════════════════════════════════════
 
-function cqNormTechi(v){
-  return String(v||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]/g,'');
-}
-function cqEsTechiCau29_77(mov,prod){
-  var nombre=String((prod&&prod.nombre)||mov.materialName||'');
-  var obra=String(nombreObraMovPanol(mov)||mov.obra||'');
-  return cqNormTechi(nombre).includes('techicau') && claveLoteMzPanol(obra)==='29/77';
-}
-async function cqLimpiarTechiCau29_77Panol(){
-  if(!window._dbReady)return false;
-  var afectados=state.movimientos.filter(function(m){
-    if(m.tipo!=='salida')return false;
-    var prod=state.productos.find(function(p){return p.id===m.prodId;})||null;
-    return cqEsTechiCau29_77(m,prod)
-      && String(m.gastosSyncError||'')!=='Limpieza forzada Techi Cau 29/77';
-  });
-  if(!afectados.length)return false;
-
-  var cambio=false;
-  for(var i=0;i<afectados.length;i++){
-    var mov=afectados[i];
-    var prod=state.productos.find(function(p){return p.id===mov.prodId;})||{
-      codigo:mov.materialCode||'',nombre:mov.materialName||'Techi Cau'
-    };
-    try{await sincronizarConsumoConMateriales(mov,false,prod);cambio=true;}catch(e){console.warn(e);}
-    try{
-      if(mov.gastosObraId){await upsertGastoPanol(mov.gastosObraId,gastoPayloadPanol(mov),true);cambio=true;}
-    }catch(e){console.warn(e);}
-    mov.gastosSyncEstado='error';
-    mov.gastosSyncError='Limpieza forzada Techi Cau 29/77';
-  }
-  if(cambio)await persist();
-  return cambio;
-}
-
 function integracionConsumoId(movId){ return 'panol_'+String(movId); }
 async function cqVerificarCargaMaterialesReal(iid,payload){
   if(!window._getDoc||!window._doc||!window._db){
     throw new Error('Firebase no permite verificar Materiales');
   }
-  var snap=await window._getDoc(
+  var snap=await (window._getDocFromServer||window._getDoc)(
     window._doc(window._db,'materiales','data_planilla_exacta_v4')
   );
-  if(!snap.exists())return false;
+  if(!snap.exists()||(snap.metadata&&(snap.metadata.fromCache||snap.metadata.hasPendingWrites)))return false;
 
   var d=snap.data()||{};
   var cargas=Array.isArray(d.cargas)?d.cargas:[];
-  var c=cargas.find(function(x){
-    return String(x&&x.integracionId||'')===String(iid);
-  })||null;
+  var coincidencias=cargas.filter(function(x){
+    return x&&x.activo!==false&&String(x.integracionId||'')===String(iid);
+  });
+  if(coincidencias.length>1)return false;
+  var c=coincidencias[0]||null;
 
   if(payload&&payload.active===false)return !c;
   if(!c)return false;
@@ -7066,7 +7055,7 @@ async function cqVerificarCargaMaterialesReal(iid,payload){
   var obraReal=cqMatClaveObraDirecto(c.obraNameOrigen||c.obraName||'');
   var obraOk=!obraEsperada||!obraReal||obraEsperada===obraReal;
 
-  return qtyOk&&obraOk;
+  return qtyOk&&obraOk&&String(c.fecha||'').slice(0,10)===String(payload.fecha||'').slice(0,10);
 }
 
 async function sincronizarConsumoConMateriales(mov,activo,prodFallback,opciones){
@@ -7133,28 +7122,27 @@ async function sincronizarConsumoConMateriales(mov,activo,prodFallback,opciones)
 
   if(payload.active && !payload.obraName) throw new Error('Obra no encontrada');
 
-  // 1) Mantener la integración como auditoría y respaldo.
-  await window._setDoc(window._doc(window._db,'materiales_integraciones',iid),payload);
+  var reparacionVerificada=!!(payload.active&&opciones&&opciones.reparacionVerificada);
+  var contextoMat={db:window._db,doc:window._doc,runTransaction:window._runTransaction,
+    reparacionVerificada:reparacionVerificada,obraId:mov.gastosObraId||'',prodId:mov.prodId||'',
+    limite:opciones&&opciones.limite};
+  // La recuperación manual publica carga y auditoría en la misma transacción.
+  if(!reparacionVerificada)
+    await window._setDoc(window._doc(window._db,'materiales_integraciones',iid),payload);
 
   // 2) Aplicarla inmediatamente al documento principal de Materiales.
-  await cqMaterializarEnMaterialesDirecto(payload,{
-    db:window._db,
-    doc:window._doc,
-    runTransaction:window._runTransaction
-  });
+  await cqMaterializarEnMaterialesDirecto(payload,contextoMat);
 
   // 3) Verificación REAL. Una transacción exitosa no alcanza si otro cliente
   //    pisa el documento inmediatamente después. Leemos Materiales y confirmamos.
-  var confirmado=await cqVerificarCargaMaterialesReal(iid,payload);
+  var confirmado=await (reparacionVerificada
+    ?cqPanolConTimeout(cqVerificarCargaMaterialesReal(iid,payload),10000,'Confirmación de Materiales')
+    :cqVerificarCargaMaterialesReal(iid,payload));
 
   // Reintento automático una vez ante una carrera de sincronización.
-  if(!confirmado){
+  if(!confirmado&&!reparacionVerificada){
     await new Promise(function(resolve){setTimeout(resolve,180);});
-    await cqMaterializarEnMaterialesDirecto(payload,{
-      db:window._db,
-      doc:window._doc,
-      runTransaction:window._runTransaction
-    });
+    await cqMaterializarEnMaterialesDirecto(payload,contextoMat);
     confirmado=await cqVerificarCargaMaterialesReal(iid,payload);
   }
 
@@ -10174,7 +10162,9 @@ document.addEventListener("DOMContentLoaded",function(){
 
 <script type="module" id="cq-panol-tc-caja-gerencia">
 import { getApps, getApp, initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, doc, getDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, doc, getDoc, getDocFromServer, onSnapshot } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getAuth,onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import { crearLectorTC } from './cq-caja-v2-tc-r5.mjs';
 
 const cfgTC={
   apiKey:"AIzaSyAf7vM8Og4jSe7QGHQUK-afvuXka9MCKU8",
@@ -10187,7 +10177,9 @@ const cfgTC={
 
 const appTC=getApps().length?getApp():initializeApp(cfgTC);
 const dbTC=getFirestore(appTC);
-const refTCGerencia=doc(dbTC,"cq_caja","gastos_compartidos_v1");
+const authTC=getAuth(appTC);
+const lectorTC=crearLectorTC({db:dbTC,doc,getDoc,getDocFromServer,onSnapshot});
+let tcEpoch=0,unsubTC=null,tcRetry=null;
 
 window.cqPanolTipoCambioGerencia=0;
 
@@ -10215,9 +10207,9 @@ function aplicarTCPanol(value){
 
 async function cargarTCGerencia(){
   try{
-    const snap=await getDoc(refTCGerencia);
-    if(!snap.exists()) return;
-    const data=snap.data()||{};
+    if(!authTC.currentUser)return;
+    const epoch=tcEpoch,data=await lectorTC.leer();
+    if(epoch!==tcEpoch||!authTC.currentUser)return;
     const tc=Number(data && data.db && data.db.lastTC)||0;
     if(tc>0) aplicarTCPanol(tc);
   }catch(e){
@@ -10225,12 +10217,26 @@ async function cargarTCGerencia(){
   }
 }
 
-onSnapshot(refTCGerencia,snap=>{
-  if(!snap.exists()) return;
-  const data=snap.data()||{};
-  const tc=Number(data && data.db && data.db.lastTC)||0;
-  if(tc>0) aplicarTCPanol(tc);
-},e=>console.warn("Pañol · sync TC Caja Gerencia",e));
+function escucharTC(){
+  if(!authTC.currentUser||unsubTC)return;
+  const epoch=tcEpoch;
+  unsubTC=lectorTC.escuchar(data=>{
+    if(epoch!==tcEpoch||!authTC.currentUser)return;
+    const tc=Number(data?.db?.lastTC);if(tc>0)aplicarTCPanol(tc);
+  },e=>{
+    if(epoch!==tcEpoch)return;
+    console.warn("Pañol · sync TC Caja Gerencia",e);
+    if(unsubTC){unsubTC();unsubTC=null;}
+    clearTimeout(tcRetry);
+    if(authTC.currentUser&&e?.code!=='permission-denied')tcRetry=setTimeout(escucharTC,1800);
+  });
+}
+onAuthStateChanged(authTC,user=>{
+  ++tcEpoch;clearTimeout(tcRetry);if(unsubTC){unsubTC();unsubTC=null;}
+  if(user)escucharTC();
+});
+window.addEventListener('online',escucharTC);
+window.addEventListener('focus',escucharTC);
 
 document.addEventListener("DOMContentLoaded",()=>{
   const individual=document.getElementById("cf-tc");

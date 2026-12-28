@@ -875,7 +875,7 @@ th:nth-child(2), td:nth-child(2){display:none!important}
 <main>
 <div class="toprow"><div class="tabs"><button class="tab active" onclick="cqCambiarSolapa('Pendiente',this)">Solicitudes</button><button class="tab" onclick="cqCambiarSolapa('Pedido',this)">Pedido</button><button class="tab" onclick="cqCambiarSolapa('Entregado',this)">Entregado</button><button class="tab cq-tab-archivado" onclick="cqCambiarSolapa('Archivado',this)">Archivado</button></div></div>
 <div class="kpis"><div class="kpi"><small>Pendientes</small><strong id="kPend">0</strong></div><div class="kpi"><small>Esta semana</small><strong id="kSem">0</strong></div><div class="kpi"><small>Ítems pedidos</small><strong id="kItems">0</strong></div><div class="kpi"><small>Urgentes</small><strong id="kUrg">0</strong></div></div>
-<div id="pedidos" class="view active"><div class="card"><div class="cardhd"><b>Pedidos de obra</b><span id="count" style="font-size:10px;color:#74847b"></span></div><div class="filters"><input id="fObra" type="hidden" value="[]">
+<div id="pedidos" class="view active"><div class="card"><div class="cardhd"><b>Pedidos de obra</b><span id="count" style="font-size:10px;color:#74847b"></span><button type="button" class="cq-historial-btn" onclick="cqAbrirHistorialPedidos()" title="Historial de pedidos">◷ Historial</button></div><div class="filters"><input id="fObra" type="hidden" value="[]">
 <div class="cq-obras-filter">
   <button type="button" id="cqObrasBtn" class="cq-obras-btn" onclick="cqToggleObrasMenu()">Todas las obras ▾</button>
   <div id="cqObrasMenu" class="cq-obras-menu" style="display:none"></div>
@@ -910,6 +910,14 @@ function cqLeerPedidosCache(){
   return [];
 }
 let pedidos=cqLeerPedidosCache(); let seleccion=[];
+function cqNuevoIdPedido(){
+  let id;
+  do {
+    const a=new Uint32Array(2);crypto.getRandomValues(a);
+    id=(a[0]&0x1fffff)*4294967296+a[1];
+  } while(!id || (pedidos||[]).some(p=>String(p.id)===String(id)));
+  return id;
+}
 const $=id=>document.getElementById(id); const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function isoToday(){let d=new Date();return d.toISOString().slice(0,10)} function weekOf(s){let d=new Date(s+'T12:00:00'),t=new Date(d.valueOf());t.setDate(t.getDate()+3-(t.getDay()+6)%7);let w=new Date(t.getFullYear(),0,4);return t.getFullYear()+' · S'+String(1+Math.round(((t-w)/86400000-3+(w.getDay()+6)%7)/7)).padStart(2,'0')}
 function abrir(){seleccion=[];$('obra').value='';$('fecha').value=isoToday();if($('obs'))$('obs').value='';$('prioridad').value='Normal';renderSelected();$('modal').style.display='flex'} function cerrar(){$('modal').style.display='none'}
@@ -1134,7 +1142,7 @@ window.cargarObrasSolicitudPedidos=function(){
       return;
     }
     const fecha=document.getElementById("fecha")?.value||isoToday();
-    if(nuevoId===null)nuevoId=Date.now();
+    if(nuevoId===null)nuevoId=cqNuevoIdPedido();
     const pedido={
       id:nuevoId,creado:isoToday(),fecha:fecha,semana:weekOf(fecha),
       obra:obra,prioridad:document.getElementById("prioridad")?.value||"Normal",
@@ -1148,7 +1156,7 @@ window.cargarObrasSolicitudPedidos=function(){
     let confirmado=false;
     try{
       const resultado=await window.cqCrearPedidoFirebase(pedido);
-      if(resultado?.yaExistia)alert("Este pedido ya figuraba en Firebase. No se volvió a cargar. Revisá el pedido registrado si cambiaste algún dato durante el reintento.");
+      if(resultado?.yaExistia)alert("Este pedido ya había sido confirmado en Firebase. No se volvió a cargar. Revisá el historial y los estados si cambiaste algún dato durante el reintento.");
       confirmado=true;nuevoId=null;
     }catch(e){
       console.error("Guardar solicitud Firebase",e);
@@ -1242,19 +1250,14 @@ window.cargarObrasSolicitudPedidos=function(){
 
    try{
      if(typeof window.cqEliminarItemFirebase==="function"){
-       await window.cqEliminarItemFirebase(id,itemIndex);
+       await window.cqEliminarItemFirebase(id,itemIndex,JSON.parse(JSON.stringify(p)));
        return;
      }
 
-     // Respaldo solo si Firebase todavía no terminó de inicializar.
-     if(p.items.length===1) pedidos=pedidos.filter(x=>String(x.id)!==String(id));
-     else p.items.splice(itemIndex,1);
-     try{localStorage.setItem(KEY,JSON.stringify(pedidos));}catch(e){}
-     try{await window.cqGuardarPedidosIDB?.(pedidos);}catch(e){}
-     render();
+     alert("Firebase todavía no está listo. No se eliminó ningún producto.");
    }catch(e){
      console.error("Eliminar producto",e);
-     alert("No se pudo eliminar el producto. Revisá la conexión con Firebase.");
+     alert("No se confirmó la eliminación: "+(e.message||e)+".");
    }
  };
 window.eliminarPedido=async function(id){
@@ -1590,6 +1593,10 @@ window.eliminarPedido=async function(id){
  const P=(p,x)=>String((x&&x.prioridad)||p.prioridad||"Normal").toLowerCase()==="urgente"?"Urgente":"Normal";
  const itemKey=x=>x._catalogKey||(x.codigo?"c:"+norm(x.codigo):"n:"+norm(x.material||x.nombre));
  const selected=new Set();
+ window.cqInvalidarSeleccionPedidos=function(ids){
+   const cambiados=new Set(ids.map(String));
+   for(const key of selected)if(cambiados.has(String(key).split("::")[0]))selected.delete(key);
+ };
  let cqEstadoActivo="Pendiente";
  let pesos={};
 
@@ -1942,23 +1949,13 @@ function rowsSel(){const out=[];pedidos.forEach(p=>(p.items||[]).forEach((x,i)=>
    document.querySelectorAll(".tabs .tab").forEach(x=>x.classList.remove("active"));btn?.classList.add("active");
    document.getElementById("pedidos")?.classList.add("active");window.render();
  };
- function cqMover(destino){
+ async function cqMover(destino){
+   if(!window.cqPedidosPuedeCambiar?.())return;
    if(!selected.size)return;
    const keys=new Set(selected);
 
-   // 1) Sacar YA de pantalla las filas seleccionadas, sin esperar ningún render.
-   document.querySelectorAll(".pedido-row-v37").forEach(row=>{
-     const ch=row.querySelector(".cq-item-check");
-     if(ch && ch.checked)row.remove();
-   });
-   // Si una obra quedó sin filas, quitar también el bloque de obra.
-   document.querySelectorAll(".obra-group").forEach(sec=>{
-     if(!sec.querySelector(".pedido-row-v37"))sec.remove();
-   });
-
    // 2) Reconstruir datos por ítem.
    const resultado=[],movidos=[];
-   let seq=0;
    pedidos.forEach(p=>{
      let estado=p.estado||"Pendiente";
      if(estado==="Enviado")estado="Pedido";
@@ -1971,25 +1968,22 @@ function rowsSel(){const out=[];pedidos.forEach(p=>(p.items||[]).forEach((x,i)=>
      });
      if(!van.length){resultado.push(p);return}
      if(quedan.length)resultado.push({...p,estado:cqEstadoActivo,items:quedan});
-     movidos.push({...p,id:Date.now()+(++seq),estado:destino,fechaEntregado:destino==="Entregado"?isoToday():(destino==="Pedido"?null:p.fechaEntregado),items:van});
+     movidos.push({...p,id:cqNuevoIdPedido(),estado:destino,fechaEntregado:destino==="Entregado"?isoToday():(destino==="Pedido"?null:p.fechaEntregado),items:van});
    });
 
-   pedidos=[...movidos,...resultado];
-   selected.clear();
-
-   // 3) Persistir y recién después recalcular toda la solapa.
-   persist();
-   setTimeout(()=>window.render(),0);
+   if(await window.cqGuardarCambioPedidos?.([...movidos,...resultado],"Mover a "+destino)){
+     selected.clear();window.render();
+   }
  } window.cqMoverSeleccion=function(destino){if(!selected.size)return alert("Marcá al menos un ítem.");cqMover(destino)};
 
- window.cqAsignarFechaEntregaSeleccion=function(){
+ window.cqAsignarFechaEntregaSeleccion=async function(){
+   if(!window.cqPedidosPuedeCambiar?.())return;
    if(cqEstadoActivo!=="Pedido")return;
    if(!selected.size)return alert("Marcá al menos un ítem.");
    const fecha=document.getElementById("cqFechaEntregaBulk")?.value||"";
    if(!fecha)return alert("Elegí la fecha de entrega.");
 
    const keys=new Set(selected), resultado=[];
-   let seq=0;
    pedidos.forEach(p=>{
      let estado=p.estado||"Pendiente";
      if(estado==="Enviado")estado="Pedido";
@@ -2003,20 +1997,19 @@ function rowsSel(){const out=[];pedidos.forEach(p=>(p.items||[]).forEach((x,i)=>
      if(!marcados.length){resultado.push(p);return}
 
      if(quedan.length)resultado.push({...p,items:quedan});
-     resultado.push({...p,id:Date.now()+(++seq),estado:"Pedido",fechaEntrega:fecha,items:marcados});
+     resultado.push({...p,id:cqNuevoIdPedido(),estado:"Pedido",fechaEntrega:fecha,items:marcados});
    });
 
-   pedidos=resultado;
-   selected.clear();
-   persist();
-   window.render();
+   if(await window.cqGuardarCambioPedidos?.(resultado,"Asignar fecha de entrega")){
+     selected.clear();window.render();
+   }
  };
 
- window.cqDesarchivarSeleccion=function(){
+ window.cqDesarchivarSeleccion=async function(){
+   if(!window.cqPedidosPuedeCambiar?.())return;
    if(cqEstadoActivo!=="Archivado")return;
    if(!selected.size)return alert("Marcá al menos un ítem.");
    const keys=new Set(selected),resultado=[],devueltos=[];
-   let seq=0;
    pedidos.forEach(p=>{
      if(!p.archivado){resultado.push(p);return}
      const quedan=[],van=[];
@@ -2025,12 +2018,11 @@ function rowsSel(){const out=[];pedidos.forEach(p=>(p.items||[]).forEach((x,i)=>
      });
      if(!van.length){resultado.push(p);return}
      if(quedan.length)resultado.push({...p,items:quedan});
-     devueltos.push({...p,id:Date.now()+(++seq),estado:"Entregado",archivado:false,archivadoAt:null,items:van});
+     devueltos.push({...p,id:cqNuevoIdPedido(),estado:"Entregado",archivado:false,archivadoAt:null,items:van});
    });
-   pedidos=[...devueltos,...resultado];
-   selected.clear();
-   persist();
-   window.render();
+   if(await window.cqGuardarCambioPedidos?.([...devueltos,...resultado],"Desarchivar")){
+     selected.clear();window.render();
+   }
  };
 
  window.cqVolverSeleccion=function(){
@@ -2040,11 +2032,11 @@ function rowsSel(){const out=[];pedidos.forEach(p=>(p.items||[]).forEach((x,i)=>
    if(cqEstadoActivo==="Pedido")return cqMover("Pendiente");
  };
 
- window.cqArchivarSeleccion=function(){
+ window.cqArchivarSeleccion=async function(){
+   if(!window.cqPedidosPuedeCambiar?.())return;
    if(cqEstadoActivo!=="Entregado")return;
    if(!selected.size)return alert("Marcá al menos un ítem.");
    const keys=new Set(selected),resultado=[],archivados=[];
-   let seq=0;
    pedidos.forEach(p=>{
      let estado=p.estado||"Pendiente";
      if(estado==="Enviado")estado="Pedido";
@@ -2057,16 +2049,16 @@ function rowsSel(){const out=[];pedidos.forEach(p=>(p.items||[]).forEach((x,i)=>
      });
      if(!van.length){resultado.push(p);return}
      if(quedan.length)resultado.push({...p,items:quedan});
-     archivados.push({...p,id:Date.now()+(++seq),archivado:true,archivadoAt:new Date().toISOString(),items:van});
+     archivados.push({...p,id:cqNuevoIdPedido(),archivado:true,archivadoAt:new Date().toISOString(),items:van});
    });
 
-   pedidos=[...archivados,...resultado];
-   selected.clear();
-   persist();
-   window.render();
+   if(await window.cqGuardarCambioPedidos?.([...archivados,...resultado],"Archivar")){
+     selected.clear();window.render();
+   }
  };
 
- window.cqEliminarArchivadosSeleccion=function(){
+ window.cqEliminarArchivadosSeleccion=async function(){
+   if(!window.cqPedidosPuedeCambiar?.())return;
    if(cqEstadoActivo!=="Archivado")return;
    if(!selected.size)return alert("Marcá al menos un ítem.");
    const cantidad=selected.size;
@@ -2077,18 +2069,19 @@ function rowsSel(){const out=[];pedidos.forEach(p=>(p.items||[]).forEach((x,i)=>
      const quedan=(p.items||[]).filter((_,i)=>!keys.has(k(p.id,i)));
      if(quedan.length)resultado.push({...p,items:quedan});
    });
-   pedidos=resultado;
-   selected.clear();
-   persist();
-   window.render();
+   if(await window.cqGuardarCambioPedidos?.(resultado,"Eliminar ítems archivados")){
+     selected.clear();window.render();
+   }
  };
 
- window.archivarPedido=function(id){
+ window.archivarPedido=async function(id){
+   if(!window.cqPedidosPuedeCambiar?.())return;
    const p=pedidos.find(x=>String(x.id)===String(id));if(!p)return;
    if(!confirm("¿Archivar esta solicitud? Dejará de aparecer en la pantalla principal."))return;
-   p.archivado=true;p.archivadoAt=new Date().toISOString();
-   (p.items||[]).forEach((_,i)=>selected.delete(k(p.id,i)));
-   persist();window.render();
+   const resultado=pedidos.map(x=>String(x.id)===String(id)?{...x,archivado:true,archivadoAt:new Date().toISOString()}:x);
+   if(await window.cqGuardarCambioPedidos?.(resultado,"Archivar solicitud")){
+     (p.items||[]).forEach((_,i)=>selected.delete(k(p.id,i)));window.render();
+   }
  };
  window.editarPedido=function(id){
    const p=pedidos.find(x=>String(x.id)===String(id));if(!p)return;
@@ -2551,17 +2544,10 @@ function rowsSel(){const out=[];pedidos.forEach(p=>(p.items||[]).forEach((x,i)=>
     try{render();}catch(e){}
   };
   window.cqPedidosFirebaseGuardar=null;
-  var persistAnterior=persist;
   persist=function(){
-    try{persistAnterior();}catch(e){console.warn("Respaldo local de pedidos no disponible",e);}
-    try{
-      if(typeof window.cqGuardarPedidosIDB==="function")window.cqGuardarPedidosIDB(pedidos).catch(function(){});
-    }catch(e){}
-    try{
-      if(typeof window.cqPedidosFirebaseGuardar==="function"){
-        return window.cqPedidosFirebaseGuardar(JSON.parse(JSON.stringify(pedidos)));
-      }
-    }catch(e){console.warn("Firebase pedidos",e);}
+    if(typeof window.cqGuardarCambioPedidos==="function")return window.cqGuardarCambioPedidos(JSON.parse(JSON.stringify(pedidos)),"Modificar solicitud");
+    alert("Firebase no está listo. No se confirmó el cambio.");
+    return Promise.resolve(false);
   };
 })();
 </script>
@@ -2688,230 +2674,240 @@ try{
   window.cqCatalogoEstado="Error leyendo MATERIALES · Firebase"; const fuente=document.getElementById("cqFuenteMateriales");if(fuente){fuente.textContent="Error leyendo MATERIALES · Firebase";fuente.style.color="#b44b43";}
 }
 
-// Solicitudes compartidas en Firebase.
-// CQ: una sola fuente de verdad para cambios compartidos.
+// Solicitudes compartidas: sólo cambios transaccionales sobre la versión del servidor.
+// No guardar jamás el listado de un dispositivo como sustituto del listado remoto.
 let cargandoRemoto=true;
 let escrituraEnCurso=false;
-let estadoPendiente=null;
-let revisionLocal="";
-let aplicandoRemoto=false;
-const RESET_TOKEN="cq-reset-2026-10-01-v3";
+let cambioDuranteEscritura=false;
+let estadoDisponible=false;
+let estadoConfirmado=null;
+let historialConfirmado=[];
+const RESET_TOKEN="cq-reset-2026-10-01-v3"; // compatibilidad; ya no se usa para borrar
+const HISTORIAL_MAX=150;
+const HISTORIAL_BYTES=48*1024;
 
-// Pesos unitarios compartidos: se configuran una vez y quedan disponibles en todos los dispositivos.
 window.cqGuardarPesosFirebase=async function(obj){
   await setDoc(PESOS_REF,{pesos:obj||{},updatedAt:new Date().toISOString()},{merge:true});
 };
-// Los pesos siguen cargándose mediante cqCargaPesosFondo; sin bloquear el inicio.
-
 function clonarPedidos(arr){
- return JSON.parse(JSON.stringify(Array.isArray(arr)?arr:[]));
+  return JSON.parse(JSON.stringify(Array.isArray(arr)?arr:[]));
 }
 function nuevaRevision(){
- return new Date().toISOString()+"_"+Math.random().toString(36).slice(2,8);
+  const a=new Uint32Array(4);crypto.getRandomValues(a);
+  return Array.from(a,x=>x.toString(16).padStart(8,"0")).join("");
 }
-
-async function escribirEstadoFirebase(arr){
- estadoPendiente=clonarPedidos(arr);
- if(escrituraEnCurso)return;
- escrituraEnCurso=true;
-
- try{
-   while(estadoPendiente){
-     const estado=estadoPendiente;
-     estadoPendiente=null;
-     const rev=nuevaRevision();
-     revisionLocal=rev;
-
-     window.cqSetFirebaseStatus?.("wait","Guardando en Firebase…");
-     await setDoc(PED_REF,{
-       pedidos:estado,
-       updatedAt:new Date().toISOString(),
-       clientRevision:rev,
-       resetToken:RESET_TOKEN
-     },{merge:true});
-
-     window.cqSetFirebaseStatus?.("ok","Firebase conectado");
-   }
- }catch(e){
-   console.error("ERROR ESCRIBIENDO SOLICITUDES EN FIREBASE",e);
-   window.cqSetFirebaseStatus?.("error","No se pudo guardar Solicitud de Pedidos");
-   alert("No se pudo guardar el cambio en Firebase. El cambio NO se confirmó. Revisá la conexión/permisos.");
- }finally{
-   escrituraEnCurso=false;
-   if(estadoPendiente)escribirEstadoFirebase(estadoPendiente);
- }
+// Comparar objetos por contenido, sin depender del orden de sus claves en Firestore.
+function cqCanon(v){
+  if(Array.isArray(v))return v.map(cqCanon);
+  if(v!==null&&typeof v==="object"){
+    const out={};
+    for(const k of Object.keys(v).sort())out[k]=cqCanon(v[k]);
+    return out;
+  }
+  return v;
 }
-
-window.cqPedidosFirebaseGuardar=function(arr){
- if(cargandoRemoto || aplicandoRemoto)return Promise.resolve();
- return escribirEstadoFirebase(arr);
+function cqIguales(a,b){return JSON.stringify(cqCanon(a))===JSON.stringify(cqCanon(b));}
+function cqLeerEstado(data){
+  if(!data||!Array.isArray(data.pedidos)||!data.pedidos.every(p=>p&&typeof p==="object"&&p.id!=null&&Array.isArray(p.items))){
+    throw new Error("No se pudo verificar el listado de solicitudes de Firebase. No se escribió ningún dato");
+  }
+  return clonarPedidos(data.pedidos);
+}
+function cqMapaPedidos(arr){
+  const m=new Map();
+  for(const p of arr){
+    const k=String(p.id);
+    if(m.has(k))throw new Error("Hay identificadores de pedidos repetidos. Avisá a administración antes de modificar solicitudes");
+    m.set(k,p);
+  }
+  return m;
+}
+function cqDeltaPedidos(base,proximo){
+  const a=cqMapaPedidos(base),b=cqMapaPedidos(proximo),delta=[];
+  a.forEach((p,id)=>{
+    const q=b.get(id);
+    if(!q||!cqIguales(p,q))delta.push({id,antes:p,despues:q||null});
+  });
+  b.forEach((p,id)=>{if(!a.has(id))delta.push({id,antes:null,despues:p});});
+  return clonarPedidos(delta);
+}
+function cqConflicto(){
+  const e=new Error("Otro usuario cambió esta solicitud. Revisá la lista actualizada y volvé a realizar la operación");
+  e.code="cq-conflicto";
+  return e;
+}
+// Aplicar sólo órdenes realmente modificadas, conservando todas las altas ajenas.
+// Si la misma orden cambió, cancelar TODO el lote; nunca perder ítems por índices corridos.
+function cqAplicarDelta(actual,delta){
+  const m=cqMapaPedidos(actual),cambios=new Map(delta.map(d=>[d.id,d]));
+  for(const d of delta){
+    const p=m.get(d.id);
+    if(d.antes===null){if(p)throw cqConflicto();}
+    else if(!p||!cqIguales(p,d.antes))throw cqConflicto();
+  }
+  const altas=delta.filter(d=>d.antes===null).map(d=>d.despues);
+  const resto=actual.flatMap(p=>{
+    const d=cambios.get(String(p.id));
+    return d?(d.despues?[d.despues]:[]):[p];
+  });
+  return clonarPedidos([...altas,...resto]);
+}
+function cqActor(){
+  const u=auth.currentUser;
+  if(!u)throw new Error("Iniciá sesión de nuevo");
+  return {uid:String(u.uid||""),usuario:String(u.email||u.displayName||u.uid||"Usuario")};
+}
+function cqHistResumen(p){
+  if(!p)return null;
+  return {obra:String(p.obra||"").slice(0,100),fecha:String(p.fecha||"").slice(0,32),
+    estado:p.archivado?"Archivado":String(p.estado||"Pendiente"),fechaEntrega:String(p.fechaEntrega||""),
+    cantidad:(p.items||[]).length,
+    items:(p.items||[]).slice(0,6).map(x=>({
+      nombre:String(x.material||x.nombre||x.descripcion||"").slice(0,100),
+      cantidad:String(x.cantidad??x.qty??"").slice(0,30),
+      codigo:String(x.codigo||x.cod||"").slice(0,36)
+    }))};
+}
+function cqAgregarHistorial(data,delta,accion,rev,fecha,actor,altaToken=""){
+  const evento={id:rev,fecha,usuario:actor.usuario,uid:actor.uid,accion,
+    total:delta.length,altaToken,
+    cambios:delta.slice(0,12).map(d=>({id:d.id,antes:cqHistResumen(d.antes),despues:cqHistResumen(d.despues)}))};
+  const anterior=Array.isArray(data.cqHistorialPedidosV1)?data.cqHistorialPedidosV1:[];
+  const registros=[evento,...anterior.filter(h=>h&&h.id!==rev)].slice(0,HISTORIAL_MAX);
+  // Mismo documento y misma transacción: no requiere permisos de una colección nueva.
+  // Historial acotado para no inflar indefinidamente el documento existente.
+  while(registros.length>1&&new TextEncoder().encode(JSON.stringify(registros)).length>HISTORIAL_BYTES)registros.pop();
+  return registros;
+}
+function cqAplicarDatos(data){
+  const arr=cqLeerEstado(data);
+  const anterior=estadoConfirmado||[];
+  const prev=new Map(anterior.map(p=>[String(p.id),p]));
+  const sig=new Map(arr.map(p=>[String(p.id),p]));
+  const ids=[...new Set([...prev.keys(),...sig.keys()])].filter(id=>!cqIguales(prev.get(id),sig.get(id)));
+  if(ids.length)window.cqInvalidarSeleccionPedidos?.(ids);
+  estadoConfirmado=clonarPedidos(arr);
+  historialConfirmado=clonarPedidos(data.cqHistorialPedidosV1);
+  estadoDisponible=true;
+  if(!window.__cqPedidosInicioRemotoConfirmado||!cqIguales(window.cqPedidosGetLocal?.(),arr))window.cqPedidosSetDesdeFirebase?.(arr);
+  window.cqActualizarHistorialVisible?.();
+}
+function cqExigirDisponible(){
+  if(cargandoRemoto||!estadoDisponible||!estadoConfirmado||!auth.currentUser)throw new Error("Esperá a que Firebase esté conectado");
+  if(escrituraEnCurso)throw new Error("Hay otro cambio en proceso. Esperá la confirmación de Firebase");
+}
+window.cqPedidosPuedeCambiar=function(){
+  try{cqExigirDisponible();return true;}catch(e){alert(e.message);return false;}
 };
-
-/* V16: el borrado se hace sobre el estado ACTUAL de Firebase.
-   Así un snapshot viejo/local no puede volver a agregar el producto borrado. */
-window.cqEliminarItemFirebase=async function(id,itemIndex){
-  window.cqSetFirebaseStatus?.("wait","Eliminando en Firebase…");
-
-  const snapActual=await getDoc(PED_REF);
-  const dataActual=snapActual.exists()?snapActual.data():{};
-  const arr=clonarPedidos(Array.isArray(dataActual.pedidos)?dataActual.pedidos:[]);
-  const pos=arr.findIndex(p=>String(p.id)===String(id));
-
-  if(pos<0){
-    // Ya no existe remotamente: sincronizar el estado actual.
-    aplicandoRemoto=true;
-    window.cqPedidosSetDesdeFirebase?.(arr);
-    aplicandoRemoto=false;
-    window.cqSetFirebaseStatus?.("ok","Firebase conectado");
-    return;
-  }
-
-  const pedido=arr[pos];
-  if(!Array.isArray(pedido.items) || !pedido.items[itemIndex])return;
-
-  if(pedido.items.length===1) arr.splice(pos,1);
-  else pedido.items.splice(itemIndex,1);
-
-  const rev=nuevaRevision();
-  revisionLocal=rev;
-  escrituraEnCurso=true;
+window.cqConsultarHistorialPedidos=function(){return clonarPedidos(historialConfirmado);};
+async function cqFinalizarEscritura(confirmado){
+  // Una notificación pudo llegar con la transacción en curso. Releer del servidor
+  // evita descartar el estado más reciente de otro usuario.
   try{
-    await setDoc(PED_REF,{
-      pedidos:arr,
-      updatedAt:new Date().toISOString(),
-      clientRevision:rev,
-      resetToken:RESET_TOKEN
-    },{merge:true});
-
-    // Aplicar exactamente el estado que Firebase acaba de confirmar.
-    aplicandoRemoto=true;
-    window.cqPedidosSetDesdeFirebase?.(arr);
-    aplicandoRemoto=false;
+    let intentos=0;
+    do {
+      cambioDuranteEscritura=false;
+      const snap=await getDocFromServer(PED_REF);
+      cqAplicarDatos(snap.exists()?snap.data():null);
+      intentos++;
+    }while(cambioDuranteEscritura&&intentos<3);
     window.cqSetFirebaseStatus?.("ok","Firebase conectado");
-  }finally{
-    escrituraEnCurso=false;
-  }
-};
-
-
-/* V71: edición y borrado de pedidos completos con Firebase como fuente de verdad.
-   Evita que un snapshot anterior restaure el pedido original. */
-async function cqEsperarEscriturasPedidos(){
-  let vueltas=0;
-  while((escrituraEnCurso || estadoPendiente) && vueltas<200){
-    await new Promise(r=>setTimeout(r,25));
-    vueltas++;
-  }
-  if(escrituraEnCurso || estadoPendiente){
-    throw new Error("Firebase sigue ocupado guardando otro cambio");
-  }
-}
-
-async function cqConfirmarPedidosFirebase(arr,mensaje){
-  const rev=nuevaRevision();
-  revisionLocal=rev;
-  escrituraEnCurso=true;
-  try{
-    window.cqSetFirebaseStatus?.("wait",mensaje||"Guardando en Firebase…");
-    await setDoc(PED_REF,{
-      pedidos:clonarPedidos(arr),
-      updatedAt:new Date().toISOString(),
-      clientRevision:rev,
-      resetToken:RESET_TOKEN
-    },{merge:true});
-
-    aplicandoRemoto=true;
-    window.cqPedidosSetDesdeFirebase?.(arr);
-    aplicandoRemoto=false;
-    window.cqSetFirebaseStatus?.("ok","Firebase conectado");
-    return clonarPedidos(arr);
   }catch(e){
-    window.cqSetFirebaseStatus?.("error","No se pudo guardar Solicitud de Pedidos");
-    throw e;
+    if(estadoConfirmado)window.cqPedidosSetDesdeFirebase?.(estadoConfirmado);
+    estadoDisponible=false;
+    window.cqSetFirebaseStatus?.("error",confirmado?"Cambio confirmado; falta sincronizar la lista":"No se confirmó el cambio");
+    console.warn("Actualización de solicitudes",e);
   }finally{
-    aplicandoRemoto=false;
     escrituraEnCurso=false;
   }
 }
-
-// Alta remota: independiente de IndexedDB/localStorage y sin duplicar un reintento.
-window.cqCrearPedidoFirebase=async function(pedido){
-  if(cargandoRemoto||aplicandoRemoto)throw new Error("Firebase todavía no está listo");
-  await cqEsperarEscriturasPedidos();
-  if(escrituraEnCurso||estadoPendiente)throw new Error("Firebase está ocupado");
+async function cqTransaccionPedidos(accion,mutar,altaToken=""){
+  cqExigirDisponible();
+  const rev=nuevaRevision(),fecha=new Date().toISOString(),actor=cqActor();
   escrituraEnCurso=true;
-  const rev=nuevaRevision();
-  revisionLocal=rev;
+  let confirmado=false;
   try{
-    window.cqSetFirebaseStatus?.("wait","Guardando pedido en Firebase…");
-    const resultado=await runTransaction(db,async tx=>{
+    window.cqSetFirebaseStatus?.("wait","Confirmando en Firebase…");
+    const result=await runTransaction(db,async tx=>{
       const snap=await tx.get(PED_REF);
       const data=snap.exists()?snap.data():null;
-      if(!data||data.resetToken!==RESET_TOKEN||!Array.isArray(data.pedidos)){
-        throw new Error("No se pudo verificar el estado de solicitudes en Firebase");
-      }
-      const actual=clonarPedidos(data.pedidos);
-      const existente=actual.find(p=>String(p.id)===String(pedido.id));
-      if(existente){
-        if(existente.obra!==pedido.obra||existente.creado!==pedido.creado)throw new Error("Identificador de pedido en uso");
-        return {arr:actual,yaExistia:true};
-      }
-      actual.unshift(clonarPedidos([pedido])[0]);
-      tx.set(PED_REF,{pedidos:actual,updatedAt:new Date().toISOString(),clientRevision:rev,resetToken:RESET_TOKEN},{merge:true});
-      return {arr:actual,yaExistia:false};
+      const actual=cqLeerEstado(data);
+      const propuesta=mutar(actual,data);
+      const arr=propuesta.arr;
+      const delta=cqDeltaPedidos(actual,arr);
+      if(!delta.length)return {arr,datos:data,yaExistia:!!propuesta.yaExistia};
+      const historial=cqAgregarHistorial(data,delta,accion,rev,fecha,actor,altaToken);
+      const datos={pedidos:arr,updatedAt:fecha,clientRevision:rev,resetToken:RESET_TOKEN,cqHistorialPedidosV1:historial};
+      tx.set(PED_REF,datos,{merge:true});
+      return {arr,datos,yaExistia:false};
     });
-    aplicandoRemoto=true;
-    window.cqPedidosSetDesdeFirebase?.(resultado.arr);
-    window.cqSetFirebaseStatus?.("ok","Firebase conectado");
-    return resultado;
-  }catch(e){
-    window.cqSetFirebaseStatus?.("error","No se pudo guardar Solicitud de Pedidos");
-    throw e;
+    confirmado=true;
+    cqAplicarDatos(result.datos);
+    return result;
   }finally{
-    aplicandoRemoto=false;
-    escrituraEnCurso=false;
-    // Una operación de flujo que se haya encolado sigue el camino habitual.
-    if(estadoPendiente)escribirEstadoFirebase(estadoPendiente);
+    await cqFinalizarEscritura(confirmado);
+  }
+}
+// Operaciones de flujo: obtener diferencias contra la última lista confirmada,
+// no enviar nunca un listado local completo como nuevo estado remoto.
+window.cqGuardarCambioPedidos=async function(arr,accion){
+  try{
+    cqExigirDisponible();
+    const delta=cqDeltaPedidos(estadoConfirmado,arr);
+    if(!delta.length)return true;
+    await cqTransaccionPedidos(accion,(actual)=>({arr:cqAplicarDelta(actual,delta)}));
+    return true;
+  }catch(e){
+    console.error("Cambio de solicitudes",e);
+    if(!escrituraEnCurso&&estadoConfirmado)window.cqPedidosSetDesdeFirebase?.(estadoConfirmado);
+    alert("No se confirmó el cambio: "+(e.message||e)+".");
+    return false;
   }
 };
-
-window.cqEliminarPedidoFirebase=async function(id){
-  await cqEsperarEscriturasPedidos();
-  const snapActual=await getDoc(PED_REF);
-  const dataActual=snapActual.exists()?snapActual.data():{};
-  const arr=clonarPedidos(Array.isArray(dataActual.pedidos)?dataActual.pedidos:[]);
-  const pos=arr.findIndex(p=>String(p.id)===String(id));
-
-  if(pos<0){
-    aplicandoRemoto=true;
-    window.cqPedidosSetDesdeFirebase?.(arr);
-    aplicandoRemoto=false;
-    window.cqSetFirebaseStatus?.("ok","Firebase conectado");
-    return arr;
-  }
-
-  arr.splice(pos,1);
-  return cqConfirmarPedidosFirebase(arr,"Eliminando pedido en Firebase…");
+window.cqCrearPedidoFirebase=async function(pedido){
+  const actor=cqActor();
+  const token=String(pedido.id)+":"+actor.uid;
+  const nuevo={...clonarPedidos([pedido])[0],cqAltaToken:token,creadoPor:actor.usuario,creadoAt:new Date().toISOString()};
+  return cqTransaccionPedidos("Alta de solicitud",(actual,data)=>{
+    const existente=actual.find(p=>String(p.id)===String(nuevo.id));
+    if(existente){
+      if(existente.cqAltaToken!==token)throw new Error("Identificador en uso. No se sobrescribió ningún pedido");
+      return {arr:actual,yaExistia:true};
+    }
+    if(actual.some(p=>p.cqAltaToken===token)||(Array.isArray(data.cqHistorialPedidosV1)?data.cqHistorialPedidosV1:[]).some(h=>h.altaToken===token)){
+      return {arr:actual,yaExistia:true};
+    }
+    return {arr:[nuevo,...actual]};
+  },token);
 };
-
-window.cqActualizarPedidoFirebase=async function(id,cambios){
-  await cqEsperarEscriturasPedidos();
-  const snapActual=await getDoc(PED_REF);
-  const dataActual=snapActual.exists()?snapActual.data():{};
-  const arr=clonarPedidos(Array.isArray(dataActual.pedidos)?dataActual.pedidos:[]);
-  const pos=arr.findIndex(p=>String(p.id)===String(id));
-
-  if(pos<0)throw new Error("El pedido ya no existe en Firebase");
-
-  const anterior=arr[pos]||{};
-  const nuevo={...anterior,...clonarPedidos([cambios||{}])[0]};
-  // El id y los datos de flujo que no se editan deben conservarse.
-  nuevo.id=anterior.id;
-  if(!Object.prototype.hasOwnProperty.call(cambios||{},"estado"))nuevo.estado=anterior.estado;
-  if(!Object.prototype.hasOwnProperty.call(cambios||{},"archivado"))nuevo.archivado=anterior.archivado;
-  arr[pos]=nuevo;
-
-  return cqConfirmarPedidosFirebase(arr,"Actualizando pedido en Firebase…");
+function cqValidarPedidoEsperado(actual,id,esperado){
+  const pos=actual.findIndex(p=>String(p.id)===String(id));
+  if(pos<0||!esperado||!cqIguales(actual[pos],esperado))throw cqConflicto();
+  return pos;
+}
+window.cqEliminarItemFirebase=async function(id,itemIndex,esperado){
+  return cqTransaccionPedidos("Eliminar producto",actual=>{
+    const arr=clonarPedidos(actual),pos=cqValidarPedidoEsperado(arr,id,esperado);
+    const pedido=arr[pos];
+    if(!pedido.items[itemIndex])throw cqConflicto();
+    if(pedido.items.length===1)arr.splice(pos,1);
+    else pedido.items.splice(itemIndex,1);
+    return {arr};
+  });
+};
+window.cqEliminarPedidoFirebase=async function(id,esperado){
+  return cqTransaccionPedidos("Eliminar solicitud",actual=>{
+    const arr=clonarPedidos(actual),pos=cqValidarPedidoEsperado(arr,id,esperado);
+    arr.splice(pos,1);return {arr};
+  });
+};
+window.cqActualizarPedidoFirebase=async function(id,cambios,esperado){
+  return cqTransaccionPedidos("Modificar solicitud",actual=>{
+    const arr=clonarPedidos(actual),pos=cqValidarPedidoEsperado(arr,id,esperado);
+    const anterior=arr[pos];
+    arr[pos]={...anterior,...clonarPedidos([cambios||{}])[0],id:anterior.id};
+    return {arr};
+  });
 };
 
 
@@ -3131,23 +3127,24 @@ window.cqPrevisualizarPedidoAcopio=function(rows,data,id,dest){
 };
 window.cqConfirmarEnvioAcopio=async function(rows,acId,dest){
  dest=cqLinkDestinos(dest);
- await cqEsperarEscriturasPedidos();
- if(cargandoRemoto||!auth.currentUser||escrituraEnCurso||estadoPendiente)throw new Error('Firebase todavía no está listo');
- escrituraEnCurso=true;
+ cqExigirDisponible();
  const rev=nuevaRevision(),now=new Date().toISOString();
+ const actor=cqActor();
+ escrituraEnCurso=true;
+ let confirmado=false;
  try{
    const result=await runTransaction(db,async tx=>{
      const [ps,as,cs,perfil]=await Promise.all([tx.get(PED_REF),tx.get(ACOPIO_LINK_REF),tx.get(ACOPIO_CFG_REF),tx.get(cqLinkPerfilRef())]);
      cqLinkValidarPerfil(perfil);
      if(!ps.exists()||!as.exists()||!cs.exists())throw new Error('No se pudo comprobar el estado actual en Firebase');
-     const pd=ps.data(), ad=as.data(), arr=clonarPedidos(pd.pedidos);
+     const pd=ps.data(), ad=as.data(), arr=cqLeerEstado(pd), antes=clonarPedidos(arr);
      const dbAc=JSON.parse(JSON.stringify(ad.db||{})), acopios=dbAc.acopios;
      if(!Array.isArray(acopios))throw new Error('Acopio no disponible');
      const ac=acopios.find(a=>String(a.id)===String(acId)&&!a.archived);
      if(!ac)throw new Error('El acopio ya no está activo');
      const actuales=rows.map(row=>{
        const p=arr.find(p=>String(p.id)===String(row.pid)),x=p?.items?.[row.index];
-       if(!p||!x||p.archivado||(p.estado||'Pendiente')!=='Pendiente'||cqLinkFingerprint(p,x)!==cqLinkFingerprint(row.p,row.x))throw new Error('Una solicitud cambió. Cerrá esta ventana, revisá la selección y volvé a enviar.');
+       if(!p||!x||p.archivado||(p.estado||'Pendiente')!=='Pendiente'||!cqIguales(p,row.p)||!cqIguales(x,row.x))throw new Error('Una solicitud cambió. Cerrá esta ventana, revisá la selección y volvé a enviar.');
        return {...row,p,x};
      });
      const lista=cqLinkPreparar(actuales,ac,cs.data(),dest,acopios,pd.cqRelacionesAcopioV1),bad=lista.filter(r=>r.error);
@@ -3165,17 +3162,17 @@ window.cqConfirmarEnvioAcopio=async function(rows,acId,dest){
        r.x.cqAcopioLink={idAcopio:ac.id,nombre:ac.nombre||'Acopio',retiroId:id,fecha:now};
      });
      tx.set(ACOPIO_LINK_REF,{...ad,db:dbAc,updatedAt:now,updatedBy:'Solicitud de Pedidos'});
-     tx.set(PED_REF,{pedidos:arr,updatedAt:now,clientRevision:rev,resetToken:RESET_TOKEN,cqRelacionesAcopioV1:relaciones},{merge:true});
-     return {arr,acId:ac.id,nombre:ac.nombre||'Acopio',n:lista.length,retiroIds};
+     const delta=cqDeltaPedidos(antes,arr);
+     const historial=cqAgregarHistorial(pd,delta,"Enviar a Acopio",rev,now,actor);
+     const datos={pedidos:arr,updatedAt:now,clientRevision:rev,resetToken:RESET_TOKEN,cqRelacionesAcopioV1:relaciones,cqHistorialPedidosV1:historial};
+     tx.set(PED_REF,datos,{merge:true});
+     return {arr,datos,acId:ac.id,nombre:ac.nombre||'Acopio',n:lista.length,retiroIds};
    });
-   revisionLocal=rev;aplicandoRemoto=true;
-   window.cqPedidosSetDesdeFirebase?.(result.arr);
-   aplicandoRemoto=false;
-   window.cqSetFirebaseStatus?.('ok','Firebase conectado');
+   confirmado=true;
+   cqAplicarDatos(result.datos);
    return result;
  }finally{
-   aplicandoRemoto=false;escrituraEnCurso=false;
-   if(estadoPendiente)escribirEstadoFirebase(estadoPendiente);
+   await cqFinalizarEscritura(confirmado);
  }
 };
 
@@ -3183,27 +3180,9 @@ try{
   const lectura=await cqPrimeraLecturaPedidos;
   if(lectura.error)throw lectura.error;
   let snap=lectura.snap;
- let data=snap.exists()?snap.data():{};
-
- // Limpieza ÚNICA pedida por el usuario. Queda marcada en Firebase para no repetirse.
- if(data.resetToken!==RESET_TOKEN){
-   const rev=nuevaRevision();
-   revisionLocal=rev;
-   await setDoc(PED_REF,{
-     pedidos:[],
-     updatedAt:new Date().toISOString(),
-     clientRevision:rev,
-     resetToken:RESET_TOKEN
-   },{merge:true});
-   data={...data,pedidos:[],clientRevision:rev,resetToken:RESET_TOKEN};
-   try{localStorage.setItem(KEY,"[]")}catch(e){}
-   try{window.cqGuardarPedidosIDB?.([])?.catch(()=>{})}catch(e){}
- }
-
- const remoto=Array.isArray(data.pedidos)?data.pedidos:[];
- aplicandoRemoto=true;
- window.cqPedidosSetDesdeFirebase?.(remoto);
- aplicandoRemoto=false;
+ const data=snap.exists()?snap.data():null;
+ // Nunca vaciar ni reconstruir solicitudes automáticamente al iniciar.
+ cqAplicarDatos(data);
  // Como en la versión anterior, no habilitar pedidos antes de haber
  // leído los pesos; ahora esa lectura corre en paralelo con los otros datos.
  await cqCargaPesosFondo;
@@ -3212,26 +3191,21 @@ try{
   window.cqCargaInicialPedidos?.listo('pedidos');
 
   onSnapshot(PED_REF,snap=>{
-    if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)return; // Solo estados confirmados.
-   if(!snap.exists())return;
-   const data=snap.data()||{};
-   const arr=Array.isArray(data.pedidos)?data.pedidos:[];
-   const rev=String(data.clientRevision||"");
-
-   // Nuestro propio eco no debe reconstruir la pantalla.
-   if(rev && rev===revisionLocal)return;
-
-   // Si estamos escribiendo un estado más nuevo, no aceptar un snapshot anterior.
-   if(escrituraEnCurso || estadoPendiente)return;
-
-   aplicandoRemoto=true;
-   window.cqPedidosSetDesdeFirebase?.(arr);
-   aplicandoRemoto=false;
-   window.cqSetFirebaseStatus?.("ok","Firebase conectado");
- },e=>{
-   console.error("ERROR LEYENDO SOLICITUDES FIREBASE",e);
-   window.cqSetFirebaseStatus?.("error","Error leyendo Solicitud de Pedidos");
- });
+    if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)return;
+    if(escrituraEnCurso){cambioDuranteEscritura=true;return;}
+    try{
+      cqAplicarDatos(snap.exists()?snap.data():null);
+      window.cqSetFirebaseStatus?.("ok","Firebase conectado");
+    }catch(e){
+      estadoDisponible=false;
+      window.cqSetFirebaseStatus?.("error","Estado de solicitudes no válido");
+      console.error("Estado de solicitudes",e);
+    }
+  },e=>{
+    estadoDisponible=false;
+    console.error("ERROR LEYENDO SOLICITUDES FIREBASE",e);
+    window.cqSetFirebaseStatus?.("error","Error leyendo Solicitud de Pedidos");
+  });
  }catch(e){
   // Mantener guardadas las acciones mientras la lectura remota no está confirmada.
   console.error("ERROR INICIAL SOLICITUDES FIREBASE",e);
@@ -3424,11 +3398,11 @@ try{
     }
 
     try{
-      await window.cqEliminarPedidoFirebase(id);
+      await window.cqEliminarPedidoFirebase(id,JSON.parse(JSON.stringify(p)));
       if(typeof window.render==="function")window.render();
     }catch(e){
       console.error("Eliminar pedido Firebase",e);
-      alert("No se pudo eliminar el pedido en Firebase. No se confirmó el cambio.");
+      alert("No se confirmó la eliminación: "+(e.message||e)+".");
     }
   };
 
@@ -3439,7 +3413,7 @@ try{
 
     var id=window._cqEditId;
     var p=(pedidos||[]).find(function(x){return String(x.id)===String(id)});
-    if(!p)return;
+    if(!p)return alert("El pedido cambió o ya no está disponible. Cerrá y revisá la lista.");
 
     var obra=(document.getElementById("obra")?.value||"").trim();
     if(!obra)return alert("Seleccioná la obra.");
@@ -3459,14 +3433,26 @@ try{
       items:JSON.parse(JSON.stringify(seleccion))
     };
 
+    if(window.cqEdicionGuardando)return;
+    window.cqEdicionGuardando=true;
+    var controles=Array.from(document.querySelectorAll('#modal button,#modal input,#modal select,#modal textarea'));
+    var deshabilitados=controles.map(el=>el.disabled);
+    controles.forEach(el=>el.disabled=true);
+    var confirmado=false;
     try{
-      await window.cqActualizarPedidoFirebase(id,cambios);
+      await window.cqActualizarPedidoFirebase(id,cambios,window.cqPedidoBaseEdicion);
+      confirmado=true;
+    }catch(e){
+      console.error("Actualizar pedido Firebase",e);
+      alert("No se confirmó la modificación: "+(e.message||e)+". Se conserva el formulario.");
+    }finally{
+      window.cqEdicionGuardando=false;
+      controles.forEach((el,i)=>el.disabled=deshabilitados[i]);
+    }
+    if(confirmado){
       window._cqEditId=null;
       cerrar();
       if(typeof window.render==="function")window.render();
-    }catch(e){
-      console.error("Actualizar pedido Firebase",e);
-      alert("No se pudo guardar la modificación en Firebase. El pedido conserva la versión anterior.");
     }
   };
 })();
@@ -4372,6 +4358,114 @@ html.cq-tablet-horizontal body .pedido-row-v37 .pedido-material small{
    }catch(e){lock(false);err('No se pudo confirmar el envío: '+(e.message||e)+'\nRevisá el motivo. No repitas la carga sin verificar.');el('cq-link-send').textContent='Confirmar envío';}
  };
 
+})();
+</script>
+
+
+<style id="cq-pedidos-historial-transaccional">
+.cq-historial-btn{font:inherit;font-size:11px;font-weight:800;color:#245e4e;background:#edf6f1;border:1px solid #c9e0d4;border-radius:8px;padding:7px 10px;white-space:nowrap;cursor:pointer}
+#cq-historial-modal{position:fixed;inset:0;z-index:13000;background:#17352c80;display:flex;align-items:center;justify-content:center;padding:12px}
+#cq-historial-modal[hidden]{display:none!important}
+.cq-historial-panel{background:white;border-radius:15px;width:min(620px,100%);max-height:88vh;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 45px #183d3340}
+.cq-historial-head{background:#265e4c;color:white;padding:14px;display:flex;justify-content:space-between;align-items:center;font-size:15px;font-weight:800}
+.cq-historial-head button{background:#ffffff20;color:white;border:1px solid #ffffff40;border-radius:8px;padding:4px 10px;font-size:20px;cursor:pointer}
+.cq-historial-tools{padding:10px 14px;border-bottom:1px solid #e3ebe6;display:grid;gap:7px}
+.cq-historial-tools input{padding:9px;border:1px solid #dce5df;border-radius:8px;font-size:13px;min-width:0;width:100%;box-sizing:border-box}
+.cq-historial-tools small{font-size:11px;color:#6a7b72}
+#cq-historial-lista{overflow:auto;padding:0 12px 12px;overscroll-behavior:contain}
+.cq-hist-evento{padding:12px 2px;border-bottom:1px solid #e6ede8;font-size:12px;line-height:1.45;color:#244338;overflow-wrap:anywhere}
+.cq-hist-evento h3{font-size:13px;color:#173e32;margin:0 0 5px}
+.cq-hist-evento[data-borrado="1"] h3{color:#a24740}
+.cq-hist-evento small{color:#687c71;display:block;margin-bottom:5px;font-size:11px}
+.cq-hist-cambio{padding:6px 8px;margin-top:5px;background:#f4f8f5;border-radius:6px;white-space:pre-line}
+.cq-hist-empty{padding:24px 10px;text-align:center;color:#677a70;font-size:13px}
+</style>
+<div id="cq-historial-modal" hidden role="dialog" aria-modal="true" aria-labelledby="cq-historial-titulo">
+  <section class="cq-historial-panel">
+    <div class="cq-historial-head"><strong id="cq-historial-titulo">Historial de pedidos</strong><button type="button" aria-label="Cerrar historial" onclick="cqCerrarHistorialPedidos()">×</button></div>
+    <div class="cq-historial-tools">
+      <input id="cq-historial-filtro" type="search" placeholder="Buscar obra, usuario o acción" aria-label="Buscar historial" oninput="cqActualizarHistorialVisible()">
+      <small>Operaciones confirmadas desde esta actualización · últimas 150 como máximo, según espacio disponible.</small>
+    </div>
+    <div id="cq-historial-lista"></div>
+  </section>
+</div>
+<script id="cq-pedidos-seguridad-ui-final">
+(function(){
+  // Capturar lo que vio el usuario al abrir la edición, no la versión más reciente
+  // que pueda llegar mientras está completando el formulario.
+  const editarAnterior=window.editarPedido;
+  window.editarPedido=function(id){
+    if(!window.cqPedidosPuedeCambiar?.())return;
+    const p=(pedidos||[]).find(x=>String(x.id)===String(id));
+    if(!p)return;
+    window.cqPedidoBaseEdicion=JSON.parse(JSON.stringify(p));
+    return editarAnterior.apply(this,arguments);
+  };
+  const cerrarAnterior=window.cerrar;
+  window.cerrar=function(){
+    if(window.cqEdicionGuardando)return;
+    const r=cerrarAnterior.apply(this,arguments);
+    if(window._cqEditId==null)window.cqPedidoBaseEdicion=null;
+    return r;
+  };
+  // Las versiones iniciales del archivo conservaban acciones directas de respaldo.
+  // Redirigirlas también al flujo seguro.
+  window.estado=async function(id){
+    if(!window.cqPedidosPuedeCambiar?.())return;
+    const p=(pedidos||[]).find(x=>String(x.id)===String(id));
+    if(!p)return;
+    const seq=['Pendiente','Pedido','Entregado'],destino=seq[(seq.indexOf(p.estado)+1)%seq.length];
+    try{await window.cqActualizarPedidoFirebase(id,{estado:destino},JSON.parse(JSON.stringify(p)));}
+    catch(e){alert("No se confirmó el cambio: "+(e.message||e));}
+  };
+  window.borrar=function(id){return window.eliminarPedido(id);};
+  const modal=document.getElementById("cq-historial-modal");
+  const filtro=document.getElementById("cq-historial-filtro");
+  const lista=document.getElementById("cq-historial-lista");
+  const nodo=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null)e.textContent=txt;return e;};
+  function resumen(p){
+    if(!p)return "—";
+    const detalle=(p.items||[]).map(x=>(x.nombre||x.codigo||"Producto")+(x.cantidad!==""?" × "+x.cantidad:"")).join(" · ");
+    return (p.estado||"")+" · "+p.cantidad+" producto(s)"+(p.fecha?" · "+p.fecha:"")+(p.fechaEntrega?" · Entrega "+p.fechaEntrega:"")+(detalle?"\n"+detalle:"")+(p.cantidad>(p.items||[]).length?" · …":"");
+  }
+  window.cqActualizarHistorialVisible=function(){
+    if(modal.hidden)return;
+    const eventos=window.cqConsultarHistorialPedidos?.()||[];
+    const q=filtro.value.trim().toLowerCase();
+    lista.replaceChildren();
+    let n=0;
+    for(const ev of eventos){
+      if(q&&!JSON.stringify(ev).toLowerCase().includes(q))continue;
+      n++;
+      const e=nodo("article","cq-hist-evento");
+      if(String(ev.accion||"").startsWith("Eliminar"))e.dataset.borrado="1";
+      e.append(nodo("h3",null,ev.accion||"Cambio"));
+      let hora=ev.fecha||"";
+      try{hora=new Date(hora).toLocaleString("es-AR",{timeZone:"America/Argentina/Cordoba",dateStyle:"short",timeStyle:"medium"});}catch(_){}
+      e.append(nodo("small",null,(ev.usuario||"Usuario")+" · "+hora));
+      for(const d of ev.cambios||[]){
+        const p=d.despues||d.antes||{};
+        const tipo=!d.antes?"Alta":!d.despues?"Eliminado":"Modificado";
+        const box=nodo("div","cq-hist-cambio");
+        box.append(nodo("strong",null,"Obra "+(p.obra||"—")+" · "+tipo));
+        if(d.antes)box.append(nodo("div",null,"Antes: "+resumen(d.antes)));
+        if(d.despues)box.append(nodo("div",null,"Después: "+resumen(d.despues)));
+        box.append(nodo("small",null,"ID "+d.id));
+        e.append(box);
+      }
+      if(ev.total>(ev.cambios||[]).length)e.append(nodo("small",null,"Y "+(ev.total-ev.cambios.length)+" solicitud(es) más en esta operación."));
+      lista.append(e);
+    }
+    if(!n)lista.append(nodo("div","cq-hist-empty",q?"No hay coincidencias.":"Todavía no hay operaciones registradas desde esta actualización."));
+  };
+  window.cqAbrirHistorialPedidos=function(){
+    if(!window.__cqPedidosInicioRemotoConfirmado)return alert("Esperá la lectura de Firebase.");
+    modal.hidden=false;filtro.value="";window.cqActualizarHistorialVisible();
+  };
+  window.cqCerrarHistorialPedidos=function(){modal.hidden=true;};
+  modal.addEventListener("click",e=>{if(e.target===modal)window.cqCerrarHistorialPedidos();});
+  document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!modal.hidden)window.cqCerrarHistorialPedidos();});
 })();
 </script>
 
