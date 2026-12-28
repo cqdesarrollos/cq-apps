@@ -2801,7 +2801,7 @@ window.cqRevealInitialScreen=function(){
 
 
 <!-- MODAL: Backups -->
-<div class="modal-bg" id="modal-backups" role="dialog" aria-modal="true" aria-labelledby="cq-av-backups-title">
+<dialog id="modal-backups" aria-modal="true" aria-labelledby="cq-av-backups-title">
   <div class="modal">
     <div class="modal-hd">
       <span class="modal-title" id="cq-av-backups-title">Respaldos de Avances</span>
@@ -2817,7 +2817,7 @@ window.cqRevealInitialScreen=function(){
       <button class="btn btn-secondary" onclick="closeBackupsModal()">Cerrar</button>
     </div>
   </div>
-</div>
+</dialog>
 
 <!-- HEADER -->
 <div class="header">
@@ -2850,6 +2850,12 @@ window.cqRevealInitialScreen=function(){
 <div class="mode-banner" id="firebase-mode-banner">⚠️ Modo prueba activo — no lee ni guarda en Firebase. Los cambios quedan solo en este dispositivo.</div>
 
 <style id="cq-av-carpeta-discreta">
+#modal-backups{padding:0;border:0;border-radius:16px;background:transparent;width:min(calc(100vw - 24px),560px);max-height:calc(100vh - 28px);max-height:calc(100dvh - 28px);overflow:auto;color:#234437}
+#modal-backups:not([open]){display:none!important}
+#modal-backups[open]{display:block}
+#modal-backups::backdrop{background:rgba(22,46,36,.52)}
+#modal-backups .modal{width:100%;max-width:none}
+#modal-backups.cq-av-backup-fallback{position:fixed;inset:50% auto auto 50%;transform:translate(-50%,-50%);margin:0;z-index:2147480000;box-shadow:0 0 0 100vmax rgba(22,46,36,.52)}
 #view-home .cq-av-home-heading{display:inline-flex!important;align-items:center;gap:3px}
 #cq-av-home-backups{display:inline-grid;place-items:center;width:32px;height:32px;min-width:32px;padding:0;border:0;border-radius:7px;background:transparent;color:#617d70;vertical-align:middle;cursor:pointer}
 #cq-av-home-backups[hidden]{display:none}
@@ -2858,7 +2864,7 @@ window.cqRevealInitialScreen=function(){
 </style>
 <div id="view-home" class="home-view">
   <div class="section-title" style="justify-content:space-between">
-    <span class="cq-av-home-heading">Constructores<button type="button" id="cq-av-home-backups" title="Ver respaldos" aria-label="Ver respaldos" hidden onclick="showBackups()"><svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button></span>
+    <span class="cq-av-home-heading">Constructores<button type="button" id="cq-av-home-backups" title="Ver respaldos" aria-label="Ver respaldos" hidden><svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18V6a1 1 0 0 1 1-1h6l2 2h7a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" fill="#E6A932" stroke="#AC751F" stroke-width="1"/><path d="M3.5 18.4 6.2 10h15a.65.65 0 0 1 .62.86l-2.4 7.4a1 1 0 0 1-.95.7H4.35a.88.88 0 0 1-.85-.56z" fill="#FFD46A" stroke="#AC751F" stroke-width="1"/><path d="M7.4 11.5h12.5" stroke="#FFF0BE" stroke-width="1"/></svg></button></span>
     <span class="home-main-actions" style="display:flex;gap:8px;flex-wrap:wrap">
       <button type="button" class="btn-sm home-action-btn cq-delay-home-btn" onclick="showResumenAtrasos()">
         <span class="cq-delay-home-icon"><svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 6.5V12l4.5 2.5"/></svg></span>
@@ -3374,11 +3380,30 @@ function cqAvanceCanSeeBackups(){
 }
 function cqAvanceSyncBackupButton(){
   const b=document.getElementById('cq-av-home-backups');
-  if(b)b.hidden=!cqAvanceCanSeeBackups();
+  if(!b)return;
+  if(!b.dataset.cqRespaldosBound){
+    b.addEventListener('click',showBackups);
+    b.dataset.cqRespaldosBound='1';
+  }
+  b.hidden=!cqAvanceCanSeeBackups();
 }
 document.addEventListener('firebase-ready',cqAvanceSyncBackupButton);
-function openBackupsModal(){document.getElementById('modal-backups').classList.add('open')}
-function closeBackupsModal(){document.getElementById('modal-backups').classList.remove('open')}
+function openBackupsModal(){
+  const d=document.getElementById('modal-backups');
+  if(d.hasAttribute('open'))return;
+  try{
+    if(typeof d.showModal==='function'){d.showModal();return;}
+  }catch(e){console.warn('Avances: usando ventana de respaldos alternativa.',e);}
+  d.classList.add('cq-av-backup-fallback');
+  d.setAttribute('open','');
+}
+function closeBackupsModal(){
+  const d=document.getElementById('modal-backups');
+  if(d.classList.contains('cq-av-backup-fallback')){
+    d.removeAttribute('open');d.classList.remove('cq-av-backup-fallback');
+    document.getElementById('cq-av-home-backups')?.focus();
+  }else if(d.hasAttribute('open')&&typeof d.close==='function')d.close();
+}
 async function showBackups(){
   if(!cqAvanceCanSeeBackups())return;
   const box = document.getElementById('backups-list');
