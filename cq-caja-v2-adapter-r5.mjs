@@ -7,7 +7,7 @@ const validId=x=>typeof x==='string'&&/^[A-Za-z0-9_-]+$/.test(x);
 const validGen=x=>validId(x)&&/^prep_(?!test_)/.test(x);
 export function createCajaAdapter(sdk,db,{mode='isolated'}={}){
   // Impide iniciar el adaptador fuera del sitio y proyecto de CQ.
-  const esProduccion=mode==='production'&&sdk.__cqProduction===true&&typeof location!=='undefined'&&location.protocol==='https:'&&location.hostname==='cqdesarrollos.github.io'&&db?.app?.options?.projectId==='cq-mano-de-obra';
+  const esProduccion=mode==='production'&&sdk.__cqProduction===true&&typeof location!=='undefined'&&location.protocol==='https:'&&['cqdesarrollos.github.io','cq-desarrollos.netlify.app'].includes(location.hostname)&&db?.app?.options?.projectId==='cq-mano-de-obra';
   if(!esProduccion)throw Error('Entorno de Caja Gerencia no autorizado');
   let capacidad=null;
   // Un error de integridad durante lecturas cruzadas NO es necesariamente
