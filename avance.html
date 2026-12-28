@@ -988,6 +988,73 @@ button[onclick="createRestorePoint()"]{display:none!important}
         window._limit = limit;
         window._deleteDoc = deleteDoc;
 
+        // CQ: fechas, tipo y ficha de obras; nunca estados completos para listar.
+        const cqBackupsRoot = 'projects/'+app.options.projectId+'/databases/(default)/documents';
+        const cqBackupsBase = 'https://firestore.googleapis.com/v1/'+cqBackupsRoot;
+        const cqBackupsFields = ['createdAt','dateKey','kind','obrasConfig'];
+        async function cqBackupsFetch(suffix, body, missingDocument=false){
+          const user=auth.currentUser;
+          if(!user)throw new Error('Sesión de Firebase no disponible.');
+          const controller=new AbortController();
+          let timer;
+          const deadline=new Promise((_,reject)=>{
+            timer=setTimeout(()=>{controller.abort();reject(new Error('La consulta de respaldos excedió el tiempo de espera.'));},12000);
+          });
+          try{
+            for(let attempt=0;attempt<2;attempt++){
+              const token=await Promise.race([user.getIdToken(attempt===1),deadline]);
+              if(auth.currentUser!==user||controller.signal.aborted)throw new Error('Sesión cambiada o consulta vencida.');
+              const headers={Authorization:'Bearer '+token};
+              if(body)headers['Content-Type']='application/json';
+              const res=await Promise.race([fetch(cqBackupsBase+suffix,{
+                method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,
+                signal:controller.signal,credentials:'omit',cache:'no-store',redirect:'error'
+              }),deadline]);
+              if(auth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+              if(res.status===401&&attempt===0)continue;
+              const data=await Promise.race([res.json(),deadline]);
+              if(auth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+              if(missingDocument&&res.status===404&&data?.error?.status==='NOT_FOUND')return null;
+              if(!res.ok)throw new Error('No se pudo consultar el historial ('+res.status+').');
+              return data;
+            }
+            throw new Error('No se pudo renovar la sesión.');
+          }finally{clearTimeout(timer);}
+        }
+        window._cqAvanceExisteBackupLiviano=async id=>{
+          if(!/^\d{4}-\d{2}-\d{2}$/.test(id))throw new Error('Fecha de respaldo inválida.');
+          const data=await cqBackupsFetch('/avance_backups/'+encodeURIComponent(id)+'?mask.fieldPaths=createdAt',null,true);
+          if(data===null)return false;
+          if(data?.name!==cqBackupsRoot+'/avance_backups/'+id)throw new Error('Respuesta de respaldo inesperada.');
+          return true;
+        };
+        window._cqAvanceListarBackupsLiviano=async ()=>{
+          const rows=await cqBackupsFetch(':runQuery',{structuredQuery:{
+            select:{fields:cqBackupsFields.map(fieldPath=>({fieldPath}))},
+            from:[{collectionId:'avance_backups'}],
+            orderBy:[{field:{fieldPath:'createdAt'},direction:'DESCENDING'}],
+            limit:40
+          }});
+          if(!Array.isArray(rows))throw new Error('Respuesta de historial inesperada.');
+          const prefix=cqBackupsRoot+'/avance_backups/';
+          const strField=f=>typeof f?.stringValue==='string'?f.stringValue:'';
+          const out=[];
+          for(const row of rows){
+            const d=row?.document;
+            if(!d){
+              if(!row?.readTime)throw new Error('Respuesta de historial incompleta.');
+              continue;
+            }
+            if(typeof d.name!=='string'||!d.name.startsWith(prefix))throw new Error('Ruta de respaldo inesperada.');
+            const id=d.name.slice(prefix.length);
+            if(!id||id.includes('/'))throw new Error('Identificador de respaldo inesperado.');
+            const f=d.fields||{};
+            out.push({id,createdAt:strField(f.createdAt),dateKey:strField(f.dateKey),kind:strField(f.kind),cantidadObras:(f.obrasConfig?.arrayValue?.values||[]).length});
+          }
+          return out;
+        };
+
+
         // Espera a que Firebase Auth recupere la sesión iniciada desde CQ
         // antes de leer/escribir Firestore. Evita el "Sync error" por
         // intentar acceder a Firestore antes de que la sesión esté lista.
@@ -2762,7 +2829,7 @@ window.cqRevealInitialScreen=function(){
     </div>
   </div>
   <div class="header-right">
-    <a class="history-btn" id="header-home-btn" href="index.html" title="Inicio" aria-label="Ir a inicio">⌂ Inicio</a>
+    <a aria-label='Ir a inicio' class='history-btn' href='/' id='header-home-btn' title='Inicio'>⌂ Inicio</a>
     <button class="history-btn hist-icon" id="undo-btn" onclick="undoChange()" disabled title="Deshacer">↶</button>
     <button class="history-btn hist-icon" id="redo-btn" onclick="redoChange()" disabled title="Rehacer">↷</button>
     <button class="history-btn hist-icon restore-quick" id="restore-btn" onclick="restoreManualPoint()" disabled title="Restaurar">↺</button>
@@ -3258,29 +3325,40 @@ async function backupNow(kind='manual'){
     if(kind !== 'auto') alert('No se pudo guardar el backup.');
   }
 }
+let cqAvanceBackupDiarioEnCurso=null;
 async function ensureDailyBackup(){
   if(!window._dbReady || !currentFirebaseModeOn() || !firebaseInitialLoadDone) return;
   const todayKey = backupDateKey();
   if(cqAvanceBackupConfirmadoHoy===todayKey||cqAvanceLocalGet('avance_last_auto_backup')===todayKey) return;
-  try{
-    const snapshot = await loadAllForBackup();
-    const payload = buildBackupPayload('auto',snapshot);
-    if(!backupHasData(payload)) return;
-    const ref = window._doc(window._db,'avance_backups',todayKey);
-    const snap = await window._getDoc(ref);
-    if(!snap.exists()) await window._setDoc(ref,payload);
-    cqAvanceBackupConfirmadoHoy=todayKey;
-    cqAvanceLocalSet('avance_last_auto_backup',todayKey);
-    cleanupOldBackups();
-  }catch(e){console.warn('Daily backup error',e);}
+  if(cqAvanceBackupDiarioEnCurso) return cqAvanceBackupDiarioEnCurso;
+  const usuario=window._auth?.currentUser;
+  cqAvanceBackupDiarioEnCurso=(async()=>{
+    try{
+      const existe=await window._cqAvanceExisteBackupLiviano(todayKey);
+      if(!existe){
+        const snapshot=await loadAllForBackup();
+        if(!currentFirebaseModeOn()||backupDateKey()!==todayKey||window._auth?.currentUser!==usuario)return;
+        const payload=buildBackupPayload('auto',snapshot);
+        if(payload.dateKey!==todayKey||!backupHasData(payload))return;
+        const ref=window._doc(window._db,'avance_backups',todayKey);
+        const creado=await window._runTransaction(window._db,async tx=>{
+          // Si otro dispositivo lo creó durante la lectura, conservar su copia.
+          if((await tx.get(ref)).exists())return false;
+          tx.set(ref,payload);
+          return true;
+        });
+        if(creado)cleanupOldBackups();
+      }
+      cqAvanceBackupConfirmadoHoy=todayKey;
+      cqAvanceLocalSet('avance_last_auto_backup',todayKey);
+    }catch(e){console.warn('Daily backup error',e);}
+  })();
+  try{await cqAvanceBackupDiarioEnCurso;}
+  finally{cqAvanceBackupDiarioEnCurso=null;}
 }
 async function getBackupList(){
   if(!window._dbReady || !currentFirebaseModeOn()) return [];
-  const q = window._query(window._collection(window._db,'avance_backups'),window._orderBy('createdAt','desc'),window._limit(40));
-  const res = await window._getDocs(q);
-  const out = [];
-  res.forEach(docSnap => out.push({id:docSnap.id,...docSnap.data()}));
-  return out;
+  return window._cqAvanceListarBackupsLiviano();
 }
 function openBackupsModal(){document.getElementById('modal-backups').classList.add('open')}
 function closeBackupsModal(){document.getElementById('modal-backups').classList.remove('open')}
@@ -3298,7 +3376,7 @@ async function showBackups(){
       box.innerHTML = '<div class="hint">Todavía no hay backups guardados.</div>';
       return;
     }
-    box.innerHTML = `<table class="pagos-table"><thead><tr><th>Fecha</th><th>Tipo</th><th>Obras</th><th class="r">Acción</th></tr></thead><tbody>${backups.map(b=>`<tr><td class="mono">${new Date(b.createdAt||b.dateKey).toLocaleString('es-AR')}</td><td>${b.kind==='auto'?'Automático':'Manual'}</td><td>${(b.obrasConfig||[]).length}</td><td class="r"><button class="btn-sm" onclick="restoreBackup('${b.id}')">Restaurar</button></td></tr>`).join('')}</tbody></table>`;
+    box.innerHTML = `<table class="pagos-table"><thead><tr><th>Fecha</th><th>Tipo</th><th>Obras</th><th class="r">Acción</th></tr></thead><tbody>${backups.map(b=>`<tr><td class="mono">${new Date(b.createdAt||b.dateKey).toLocaleString('es-AR')}</td><td>${b.kind==='auto'?'Automático':'Manual'}</td><td>${b.cantidadObras}</td><td class="r"><button class="btn-sm" onclick="restoreBackup('${b.id}')">Restaurar</button></td></tr>`).join('')}</tbody></table>`;
   }catch(e){
     console.warn(e);
     box.innerHTML = '<div class="hint">No se pudieron cargar los backups.</div>';
