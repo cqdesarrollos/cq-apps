@@ -363,6 +363,7 @@ body.modal-open{overflow:hidden!important;}
 </style>
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+  import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
   import { getFirestore, doc, setDoc, getDoc, onSnapshot, collection, getDocs, query, orderBy, limit, deleteDoc, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
   const firebaseConfig = {
     apiKey: "AIzaSyAf7vM8Og4jSe7QGHQUK-afvuXka9MCKU8",
@@ -375,6 +376,70 @@ body.modal-open{overflow:hidden!important;}
   const app = initializeApp(firebaseConfig);
   const db = getFirestore(app);
   window._db = db; window._doc = doc; window._setDoc = setDoc; window._getDoc = getDoc; window._onSnapshot = onSnapshot; window._collection = collection; window._getDocs = getDocs; window._query = query; window._orderBy = orderBy; window._limit = limit; window._deleteDoc = deleteDoc; window._runTransaction = runTransaction; window._dbReady = true;
+  // CQ RESPALDOS LIVIANOS: mismas copias, solo metadatos en el listado.
+  const cqBackupsAuth = getAuth(app);
+  const cqBackupsRoot = 'projects/'+app.options.projectId+'/databases/(default)/documents';
+  const cqBackupsBase = 'https://firestore.googleapis.com/v1/'+cqBackupsRoot;
+  const cqBackupsFields = ['createdAt','dateKey','kind'];
+  async function cqBackupsFetch(suffix, body, missingDocument=false){
+    const user=cqBackupsAuth.currentUser;
+    if(!user)throw new Error('Sesión de Firebase no disponible.');
+    const controller=new AbortController();
+    const timer=setTimeout(()=>controller.abort(),12000);
+    try{
+      for(let attempt=0;attempt<2;attempt++){
+        const token=await user.getIdToken(attempt===1);
+        if(cqBackupsAuth.currentUser!==user||controller.signal.aborted)throw new Error('Sesión cambiada o consulta vencida.');
+        const headers={Authorization:'Bearer '+token};
+        if(body)headers['Content-Type']='application/json';
+        const res=await fetch(cqBackupsBase+suffix,{
+          method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,
+          signal:controller.signal,credentials:'omit',cache:'no-store',redirect:'error'
+        });
+        if(cqBackupsAuth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+        if(res.status===401&&attempt===0)continue;
+        const data=await res.json();
+        if(cqBackupsAuth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+        if(missingDocument&&res.status===404&&data?.error?.status==='NOT_FOUND')return null;
+        if(!res.ok)throw new Error('No se pudo consultar el historial ('+res.status+').');
+        return data;
+      }
+      throw new Error('No se pudo renovar la sesión.');
+    }finally{clearTimeout(timer);}
+  }
+  window._cqGastosExisteBackupLiviano=async id=>{
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(id))throw new Error('Fecha de respaldo inválida.');
+    const data=await cqBackupsFetch('/gastos_backups/'+encodeURIComponent(id)+'?mask.fieldPaths=createdAt',null,true);
+    if(data===null)return false;
+    if(data?.name!==cqBackupsRoot+'/gastos_backups/'+id)throw new Error('Respuesta de respaldo inesperada.');
+    return true;
+  };
+  window._cqGastosListarBackupsLiviano=async ()=>{
+    const rows=await cqBackupsFetch(':runQuery',{structuredQuery:{
+      select:{fields:cqBackupsFields.map(fieldPath=>({fieldPath}))},
+      from:[{collectionId:'gastos_backups'}],
+      orderBy:[{field:{fieldPath:'createdAt'},direction:'DESCENDING'}],
+      limit:40
+    }});
+    if(!Array.isArray(rows))throw new Error('Respuesta de historial inesperada.');
+    const prefix=cqBackupsRoot+'/gastos_backups/';
+    const strField=f=>typeof f?.stringValue==='string'?f.stringValue:'';
+    const out=[];
+    for(const row of rows){
+      const d=row?.document;
+      if(!d){
+        if(!row?.readTime)throw new Error('Respuesta de historial incompleta.');
+        continue;
+      }
+      if(typeof d.name!=='string'||!d.name.startsWith(prefix))throw new Error('Ruta de respaldo inesperada.');
+      const id=d.name.slice(prefix.length);
+      if(!id||id.includes('/'))throw new Error('Identificador de respaldo inesperado.');
+      const f=d.fields||{};
+      out.push({id,createdAt:strField(f.createdAt),dateKey:strField(f.dateKey),kind:strField(f.kind)});
+    }
+    return out;
+  };
+  // FIN CQ RESPALDOS LIVIANOS
   document.dispatchEvent(new Event('firebase-ready'));
 </script>
 
@@ -2719,14 +2784,16 @@ async function backupNow(kind='manual'){
     if(kind!=='auto')alert('No se pudo guardar el backup.');
   }
 }
-async function ensureDailyBackup(){
+async function ensureDailyBackup(cqSoloExistencia=false){
   if(!window._dbReady||!modoFirebase||!firebaseInitialLoadDone)return;
   const todayKey=backupDateKey();
   try{
     // Siempre se confirma en Firebase. localStorage sólo es informativo.
     const ref=window._doc(window._db,'gastos_backups',todayKey);
-    const snap=await window._getDoc(ref);
-    if(!snap.exists()){
+    const existe=cqSoloExistencia
+      ? await window._cqGastosExisteBackupLiviano(todayKey)
+      : (await window._getDoc(ref)).exists();
+    if(!existe){
       const payload=await buildRemoteBackupPayload('auto');
       await window._setDoc(ref,payload);
       // CQ: limpiar historial sólo después de CREAR un backup nuevo.
@@ -2745,14 +2812,17 @@ async function getBackupList(){
   res.forEach(docSnap=>out.push({id:docSnap.id,...docSnap.data()}));
   return out;
 }
+function cqBackupEscapeHTML(x){
+  return String(x??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+}
 async function showBackups(){
   const box=document.getElementById('backups-list');
   openModal('modal-backups');
   if(!window._dbReady||!modoFirebase){box.innerHTML='<div class="empty">Activá Firebase ON para ver la carpeta de backups.</div>';return;}
   box.innerHTML='<div class="empty">Cargando carpeta de backups...</div>';
   try{
-    await ensureDailyBackup();
-    const backups=await getBackupList();
+    await ensureDailyBackup(true);
+    const backups=await window._cqGastosListarBackupsLiviano();
     if(!backups.length){box.innerHTML='<div class="empty">Todavía no hay backups guardados.</div>';return;}
     const folders={};
     backups.forEach(b=>{
@@ -2764,7 +2834,7 @@ async function showBackups(){
     const folderHtml=Object.keys(folders).sort().reverse().map(folder=>{
       const list=folders[folder];
       return `<div class="backup-folder">
-        <div class="backup-folder-hd"><span>📁 ${folder}</span><span>${list.length} backup${list.length!==1?'s':''}</span></div>
+        <div class="backup-folder-hd"><span>📁 ${cqBackupEscapeHTML(folder)}</span><span>${list.length} backup${list.length!==1?'s':''}</span></div>
         ${list.map(b=>{
           const fecha=(function(){
             const key=String(b.dateKey||b.id||'').match(/(\d{4})-(\d{2})-(\d{2})/);
@@ -2782,12 +2852,12 @@ async function showBackups(){
           const tipo=b.kind==='auto'?'Automático diario':'Manual';
           return `<div class="backup-item">
             <div>
-              <div class="backup-date">${fecha}</div>
-              <div class="backup-kind">${tipo} · ID: ${b.id}</div>
+              <div class="backup-date">${cqBackupEscapeHTML(fecha)}</div>
+              <div class="backup-kind">${tipo} · ID: ${cqBackupEscapeHTML(b.id)}</div>
             </div>
             <div class="backup-actions">
-              <button class="btn-sm btn-warn" onclick="restoreBackup('${b.id}')">Restaurar</button>
-              <button class="btn-sm" onclick="downloadBackup('${b.id}')">Descargar</button>
+              <button class="btn-sm btn-warn" onclick="${cqBackupEscapeHTML('restoreBackup('+JSON.stringify(b.id)+')')}">Restaurar</button>
+              <button class="btn-sm" onclick="${cqBackupEscapeHTML('downloadBackup('+JSON.stringify(b.id)+')')}">Descargar</button>
             </div>
           </div>`;
         }).join('')}
