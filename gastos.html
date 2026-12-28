@@ -385,20 +385,23 @@ body.modal-open{overflow:hidden!important;}
     const user=cqBackupsAuth.currentUser;
     if(!user)throw new Error('Sesión de Firebase no disponible.');
     const controller=new AbortController();
-    const timer=setTimeout(()=>controller.abort(),12000);
+    let timer;
+    const deadline=new Promise((_,reject)=>{
+      timer=setTimeout(()=>{controller.abort();reject(new Error('La consulta de respaldos excedió el tiempo de espera.'));},12000);
+    });
     try{
       for(let attempt=0;attempt<2;attempt++){
-        const token=await user.getIdToken(attempt===1);
+        const token=await Promise.race([user.getIdToken(attempt===1),deadline]);
         if(cqBackupsAuth.currentUser!==user||controller.signal.aborted)throw new Error('Sesión cambiada o consulta vencida.');
         const headers={Authorization:'Bearer '+token};
         if(body)headers['Content-Type']='application/json';
-        const res=await fetch(cqBackupsBase+suffix,{
+        const res=await Promise.race([fetch(cqBackupsBase+suffix,{
           method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,
           signal:controller.signal,credentials:'omit',cache:'no-store',redirect:'error'
-        });
+        }),deadline]);
         if(cqBackupsAuth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
         if(res.status===401&&attempt===0)continue;
-        const data=await res.json();
+        const data=await Promise.race([res.json(),deadline]);
         if(cqBackupsAuth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
         if(missingDocument&&res.status===404&&data?.error?.status==='NOT_FOUND')return null;
         if(!res.ok)throw new Error('No se pudo consultar el historial ('+res.status+').');
@@ -2821,7 +2824,7 @@ async function showBackups(){
   if(!window._dbReady||!modoFirebase){box.innerHTML='<div class="empty">Activá Firebase ON para ver la carpeta de backups.</div>';return;}
   box.innerHTML='<div class="empty">Cargando carpeta de backups...</div>';
   try{
-    await ensureDailyBackup(true);
+    // Abrir el historial es sólo lectura: no esperar el respaldo diario.
     const backups=await window._cqGastosListarBackupsLiviano();
     if(!backups.length){box.innerHTML='<div class="empty">Todavía no hay backups guardados.</div>';return;}
     const folders={};
