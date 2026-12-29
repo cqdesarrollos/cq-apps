@@ -1734,7 +1734,7 @@ nav.tabs button[data-tab="presentacion"]::before{content:"🎬"!important}
           <div class="sub">Comercial y financiero</div>
         </div>
       </div>
-      <div class="cq-fin-header-right" id="cq-fin-header-right"><a class="cq-header-home" href="index.html" aria-label="Ir a inicio" title="Inicio"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.8 12 3l9 7.8v9.7a.5.5 0 0 1-.5.5H15v-6H9v6H3.5a.5.5 0 0 1-.5-.5z"/></svg></a></div>
+      <div class="cq-fin-header-right" id="cq-fin-header-right"><a aria-label='Ir a inicio' class='cq-header-home' href='/' title='Inicio'><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.8 12 3l9 7.8v9.7a.5.5 0 0 1-.5.5H15v-6H9v6H3.5a.5.5 0 0 1-.5-.5z"/></svg></a></div>
     </div>
   </header>
 
@@ -6219,7 +6219,7 @@ header.topbar .sub{
 
 <script type="module" id="cq-bk-financieros-module">
 import { getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getFirestore, doc, getDoc, setDoc, collection, getDocs, query, orderBy, limit, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, doc, getDoc, setDoc, deleteDoc } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { getAuth, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
 const CQBK_KEY="financieros";
@@ -6271,14 +6271,79 @@ async function readMain(){
   if(!Object.keys(data).length)throw new Error("El documento principal está vacío");
   return data;
 }
+function cqBkRoot(app=getApp()){
+  return 'projects/'+app.options.projectId+'/databases/(default)/documents';
+}
+async function cqBackupsFetch(suffix, body, missingDocument=false){
+  const app=getApp();
+  const cqBackupsAuth=getAuth(app);
+  const user=cqBackupsAuth.currentUser;
+  const cqBackupsBase='https://firestore.googleapis.com/v1/'+cqBkRoot(app);
+  if(!user)throw new Error('Sesión de Firebase no disponible.');
+  const controller=new AbortController();
+  let timer;
+  const deadline=new Promise((_,reject)=>{
+    timer=setTimeout(()=>{controller.abort();reject(new Error('La consulta de respaldos excedió el tiempo de espera.'));},12000);
+  });
+  try{
+    for(let attempt=0;attempt<2;attempt++){
+      const token=await Promise.race([user.getIdToken(attempt===1),deadline]);
+      if(cqBackupsAuth.currentUser!==user||controller.signal.aborted)throw new Error('Sesión cambiada o consulta vencida.');
+      const headers={Authorization:'Bearer '+token};
+      if(body)headers['Content-Type']='application/json';
+      const res=await Promise.race([fetch(cqBackupsBase+suffix,{
+        method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,
+        signal:controller.signal,credentials:'omit',cache:'no-store',redirect:'error'
+      }),deadline]);
+      if(cqBackupsAuth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+      if(res.status===401&&attempt===0)continue;
+      const data=await Promise.race([res.json(),deadline]);
+      if(cqBackupsAuth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+      if(missingDocument&&res.status===404&&data?.error?.status==='NOT_FOUND')return null;
+      if(!res.ok)throw new Error('No se pudo consultar el historial ('+res.status+').');
+      return data;
+    }
+    throw new Error('No se pudo renovar la sesión.');
+  }finally{clearTimeout(timer);}
+}
+async function cqBkExistsToday(id){
+  if(!/^auto_\d{4}-\d{2}-\d{2}$/.test(id))throw new Error('Fecha de respaldo inválida.');
+  const suffix='/'+CQBK_COL+'/'+encodeURIComponent(id);
+  const result=await cqBackupsFetch(suffix+'?mask.fieldPaths=createdAt',null,true);
+  if(result===null)return false;
+  if(result.name!==cqBkRoot()+suffix)throw new Error('Ruta de respaldo inesperada.');
+  return true;
+}
+async function cqBkReadMetadata(count){
+  const rows=await cqBackupsFetch(':runQuery',{structuredQuery:{
+    select:{fields:['createdAt','fecha','kind'].map(fieldPath=>({fieldPath}))},
+    from:[{collectionId:CQBK_COL}],
+    orderBy:[{field:{fieldPath:'createdAt'},direction:'DESCENDING'}],
+    limit:count
+  }});
+  if(!Array.isArray(rows))throw new Error('Listado de respaldos inválido.');
+  const prefix=cqBkRoot()+'/'+CQBK_COL+'/';
+  return rows.flatMap(row=>{
+    const d=row?.document;
+    if(!d){
+      if(!row?.readTime)throw new Error('Listado incompleto.');
+      return [];
+    }
+    if(typeof d.name!=='string'||!d.name.startsWith(prefix))throw new Error('Ruta de respaldo inesperada.');
+    const id=d.name.slice(prefix.length);
+    if(!id||id.includes('/'))throw new Error('ID de respaldo inválido.');
+    const f=d.fields||{};
+    return [{id,createdAt:f.createdAt?.stringValue||'',fecha:f.fecha?.stringValue||'',kind:f.kind?.stringValue||''}];
+  });
+}
+
 async function cleanup(){
-  const {db}=fb();
-  const q=query(collection(db,CQBK_COL),orderBy("createdAt","desc"),limit(80));
-  const snap=await getDocs(q);
-  const arr=[];snap.forEach(x=>arr.push({id:x.id,...(x.data()||{})}));
+  const {db,auth}=fb(), owner=auth.currentUser;
+  const arr=await cqBkReadMetadata(80);
   arr.sort((a,b)=>String(b.createdAt||"").localeCompare(String(a.createdAt||"")));
   const old=arr.slice(CQBK_KEEP);
   for(const b of old){
+    if(!owner||auth.currentUser!==owner)return;
     try{await deleteDoc(doc(db,CQBK_COL,b.id))}catch(e){console.warn("No se pudo borrar backup viejo",b.id,e)}
   }
 }
@@ -6287,22 +6352,21 @@ async function createBackup(kind="manual"){
   busy=true;
   try{
     const {db,auth}=fb();
-    if(!auth.currentUser)throw new Error("Firebase no tiene una sesión iniciada en este origen");
+    const owner=auth.currentUser;
+    if(!owner)throw new Error("Firebase no tiene una sesión iniciada en este origen");
     const now=new Date(), day=dayAR(now);
     const id=kind==="auto" ? `auto_${day}` : kind==="pre_restore" ? `pre_restore_${stamp()}` : `manual_${stamp()}`;
 
-    if(kind==="auto"){
-      const ex=await getDoc(doc(db,CQBK_COL,id));
-      if(ex.exists())return true;
-    }
+    if(kind==="auto" && await cqBkExistsToday(id))return true;
 
     const payload=await readMain();
+    if(auth.currentUser!==owner)throw new Error("La sesión cambió durante el respaldo.");
     await setDoc(doc(db,CQBK_COL,id),{
       kind,fecha:day,createdAt:now.toISOString(),
       sourceCollection:CQBK_MAIN_COL,sourceDocument:CQBK_MAIN_DOC,
       payload
     },{merge:false});
-    await cleanup();
+    try{await cleanup();}catch(e){console.warn("Respaldo guardado; quedó pendiente la depuración.",e);}
     return true;
   }catch(e){
     console.warn(`Backup ${CQBK_TITLE}`,e);
@@ -6318,9 +6382,7 @@ async function loadList(){
       listBox.innerHTML='<div class="cq-bk-isolated-empty">Firebase todavía no tiene sesión iniciada en este origen.</div>';
       return;
     }
-    const q=query(collection(db,CQBK_COL),orderBy("createdAt","desc"),limit(CQBK_KEEP));
-    const snap=await getDocs(q);
-    const arr=[];snap.forEach(x=>arr.push({id:x.id,...(x.data()||{})}));
+    const arr=await cqBkReadMetadata(CQBK_KEEP);
     if(!arr.length){
       listBox.innerHTML='<div class="cq-bk-isolated-empty">Todavía no hay backups guardados.</div>';
       return;
@@ -6358,7 +6420,6 @@ async function loadList(){
 }
 async function openPanel(){
   overlay?.classList.add("open");overlay?.setAttribute("aria-hidden","false");
-  await createBackup("auto");
   await loadList();
 }
 function closePanel(){

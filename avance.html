@@ -988,6 +988,73 @@ button[onclick="createRestorePoint()"]{display:none!important}
         window._limit = limit;
         window._deleteDoc = deleteDoc;
 
+        // CQ: fechas, tipo y ficha de obras; nunca estados completos para listar.
+        const cqBackupsRoot = 'projects/'+app.options.projectId+'/databases/(default)/documents';
+        const cqBackupsBase = 'https://firestore.googleapis.com/v1/'+cqBackupsRoot;
+        const cqBackupsFields = ['createdAt','dateKey','kind','obrasConfig'];
+        async function cqBackupsFetch(suffix, body, missingDocument=false){
+          const user=auth.currentUser;
+          if(!user)throw new Error('Sesión de Firebase no disponible.');
+          const controller=new AbortController();
+          let timer;
+          const deadline=new Promise((_,reject)=>{
+            timer=setTimeout(()=>{controller.abort();reject(new Error('La consulta de respaldos excedió el tiempo de espera.'));},12000);
+          });
+          try{
+            for(let attempt=0;attempt<2;attempt++){
+              const token=await Promise.race([user.getIdToken(attempt===1),deadline]);
+              if(auth.currentUser!==user||controller.signal.aborted)throw new Error('Sesión cambiada o consulta vencida.');
+              const headers={Authorization:'Bearer '+token};
+              if(body)headers['Content-Type']='application/json';
+              const res=await Promise.race([fetch(cqBackupsBase+suffix,{
+                method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,
+                signal:controller.signal,credentials:'omit',cache:'no-store',redirect:'error'
+              }),deadline]);
+              if(auth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+              if(res.status===401&&attempt===0)continue;
+              const data=await Promise.race([res.json(),deadline]);
+              if(auth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+              if(missingDocument&&res.status===404&&data?.error?.status==='NOT_FOUND')return null;
+              if(!res.ok)throw new Error('No se pudo consultar el historial ('+res.status+').');
+              return data;
+            }
+            throw new Error('No se pudo renovar la sesión.');
+          }finally{clearTimeout(timer);}
+        }
+        window._cqAvanceExisteBackupLiviano=async id=>{
+          if(!/^\d{4}-\d{2}-\d{2}$/.test(id))throw new Error('Fecha de respaldo inválida.');
+          const data=await cqBackupsFetch('/avance_backups/'+encodeURIComponent(id)+'?mask.fieldPaths=createdAt',null,true);
+          if(data===null)return false;
+          if(data?.name!==cqBackupsRoot+'/avance_backups/'+id)throw new Error('Respuesta de respaldo inesperada.');
+          return true;
+        };
+        window._cqAvanceListarBackupsLiviano=async ()=>{
+          const rows=await cqBackupsFetch(':runQuery',{structuredQuery:{
+            select:{fields:cqBackupsFields.map(fieldPath=>({fieldPath}))},
+            from:[{collectionId:'avance_backups'}],
+            orderBy:[{field:{fieldPath:'createdAt'},direction:'DESCENDING'}],
+            limit:40
+          }});
+          if(!Array.isArray(rows))throw new Error('Respuesta de historial inesperada.');
+          const prefix=cqBackupsRoot+'/avance_backups/';
+          const strField=f=>typeof f?.stringValue==='string'?f.stringValue:'';
+          const out=[];
+          for(const row of rows){
+            const d=row?.document;
+            if(!d){
+              if(!row?.readTime)throw new Error('Respuesta de historial incompleta.');
+              continue;
+            }
+            if(typeof d.name!=='string'||!d.name.startsWith(prefix))throw new Error('Ruta de respaldo inesperada.');
+            const id=d.name.slice(prefix.length);
+            if(!id||id.includes('/'))throw new Error('Identificador de respaldo inesperado.');
+            const f=d.fields||{};
+            out.push({id,createdAt:strField(f.createdAt),dateKey:strField(f.dateKey),kind:strField(f.kind),cantidadObras:(f.obrasConfig?.arrayValue?.values||[]).length});
+          }
+          return out;
+        };
+
+
         // Espera a que Firebase Auth recupere la sesión iniciada desde CQ
         // antes de leer/escribir Firestore. Evita el "Sync error" por
         // intentar acceder a Firestore antes de que la sesión esté lista.
@@ -2733,25 +2800,6 @@ window.cqRevealInitialScreen=function(){
 </div>
 
 
-<!-- MODAL: Backups -->
-<div class="modal-bg" id="modal-backups">
-  <div class="modal">
-    <div class="modal-hd">
-      <span class="modal-title">Backups disponibles</span>
-      <button class="modal-close" onclick="closeBackupsModal()">✕</button>
-    </div>
-    <div class="modal-body">
-      <div class="hint">
-        <strong>Importante:</strong> los backups se guardan en Firebase. Restaurar un backup reemplaza constructores, obras, avances, finanzas y pagos por fuera.
-      </div>
-      <div id="backups-list"><div class="hint">Cargando backups...</div></div>
-    </div>
-    <div class="modal-footer">
-      <button class="btn btn-secondary" onclick="closeBackupsModal()">Cerrar</button>
-    </div>
-  </div>
-</div>
-
 <!-- HEADER -->
 <div class="header">
   <div class="header-left">
@@ -2762,7 +2810,7 @@ window.cqRevealInitialScreen=function(){
     </div>
   </div>
   <div class="header-right">
-    <a class="history-btn" id="header-home-btn" href="index.html" title="Inicio" aria-label="Ir a inicio">⌂ Inicio</a>
+    <a aria-label='Ir a inicio' class='history-btn' href='/' id='header-home-btn' title='Inicio'>⌂ Inicio</a>
     <button class="history-btn hist-icon" id="undo-btn" onclick="undoChange()" disabled title="Deshacer">↶</button>
     <button class="history-btn hist-icon" id="redo-btn" onclick="redoChange()" disabled title="Rehacer">↷</button>
     <button class="history-btn hist-icon restore-quick" id="restore-btn" onclick="restoreManualPoint()" disabled title="Restaurar">↺</button>
@@ -2782,9 +2830,27 @@ window.cqRevealInitialScreen=function(){
 <div class="obra-switch" id="obra-switch"></div>
 <div class="mode-banner" id="firebase-mode-banner">⚠️ Modo prueba activo — no lee ni guarda en Firebase. Los cambios quedan solo en este dispositivo.</div>
 
+<style id="cq-av-carpeta-discreta">
+#cq-av-backup-panel[hidden]{display:none!important}
+#cq-av-backup-panel:not([hidden]){display:block!important}
+#cq-av-backup-panel{position:relative;margin:4px 0 12px;border:1px solid #d6e5dc;border-radius:12px;background:#fff;color:#244238;padding:10px 12px;line-height:1.45;box-sizing:border-box}
+#cq-av-backup-panel .cq-av-backup-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#cq-av-backup-panel .cq-av-backup-head h2{margin:0;font-size:14px;font-weight:800}
+#cq-av-backup-panel .cq-av-backup-close{height:32px;border:1px solid #d6e5dc;border-radius:8px;background:#f5faf7;padding:0 10px;color:#244238;font:inherit;font-size:11px;cursor:pointer}
+#cq-av-backup-panel .cq-av-backup-note{margin:4px 0 8px;color:#567267;font-size:11px}
+#cq-av-backup-panel .cq-av-backup-list{max-height:260px;max-height:min(36vh,260px);overflow:auto;font-size:12px}
+#cq-av-backup-panel table{width:100%;border-collapse:collapse;table-layout:auto;color:inherit;font-size:12px}
+#cq-av-backup-panel th,#cq-av-backup-panel td{text-align:left;padding:7px 4px;border-bottom:1px solid #e9f0ed}
+#cq-av-backup-panel th:last-child,#cq-av-backup-panel td:last-child{text-align:right}
+#view-home .cq-av-home-heading{display:inline-flex!important;align-items:center;gap:3px}
+#cq-av-home-backups{display:inline-grid;place-items:center;width:32px;height:32px;min-width:32px;padding:0;border:0;border-radius:7px;background:transparent;color:#617d70;vertical-align:middle;cursor:pointer}
+#cq-av-home-backups[hidden]{display:none}
+#cq-av-home-backups:focus-visible{outline:2px solid #34795f;outline-offset:1px}
+#cq-av-home-backups:hover{color:#234f40;background:#edf4ef}
+</style>
 <div id="view-home" class="home-view">
   <div class="section-title" style="justify-content:space-between">
-    <span>Constructores</span>
+    <span class="cq-av-home-heading">Constructores<button type="button" id="cq-av-home-backups" title="Ver respaldos" aria-label="Ver respaldos" aria-controls="cq-av-backup-panel" aria-expanded="false" hidden><svg aria-hidden="true" viewBox="0 0 24 24" width="17" height="17" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18V6a1 1 0 0 1 1-1h6l2 2h7a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z" fill="#E6A932" stroke="#AC751F" stroke-width="1"/><path d="M3.5 18.4 6.2 10h15a.65.65 0 0 1 .62.86l-2.4 7.4a1 1 0 0 1-.95.7H4.35a.88.88 0 0 1-.85-.56z" fill="#FFD46A" stroke="#AC751F" stroke-width="1"/><path d="M7.4 11.5h12.5" stroke="#FFF0BE" stroke-width="1"/></svg></button></span>
     <span class="home-main-actions" style="display:flex;gap:8px;flex-wrap:wrap">
       <button type="button" class="btn-sm home-action-btn cq-delay-home-btn" onclick="showResumenAtrasos()">
         <span class="cq-delay-home-icon"><svg aria-hidden="true" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M12 6.5V12l4.5 2.5"/></svg></span>
@@ -2798,6 +2864,11 @@ window.cqRevealInitialScreen=function(){
       <button class="btn-sm home-action-btn new" onclick="openNuevaObra()"><span>➕</span> Nueva obra</button>
     </span>
   </div>
+  <section id="cq-av-backup-panel" aria-labelledby="cq-av-backup-title" hidden>
+    <div class="cq-av-backup-head"><h2 id="cq-av-backup-title">Respaldos de Avances</h2><button type="button" class="cq-av-backup-close" onclick="closeBackupsModal()">Cerrar</button></div>
+    <p class="cq-av-backup-note">Historial de solo lectura.</p>
+    <div class="cq-av-backup-list" id="backups-list" aria-live="polite"></div>
+  </section>
   <div class="home-grid" id="constructores-grid"></div>
 </div>
 
@@ -3258,50 +3329,91 @@ async function backupNow(kind='manual'){
     if(kind !== 'auto') alert('No se pudo guardar el backup.');
   }
 }
+let cqAvanceBackupDiarioEnCurso=null;
 async function ensureDailyBackup(){
   if(!window._dbReady || !currentFirebaseModeOn() || !firebaseInitialLoadDone) return;
   const todayKey = backupDateKey();
   if(cqAvanceBackupConfirmadoHoy===todayKey||cqAvanceLocalGet('avance_last_auto_backup')===todayKey) return;
-  try{
-    const snapshot = await loadAllForBackup();
-    const payload = buildBackupPayload('auto',snapshot);
-    if(!backupHasData(payload)) return;
-    const ref = window._doc(window._db,'avance_backups',todayKey);
-    const snap = await window._getDoc(ref);
-    if(!snap.exists()) await window._setDoc(ref,payload);
-    cqAvanceBackupConfirmadoHoy=todayKey;
-    cqAvanceLocalSet('avance_last_auto_backup',todayKey);
-    cleanupOldBackups();
-  }catch(e){console.warn('Daily backup error',e);}
+  if(cqAvanceBackupDiarioEnCurso) return cqAvanceBackupDiarioEnCurso;
+  const usuario=window._auth?.currentUser;
+  cqAvanceBackupDiarioEnCurso=(async()=>{
+    try{
+      const existe=await window._cqAvanceExisteBackupLiviano(todayKey);
+      if(!existe){
+        const snapshot=await loadAllForBackup();
+        if(!currentFirebaseModeOn()||backupDateKey()!==todayKey||window._auth?.currentUser!==usuario)return;
+        const payload=buildBackupPayload('auto',snapshot);
+        if(payload.dateKey!==todayKey||!backupHasData(payload))return;
+        const ref=window._doc(window._db,'avance_backups',todayKey);
+        const creado=await window._runTransaction(window._db,async tx=>{
+          // Si otro dispositivo lo creó durante la lectura, conservar su copia.
+          if((await tx.get(ref)).exists())return false;
+          tx.set(ref,payload);
+          return true;
+        });
+        if(creado)cleanupOldBackups();
+      }
+      cqAvanceBackupConfirmadoHoy=todayKey;
+      cqAvanceLocalSet('avance_last_auto_backup',todayKey);
+    }catch(e){console.warn('Daily backup error',e);}
+  })();
+  try{await cqAvanceBackupDiarioEnCurso;}
+  finally{cqAvanceBackupDiarioEnCurso=null;}
 }
 async function getBackupList(){
   if(!window._dbReady || !currentFirebaseModeOn()) return [];
-  const q = window._query(window._collection(window._db,'avance_backups'),window._orderBy('createdAt','desc'),window._limit(40));
-  const res = await window._getDocs(q);
-  const out = [];
-  res.forEach(docSnap => out.push({id:docSnap.id,...docSnap.data()}));
-  return out;
+  return window._cqAvanceListarBackupsLiviano();
 }
-function openBackupsModal(){document.getElementById('modal-backups').classList.add('open')}
-function closeBackupsModal(){document.getElementById('modal-backups').classList.remove('open')}
+function cqAvanceCanSeeBackups(){
+  const u=window._auth?.currentUser;
+  return Boolean(u?.uid)&&!document.documentElement.classList.contains('cq-employee-readonly-avances')&&
+    ['emilio@cqgerencia.com','juan@cqgerencia.com'].includes(String(u.email||'').toLowerCase());
+}
+function cqAvanceSyncBackupButton(){
+  const b=document.getElementById('cq-av-home-backups');
+  if(!b)return;
+  if(!b.dataset.cqRespaldosBound){
+    b.addEventListener('click',showBackups);
+    b.dataset.cqRespaldosBound='1';
+  }
+  b.hidden=!cqAvanceCanSeeBackups();
+}
+document.addEventListener('firebase-ready',cqAvanceSyncBackupButton);
+let cqAvanceBackupPanelToken=0;
+function openBackupsModal(){
+  const panel=document.getElementById('cq-av-backup-panel');
+  panel.hidden=false;
+  document.getElementById('cq-av-home-backups')?.setAttribute('aria-expanded','true');
+  panel.scrollIntoView?.({block:'nearest'});
+}
+function closeBackupsModal(){
+  ++cqAvanceBackupPanelToken;
+  document.getElementById('cq-av-backup-panel').hidden=true;
+  const button=document.getElementById('cq-av-home-backups');
+  button?.setAttribute('aria-expanded','false');
+  button?.focus({preventScroll:true});
+}
 async function showBackups(){
-  const box = document.getElementById('backups-list');
+  if(!cqAvanceCanSeeBackups())return;
+  const panel=document.getElementById('cq-av-backup-panel');
+  if(!panel.hidden){closeBackupsModal();return;}
+  const box=document.getElementById('backups-list');
+  const token=++cqAvanceBackupPanelToken;
+  box.textContent='Cargando respaldos…';
   openBackupsModal();
-  if(!window._dbReady || !currentFirebaseModeOn()){
-    box.innerHTML = '<div class="hint">Activá Firebase ON para ver backups.</div>';
+  if(!window._dbReady||!currentFirebaseModeOn()){
+    box.textContent='Activá Firebase ON para ver los respaldos.';
     return;
   }
-  box.innerHTML = '<div class="hint">Cargando backups...</div>';
   try{
-    const backups = await getBackupList();
-    if(!backups.length){
-      box.innerHTML = '<div class="hint">Todavía no hay backups guardados.</div>';
-      return;
-    }
-    box.innerHTML = `<table class="pagos-table"><thead><tr><th>Fecha</th><th>Tipo</th><th>Obras</th><th class="r">Acción</th></tr></thead><tbody>${backups.map(b=>`<tr><td class="mono">${new Date(b.createdAt||b.dateKey).toLocaleString('es-AR')}</td><td>${b.kind==='auto'?'Automático':'Manual'}</td><td>${(b.obrasConfig||[]).length}</td><td class="r"><button class="btn-sm" onclick="restoreBackup('${b.id}')">Restaurar</button></td></tr>`).join('')}</tbody></table>`;
+    const backups=await getBackupList();
+    if(token!==cqAvanceBackupPanelToken)return;
+    if(!cqAvanceCanSeeBackups()){closeBackupsModal();box.textContent='';return;}
+    if(!backups.length){box.textContent='Todavía no hay respaldos guardados.';return;}
+    box.innerHTML=`<table><thead><tr><th>Fecha</th><th>Tipo</th><th>Obras</th></tr></thead><tbody>${backups.map(b=>`<tr><td>${new Date(b.createdAt||b.dateKey).toLocaleString('es-AR')}</td><td>${b.kind==='auto'?'Automático':'Manual'}</td><td>${Number(b.cantidadObras)||0}</td></tr>`).join('')}</tbody></table>`;
   }catch(e){
     console.warn(e);
-    box.innerHTML = '<div class="hint">No se pudieron cargar los backups.</div>';
+    if(token===cqAvanceBackupPanelToken)box.textContent='No se pudieron cargar los respaldos.';
   }
 }
 async function restoreBackup(id){
@@ -8218,6 +8330,7 @@ function setHeaderForHome(){
 }
 function showHome(){
   try{ cqFlushAvancePersist(); }catch(e){}
+  cqAvanceSyncBackupButton();
   document.body.classList.remove('cq-obra-mode','cq-constructor-mode');
   currentObraTab='avances';
   currentScreen='home'; currentConstructorId=null;

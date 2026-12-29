@@ -4651,7 +4651,7 @@ html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
 <style id="cq-home-visible-style">
 #cqHomeVisible{position:fixed!important;top:max(8px,env(safe-area-inset-top))!important;left:auto!important;right:8px!important;bottom:auto!important;z-index:2147483647!important;display:flex!important;align-items:center!important;gap:6px!important;padding:8px 11px!important;border-radius:999px!important;background:#1C3D35!important;color:#fff!important;text-decoration:none!important;font:800 11px/1 Arial,Helvetica,sans-serif!important;box-shadow:0 4px 14px rgba(0,0,0,.24)!important;border:1px solid rgba(255,255,255,.25)!important}
 </style>
-<a id="cqHomeVisible" href="index.html" class="cq-header-home-house"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.8 12 3l9 7.8v9.7a.5.5 0 0 1-.5.5H15v-6H9v6H3.5a.5.5 0 0 1-.5-.5z"/></svg></a>
+<a class='cq-header-home-house' href='/' id='cqHomeVisible'><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.8 12 3l9 7.8v9.7a.5.5 0 0 1-.5.5H15v-6H9v6H3.5a.5.5 0 0 1-.5-.5z"/></svg></a>
 <button id="cqBackupVisible" type="button" aria-label="Backups" title="Backups"
  onclick="document.getElementById('cqModalBackupMateriales').classList.add('open')">
  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
@@ -4703,8 +4703,7 @@ html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
    var now=new Date(), day=fAR(), id;
    if(kind==='auto'){
     id='materiales_'+day;
-    var old=await window._getDoc(window._doc(window._db,C,id));
-    if(old.exists())return true;
+    if(await window.cqMatRespaldoExisteLiviano(id))return true;
    }else id=(kind==='pre_restore'?'pre_restore_':'manual_')+now.toISOString().replace(/[-:.TZ]/g,'').slice(0,14);
    var main=await window._getDoc(window._doc(window._db,MC,MD));
    if(!main.exists())throw Error('No existe Materiales remoto');
@@ -4814,18 +4813,14 @@ html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
     // actualización siguen disponibles mediante "Mostrar historial completo".
     var arr=[];
     if(incluirHistoricos){
-      var snap=await window._getDocs(window._collection(window._db,C));
-      snap.forEach(function(x){
-        if(x.id===I)return; // El índice no es una copia restaurable.
-        var d=x.data()||{};d.id=x.id;arr.push(d);
-      });
+      arr=await window.cqMatHistorialLiviano();
     }else{
       // Si las reglas antiguas no permiten leer el índice, volver al listado
       // original para no perder acceso a las copias en otro dispositivo.
       var indice;
       try{indice=await window._getDoc(window._doc(window._db,C,I));}
       catch(errIndice){
-        console.warn('Índice liviano no disponible: consultando historial original',errIndice);
+        console.warn('Índice liviano no disponible: consultando fechas del historial',errIndice);
         return render(true);
       }
       var entradas=indice.exists()?((indice.data()||{}).backups||{}):{};
@@ -4877,7 +4872,7 @@ html.cq-v9-catalogo-listo #cq-v9-catalogo-inicio {display:none!important;}
     }
    }catch(e){console.warn(e);box.innerHTML='<div class="empty">No se pudieron leer los backups.</div>'}
   }
-  async function openWork(){await save('auto');await render()}
+  async function openWork(){await render()}
  document.getElementById('cqBackupVisible').addEventListener('click',function(){setTimeout(openWork,0)});
  document.getElementById('cqBkManualMateriales').addEventListener('click',async function(){var x=await save('manual');alert(x?'Backup manual guardado.':'No se pudo guardar.');if(x)render()});
  document.addEventListener('firebase-ready',function(){setTimeout(function(){save('auto')},1200)});
@@ -14206,6 +14201,75 @@ import { getFirestore, doc, getDocFromServer } from "https://www.gstatic.com/fir
 const cfg={apiKey:"AIzaSyAf7vM8Og4jSe7QGHQUK-afvuXka9MCKU8",authDomain:"cq-mano-de-obra.firebaseapp.com",projectId:"cq-mano-de-obra",storageBucket:"cq-mano-de-obra.firebasestorage.app",messagingSenderId:"502127540211",appId:"1:502127540211:web:8daefc75bdaafad412c486"};
 const app=getApps().length?getApp():initializeApp(cfg);
 const auth=getAuth(app),db=getFirestore(app);
+  const cqMatBackupsRoot='projects/'+app.options.projectId+'/databases/(default)/documents';
+  const cqBackupsBase='https://firestore.googleapis.com/v1/'+cqMatBackupsRoot;
+  async function cqBackupsFetch(suffix, body, missingDocument=false, timeLimit=12000){
+    const user=auth.currentUser;
+    if(!user)throw new Error('Sesión de Firebase no disponible.');
+    const controller=new AbortController();
+    let timer;
+    const deadline=new Promise((_,reject)=>{
+      timer=setTimeout(()=>{controller.abort();reject(new Error('La consulta de respaldos excedió el tiempo de espera.'));},timeLimit);
+    });
+    try{
+      for(let attempt=0;attempt<2;attempt++){
+        const token=await Promise.race([user.getIdToken(attempt===1),deadline]);
+        if(auth.currentUser!==user||controller.signal.aborted)throw new Error('Sesión cambiada o consulta vencida.');
+        const headers={Authorization:'Bearer '+token};
+        if(body)headers['Content-Type']='application/json';
+        const res=await Promise.race([fetch(cqBackupsBase+suffix,{
+          method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,
+          signal:controller.signal,credentials:'omit',cache:'no-store',redirect:'error'
+        }),deadline]);
+        if(auth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+        if(res.status===401&&attempt===0)continue;
+        const data=await Promise.race([res.json(),deadline]);
+        if(auth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+        if(missingDocument&&res.status===404&&data?.error?.status==='NOT_FOUND')return null;
+        if(!res.ok)throw new Error('No se pudo consultar el historial ('+res.status+').');
+        return data;
+      }
+      throw new Error('No se pudo renovar la sesión.');
+    }finally{clearTimeout(timer);}
+  }
+
+  window.cqMatRespaldoExisteLiviano=async function(id){
+    if(!/^materiales_\d{4}-\d{2}-\d{2}$/.test(id))throw Error('Fecha de respaldo inválida.');
+    const path='/materiales_backups/'+encodeURIComponent(id);
+    const d=await cqBackupsFetch(path+'?mask.fieldPaths=createdAt',null,true);
+    if(d===null)return false;
+    if(d.name!==cqMatBackupsRoot+path)throw Error('Respuesta de respaldo inválida.');
+    return true;
+  };
+  window.cqMatHistorialLiviano=async function(){
+    const owner=auth.currentUser, end=Date.now()+12000;
+    const prefix=cqMatBackupsRoot+'/materiales_backups/';
+    const out=[], seen=new Set(), ids=new Set();
+    let page='';
+    do{
+      const left=end-Date.now();
+      if(!owner||auth.currentUser!==owner||left<=0)throw Error('El historial excedió el tiempo de espera.');
+      const q=new URLSearchParams({pageSize:'100'});
+      for(const field of ['createdAt','fecha','kind'])q.append('mask.fieldPaths',field);
+      if(page)q.set('pageToken',page);
+      const payload=await cqBackupsFetch('/materiales_backups?'+q.toString(),null,false,left);
+      if(!payload||typeof payload!=='object'||Array.isArray(payload)||!Array.isArray(payload.documents||[]))throw Error('Historial inválido.');
+      for(const doc of payload.documents||[]){
+        if(typeof doc?.name!=='string'||!doc.name.startsWith(prefix))throw Error('Ruta de respaldo inesperada.');
+        const id=doc.name.slice(prefix.length);
+        if(!id||id.includes('/')||ids.has(id))throw Error('Identificador de respaldo inesperado.');
+        ids.add(id);
+        if(id==='__indice_liviano_v1')continue;
+        const f=doc.fields||{}, field=k=>typeof f[k]?.stringValue==='string'?f[k].stringValue:'';
+        out.push({id,createdAt:field('createdAt'),fecha:field('fecha'),kind:field('kind')});
+      }
+      page=payload.nextPageToken||'';
+      if(typeof page!=='string'||(page&&seen.has(page)))throw Error('Paginación de respaldos inválida.');
+      if(page)seen.add(page);
+    }while(page);
+    return out;
+  };
+
 const CACHE_KEY="cq_auth_profile_1h", TTL=3600000;
 const map={"emilio@cqgerencia.com": "emilio", "juan@cqgerencia.com": "juan", "eugenia@cqoperaciones.com": "eugenia", "hebe@cqoperaciones.com": "hebe", "maximiliano@cqoperaciones.com": "maximiliano", "jose@cqoperaciones.com": "jose"};
 const box=document.getElementById("cq-access-total"),msg=document.getElementById("cq-access-total-msg"),back=document.getElementById("cq-access-total-back"),retry=document.getElementById("cq-access-total-retry");
@@ -22288,3 +22352,28 @@ html body .hdr .cq-aplus-tools #sync-status .dot{
   else listo();
 })();
 </script>
+
+<style id="cq-mat-historial-fechas-tablet">
+/* Las mismas fechas de Cargar en celular, sin achicar ni cambiar la grilla de tablet. */
+@media (min-width:721px) and (any-pointer:coarse){
+  html body #view-carga #carga-historial .cq-aplus-day{
+    display:block!important;background:#dce6ec!important;color:#3a596a!important;
+    font-size:13px!important;font-weight:800!important;padding:8px 10px!important;
+    white-space:nowrap!important;border-top:1px solid #d1dee6!important;
+  }
+  html body #view-carga #carga-historial .hist-fecha,
+  html body #view-carga #carga-historial .cq-aplus-hist-head>span:first-child{
+    display:none!important;
+  }
+  html body #view-carga #carga-historial .cq-aplus-hist-head,
+  html body #view-carga #carga-historial .hist-entry{
+    grid-template-columns:minmax(145px,3.3fr) minmax(85px,1.65fr) minmax(90px,1.5fr) minmax(45px,.65fr) minmax(64px,.85fr)!important;
+    grid-template-areas:"material obra origen cantidad acciones"!important;
+  }
+  html body #view-carga #carga-historial .cq-aplus-hist-head>span:nth-child(2){grid-area:material!important;}
+  html body #view-carga #carga-historial .cq-aplus-hist-head>span:nth-child(3){grid-area:obra!important;}
+  html body #view-carga #carga-historial .cq-aplus-hist-head>span:nth-child(4){grid-area:origen!important;}
+  html body #view-carga #carga-historial .cq-aplus-hist-head>span:nth-child(5){grid-area:cantidad!important;}
+  html body #view-carga #carga-historial .cq-aplus-hist-head>span:nth-child(6){grid-area:acciones!important;}
+}
+</style>

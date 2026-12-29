@@ -322,6 +322,90 @@ tr.subtotal td{background:#F7F6F3;font-weight:800;border-top:1px solid var(--san
   const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
   const db = getFirestore(app);
   const auth = getAuth(app);
+  const cqAcopioBackupsRoot='projects/'+app.options.projectId+'/databases/(default)/documents';
+  const cqBackupsBase='https://firestore.googleapis.com/v1/'+cqAcopioBackupsRoot;
+  async function cqBackupsFetch(suffix, body, missingDocument=false, timeLimit=12000){
+    const user=auth.currentUser;
+    if(!user)throw new Error('Sesión de Firebase no disponible.');
+    const controller=new AbortController();
+    let timer;
+    const deadline=new Promise((_,reject)=>{
+      timer=setTimeout(()=>{controller.abort();reject(new Error('La consulta de respaldos excedió el tiempo de espera.'));},timeLimit);
+    });
+    try{
+      for(let attempt=0;attempt<2;attempt++){
+        const token=await Promise.race([user.getIdToken(attempt===1),deadline]);
+        if(auth.currentUser!==user||controller.signal.aborted)throw new Error('Sesión cambiada o consulta vencida.');
+        const headers={Authorization:'Bearer '+token};
+        if(body)headers['Content-Type']='application/json';
+        const res=await Promise.race([fetch(cqBackupsBase+suffix,{
+          method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,
+          signal:controller.signal,credentials:'omit',cache:'no-store',redirect:'error'
+        }),deadline]);
+        if(auth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+        if(res.status===401&&attempt===0)continue;
+        const data=await Promise.race([res.json(),deadline]);
+        if(auth.currentUser!==user)throw new Error('La sesión cambió durante la consulta.');
+        if(missingDocument&&res.status===404&&data?.error?.status==='NOT_FOUND')return null;
+        if(!res.ok)throw new Error('No se pudo consultar el historial ('+res.status+').');
+        return data;
+      }
+      throw new Error('No se pudo renovar la sesión.');
+    }finally{clearTimeout(timer);}
+  }
+
+  window.cqAcopioRespaldoExistenteLiviano=async function(id){
+    if(!/^daily_\d{4}-\d{2}-\d{2}$/.test(id))throw Error('Fecha de respaldo inválida.');
+    const path='/acopio_backups/'+encodeURIComponent(id);
+    const d=await cqBackupsFetch(path+'?mask.fieldPaths=createdAt&mask.fieldPaths=fecha&mask.fieldPaths=tipo&mask.fieldPaths=sourceUpdatedAt',null,true);
+    if(d===null)return null;
+    if(d.name!==cqAcopioBackupsRoot+path)throw Error('Respuesta de respaldo inválida.');
+    return cqAcopioCamposBackup(d.fields||{});
+  };
+  function cqAcopioCamposBackup(fields){
+    const field=k=>typeof fields[k]?.stringValue==='string'?fields[k].stringValue:'';
+    return {createdAt:field('createdAt'),fecha:field('fecha'),tipo:field('tipo'),sourceUpdatedAt:field('sourceUpdatedAt')};
+  }
+  window.cqAcopioHistorialLiviano=async function(){
+    const owner=auth.currentUser, end=Date.now()+12000;
+    const prefix=cqAcopioBackupsRoot+'/acopio_backups/';
+    const out=[], seen=new Set(), ids=new Set();
+    let page='';
+    do{
+      const left=end-Date.now();
+      if(!owner||auth.currentUser!==owner||left<=0)throw Error('El historial excedió el tiempo de espera.');
+      const q=new URLSearchParams({pageSize:'100'});
+      for(const field of ['createdAt','fecha','tipo','sourceUpdatedAt','db.backups'])q.append('mask.fieldPaths',field);
+      if(page)q.set('pageToken',page);
+      const payload=await cqBackupsFetch('/acopio_backups?'+q.toString(),null,false,left);
+      if(!payload||typeof payload!=='object'||Array.isArray(payload)||!Array.isArray(payload.documents||[]))throw Error('Historial inválido.');
+      for(const doc of payload.documents||[]){
+        if(typeof doc?.name!=='string'||!doc.name.startsWith(prefix))throw Error('Ruta de respaldo inesperada.');
+        const id=doc.name.slice(prefix.length);
+        if(!id||id.includes('/')||ids.has(id)||id==='__proto__')throw Error('Identificador de respaldo inesperado.');
+        ids.add(id);
+        if(id==='__indice_liviano_cq_v1')continue;
+        const fields=doc.fields||{};
+        if(fields.db?.mapValue?.fields?.backups?.arrayValue){
+          out.push({id,...cqAcopioCamposBackup(fields)});
+        }else{
+          // Compatibilidad puntual: solo un formato antiguo sin la marca estándar.
+          const fallbackLeft=end-Date.now();
+          if(fallbackLeft<=0)throw Error('No se pudo verificar el historial antiguo.');
+          const legacy=await cqBackupsFetch('/acopio_backups/'+encodeURIComponent(id),null,true,fallbackLeft);
+          if(legacy===null)continue;
+          if(legacy.name!==doc.name)throw Error('Ruta de respaldo antiguo inesperada.');
+          if(legacy.fields?.db)out.push({id,...cqAcopioCamposBackup(legacy.fields)});
+        }
+      }
+      page=payload.nextPageToken||'';
+      if(typeof page!=='string'||(page&&seen.has(page)))throw Error('Paginación de respaldos inválida.');
+      if(page)seen.add(page);
+    }while(page);
+    return out;
+  };
+
+
 
   window._cqFirebase = { db, doc, setDoc, getDoc, getDocFromServer, getDocs, collection, onSnapshot, runTransaction, deleteDoc };
   window._cqFirebaseReady = false;
@@ -5018,7 +5102,7 @@ function maybeAutoBackup(){
 }
 const CQ_ACOPIO_BACKUP_COLLECTION='acopio_backups';
 // CQ 19/11/2026 · Indice liviano (en la MISMA coleccion; no exige reglas nuevas).
-// Nunca contiene el campo db de las copias. Si falla, se usa el historial original.
+// Nunca contiene el campo db de las copias. Si falta, se consultan sus metadatos.
 const CQ_ACOPIO_BACKUP_INDEX_ID='__indice_liviano_cq_v1';
 var cqAcopioIndiceEnConstruccion=null;
 function cqAcopioBackupIndiceRef(){
@@ -5062,14 +5146,9 @@ async function cqAsegurarIndiceBackups(forzar){
   if(cqAcopioIndiceEnConstruccion)return cqAcopioIndiceEnConstruccion;
   cqAcopioIndiceEnConstruccion=(async function(){
     var f=window._cqFirebase;
-    // Primera migracion solamente: lectura original completa, sin modificar ningun backup.
-    var snaps=await f.getDocs(f.collection(f.db,CQ_ACOPIO_BACKUP_COLLECTION));
+    var filas=await window.cqAcopioHistorialLiviano();
     var encontrados={};
-    snaps.forEach(function(x){
-      if(x.id===CQ_ACOPIO_BACKUP_INDEX_ID)return;
-      var d=x.data()||{};
-      if(d.db)encontrados[x.id]=cqAcopioBackupMeta(x.id,d);
-    });
+    filas.forEach(function(d){encontrados[d.id]=cqAcopioBackupMeta(d.id,d);});
     await f.runTransaction(f.db,async function(tx){
       var ref=cqAcopioBackupIndiceRef(),snap=await tx.get(ref);
       var actual=snap.exists()?(snap.data()||{}):{};
@@ -5126,9 +5205,9 @@ async function cqBackupDiarioDesdeRemoto(dbRemota,sourceUpdatedAt){
     try{indice=await cqLeerIndiceBackups();}catch(e){console.warn('Acopio: indice no disponible; verificando backup real',e);}
     if(indice&&indice.items&&indice.items[id])return;
     var ref=f.doc(f.db,CQ_ACOPIO_BACKUP_COLLECTION,id);
-    var existe=await f.getDoc(ref);
-    if(existe.exists()){
-      try{await cqRegistrarEnIndiceBackups(id,existe.data()||{});}catch(e){console.warn('Acopio: indice diario pendiente',e);}
+    var existe=await window.cqAcopioRespaldoExistenteLiviano(id);
+    if(existe!==null){
+      try{await cqRegistrarEnIndiceBackups(id,existe);}catch(e){console.warn('Acopio: indice diario pendiente',e);}
       return;
     }
     var data=sanitizeDB(JSON.parse(JSON.stringify(dbRemota)));data.backups=[];
@@ -5142,14 +5221,14 @@ async function cqLimpiarBackupsFirebase(){
   try{
     var f=window._cqFirebase;if(!f||!f.deleteDoc)return;
     var arr=[],indice=null;
-    try{indice=await cqAsegurarIndiceBackups();}catch(e){console.warn('Acopio: indice no disponible; usando lectura original',e);}
+    indice=await cqAsegurarIndiceBackups();
     if(indice&&indice.ready&&indice.items){
       Object.keys(indice.items).forEach(function(id){
         if(id.indexOf('pre_restore_')!==0)arr.push({id:id,createdAt:indice.items[id].createdAt||''});
       });
     }else{
-      var snaps=await f.getDocs(f.collection(f.db,CQ_ACOPIO_BACKUP_COLLECTION));
-      snaps.forEach(function(x){var d=x.data()||{};if(x.id!==CQ_ACOPIO_BACKUP_INDEX_ID&&d.db&&x.id.indexOf('pre_restore_')!==0)arr.push({id:x.id,createdAt:d.createdAt||''});});
+      // Sin un historial confirmado no se borra ninguna copia.
+      return;
     }
     arr.sort(function(a,b){return String(b.createdAt).localeCompare(String(a.createdAt));});
     var sobrantes=arr.slice(30),borrados=[];
@@ -5186,9 +5265,7 @@ async function renderBackups(){
         arr.push({id:id,tipo:d.tipo||'auto',createdAt:d.createdAt||'',fecha:d.fecha||'',sourceUpdatedAt:d.sourceUpdatedAt||''});
       });
     }else{
-      // Compatibilidad: sin indice o sin permisos, mantener el historial original.
-      var snaps=await f.getDocs(f.collection(f.db,CQ_ACOPIO_BACKUP_COLLECTION));
-      snaps.forEach(function(x){var d=x.data()||{};if(d.db)arr.push({id:x.id,tipo:d.tipo||'auto',createdAt:d.createdAt||'',fecha:d.fecha||'',sourceUpdatedAt:d.sourceUpdatedAt||''});});
+      arr=await window.cqAcopioHistorialLiviano();
     }
     arr.sort(function(a,b){return String(b.createdAt).localeCompare(String(a.createdAt));});
     if(!arr.length){el.innerHTML='<div class="empty">Todavía no hay backups en Firebase</div>';return;}
