@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="es-AR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow"><title>CQ · Tamaño de Materiales</title>
+<style>
+:root{font:16px system-ui;color:#173840;background:#eef4f5}body{margin:0;padding:1rem}main{max-width:36rem;margin:2rem auto;background:white;padding:clamp(1rem,4vw,2rem);border-radius:1.2rem;box-shadow:0 4px 24px #19394318}h1{margin:.3rem 0 .8rem}small{font-weight:700;letter-spacing:.12em;color:#0b7056}p{line-height:1.5}button{font:inherit;font-weight:700;background:#066a53;color:white;border:0;border-radius:.7rem;padding:.8rem 1rem}button:disabled{opacity:.6}a{color:#066a53}dl{display:grid;grid-template-columns:auto auto;gap:.7rem;padding:1rem;background:#eef4f5;border-radius:.7rem}dd{margin:0;text-align:right;font-weight:700}#status{min-height:1.5em}footer{font-size:.9rem}
+</style></head><body><main>
+<small>CQ DESARROLLOS · PRUEBA</small><h1>Tamaño de Materiales</h1>
+<p>Mide el documento principal de Materiales, no la memoria del navegador ni el tráfico mensual. Solo lectura.</p>
+<button type="button" disabled id="run">Medir Materiales</button>
+<p id="status" role="status">Comprobando sesión de Gerencia…</p>
+<section id="result" hidden aria-label="Resultado"><dl>
+<dt>Tamaño estimado</dt><dd id="size"></dd>
+<dt>Límite utilizado</dt><dd id="percent"></dd>
+<dt>Margen estimado</dt><dd id="margin"></dd>
+</dl><p id="largest"></p></section>
+<footer><a href="/">Volver al Inicio de Prueba</a> · <a href="https://firebase.google.com/docs/firestore/storage-size">Fórmula de Firestore</a></footer>
+</main>
+<script id="size-engine">
+const bytes=s=>new TextEncoder().encode(s).length;
+const stringSize=s=>bytes(s)+1;
+const nameSize=p=>p.split('/').reduce((sum,s)=>sum+stringSize(s),16);
+function fieldValue(v){
+  if('stringValue' in v)return stringSize(v.stringValue);
+  if('integerValue' in v||'doubleValue' in v||'timestampValue' in v)return 8;
+  if('booleanValue' in v||'nullValue' in v)return 1;
+  if('geoPointValue' in v)return 16;
+  if('bytesValue' in v)return atob(v.bytesValue).length;
+  if('referenceValue' in v){const s=v.referenceValue.split('/documents/')[1];if(!s)throw new Error('bad-reference');return nameSize(s);}
+  if('arrayValue' in v)return (v.arrayValue.values||[]).reduce((n,e)=>n+fieldValue(e),0);
+  if('mapValue' in v){
+    const f=v.mapValue.fields||{};
+    if(f.__type__?.stringValue==='__vector__' && f.value?.arrayValue)return (f.value.arrayValue.values||[]).length*8;
+    return 32+entriesSize(f).reduce((sum,[,n])=>sum+n,0);
+  }
+  throw new Error('unknown-type');
+}
+const entriesSize=f=>Object.entries(f).map(([name,value])=>[name,stringSize(name)+fieldValue(value)]);
+function measureDocument(body,path){
+  if(body.name?.split('/documents/')[1]!==path||!body.fields)throw new Error('wrong-document');
+  const fields=entriesSize(body.fields).sort((a,b)=>b[1]-a[1]);
+  const size=nameSize(path)+32+fields.reduce((sum,[,n])=>sum+n,0);
+  return {size,fields,percent:100*size/1048576,margin:1048576-size};
+}
+</script>
+<script type="module">
+const project='cq-mano-de-obra', path='materiales/data_planilla_exacta_v4';
+const onlyOrigin='https://prueba--cq-desarrollos.netlify.app';
+const cfg={apiKey:'AIzaSyAf7vM8Og4jSe7QGHQUK-afvuXka9MCKU8',authDomain:'cq-mano-de-obra.firebaseapp.com',projectId:'cq-mano-de-obra',storageBucket:'cq-mano-de-obra.firebasestorage.app',messagingSenderId:'502127540211',appId:'1:502127540211:web:8daefc75bdaafad412c486'};
+const allowed=new Set(['emilio@cqgerencia.com','juan@cqgerencia.com']);
+const el=id=>document.getElementById(id), status=el('status'), run=el('run'), result=el('result');
+const fmt=new Intl.NumberFormat('es-AR',{maximumFractionDigits:2});
+if(location.origin!==onlyOrigin){
+ status.textContent='Este archivo funciona solo si está publicado como página adicional en Prueba.';
+}else{
+ try{
+  const {initializeApp}=await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
+  const {getAuth,onAuthStateChanged}=await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js');
+  const auth=getAuth(initializeApp(cfg));
+  let running=false;
+  const permitted=u=>allowed.has(String(u?.email||'').toLowerCase());
+  onAuthStateChanged(auth,u=>{
+   run.disabled=running||!permitted(u);
+   if(!permitted(u))result.hidden=true;
+   status.textContent=permitted(u)?'Listo. Al tocar el botón se hará una sola lectura.':'Entrá a Inicio de Prueba con tu cuenta de Gerencia y volvé a abrir esta página.';
+  },()=>{status.textContent='No pude comprobar la sesión de Gerencia.';});
+  run.addEventListener('click',async()=>{
+   const user=auth.currentUser;
+   if(running||!permitted(user))return;
+   running=true;run.disabled=true;result.hidden=true;status.textContent='Midiendo…';
+   try{
+    const response=await fetch('https://firestore.googleapis.com/v1/projects/'+project+'/databases/(default)/documents/'+path,{
+     method:'GET',headers:{Authorization:'Bearer '+await user.getIdToken()},cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',
+     signal:AbortSignal.timeout(30000)
+    });
+    if(!response.ok)throw new Error('http-'+response.status);
+    const m=measureDocument(await response.json(),path);
+    if(auth.currentUser?.uid!==user.uid)return;
+    el('size').textContent=fmt.format(m.size/1024)+' KiB';
+    el('percent').textContent=fmt.format(m.percent)+' % de 1.024 KiB';
+    el('margin').textContent=m.margin<=0?'Sin margen según la estimación':fmt.format(m.margin/1024)+' KiB';
+    el('largest').textContent='Campo más pesado: '+m.fields[0][0]+' ('+fmt.format(m.fields[0][1]/1024)+' KiB estimados).';
+    result.hidden=false;status.textContent='Medición terminada. No se guardaron cambios.';
+   }catch(e){
+    status.textContent=e.message==='http-403'||e.message==='http-401'?'Firebase no autorizó esta lectura. Revisá la sesión en Inicio de Prueba.':'No se pudo completar la medición. No se guardaron cambios.';
+   }finally{running=false;run.disabled=!permitted(auth.currentUser);}
+  });
+ }catch{status.textContent='No se pudo cargar la sesión. Revisá la conexión y recargá la página.';}
+}
+</script></body></html>
