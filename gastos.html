@@ -19083,7 +19083,7 @@ function selectPicker(id){
  if(id===pickerChosen(role))return;
  if(role==='referencia')void changeRef(id);else if(id)void load(id);
 }
-function canSimulate(){return !!work&&loaded&&!busy&&!!selected}
+function canSimulate(){return !!work&&loaded&&!busy&&!!selected&&projectionTC()>0}
 const openedByProject=new Map();
 function openGroups(){if(!openedByProject.has(selected))openedByProject.set(selected,new Set());return openedByProject.get(selected)}
 const amount=v=>v==null?'—':Math.round(v).toLocaleString('es-AR');
@@ -19098,7 +19098,13 @@ const projectedClass=r=>comparison(r)==null?valueClass(r.projected):deltaClass(c
 function arrow(v){if(v==null)return '';const d=deltaDirection(v);return '<span class="pc-direction" aria-label="'+(d>0?'Por encima de la referencia':d<0?'Por debajo de la referencia':'En línea con la referencia')+'">'+(d>0?'↑':d<0?'↓':'=')+'</span>'}
 const deviation=v=>arrow(v)+signedAmount(v);
 const paint=(v,cl)=>'<span class="pc-value '+cl+'">'+v+'</span>';
-let latestRate=null,rateChecked=false,rateOrigin='Configuración de Gastos';
+// El dólar pendiente es un ajuste manual global de Proyección, no un TC histórico de Gastos.
+const projectionRateKey='cq_proyeccion_tc_manual_v1';
+function validProjectionRate(value){
+ const n=Number(value);return Number.isFinite(n)&&n>=0.01?n:0;
+}
+let manualProjectionRate=validProjectionRate(cqGastosLocalGet(projectionRateKey));
+const projectionTC=()=>manualProjectionRate;
 function validDay(raw){
  const day=String(raw||'').slice(0,10);
  if(!/^\d{4}-\d{2}-\d{2}$/.test(day))return null;
@@ -19106,40 +19112,6 @@ function validDay(raw){
  return Number.isFinite(d.getTime())&&d.toISOString().slice(0,10)===day?day:null;
 }
 function movementActive(g){return !!g&&g.activo!==false&&!g.deletedAt&&!g.cajaGerenciaBajaDefinitiva}
-function movementLoadTime(g){
- const ts=Date.parse(g.createdAt||'');
- if(Number.isFinite(ts))return ts;
- const id=String(g.id||'').match(/^([0-9]{13})(?:$|_)/);
- if(id)return Number(id[1]);
- const updated=Date.parse(g.updatedAt||'');
- if(Number.isFinite(updated))return updated;
- const d=validDay(g.fecha);return d?Date.parse(d+'T00:00:00Z'):0;
-}
-function latestFrom(sources){
- let out=null;
- for(const source of sources)for(const g of source?.gastos||[]){
-   if(!movementActive(g)||!(pos(g.tc)>0))continue;
-   const stamp=movementLoadTime(g);if(!stamp)continue;
-   if(!out||stamp>out.stamp)out={rate:pos(g.tc),stamp};
- }
- return out;
-}
-async function readLatestRate(){
- if(hasFirebase()&&window._getDocs&&window._collection){
-  try{
-   const snap=await window._getDocs(window._collection(window._db,'gastos'));
-   const sources=[];snap.forEach(d=>sources.push(migrateState(clone(d.data()))));
-   const value=latestFrom(sources);
-   return {value,origin:value?(snap.metadata?.fromCache?'Última carga · Caché Firebase':'Última carga de Gastos'):'Configuración de Gastos'};
-  }catch(e){/* lectura opcional: mantener la alternativa local */}
- }
- const sources=[];
- for(const o of config.obras||[]){try{const d=localRead(o.id);if(d)sources.push(d)}catch(e){}}
- const value=latestFrom(sources);
- return {value,origin:value?'Última carga disponible · Copia local':'Configuración de Gastos'};
-}
-const referenceTC=()=>latestRate?.rate||pos(getDefaultTC())||1400;
-const projectionTC=()=>pos(doc.tc)||referenceTC();
 // Íconos gráficos locales: ningún recurso externo ni acceso a datos.
 const pcIconPaths={
  projected:'<path d="M3 3v18h18"/><path d="m7 14 4-4 4 3 5-6"/><path d="M17 7h3v3"/>',
@@ -19952,15 +19924,15 @@ function ffBind(){
 function render(){
  if(!isActive())return;
  const arr=projects(), root=$('pc-content');if(!root)return;
- // TC de referencia de Gastos; el valor manual solo vive en simulaciones.
+ // Nunca se usa la última carga ni la configuración de Gastos para el saldo pendiente.
  tc=projectionTC();
+ const rateInput=$('pc-tc'),rateMode=$('pc-tc-mode');
+ if(document.activeElement!==rateInput)rateInput.value=tc||'';
+ rateInput.disabled=false;
+ rateMode.textContent=tc?'Fijado manualmente':'Ingresá el tipo de cambio';
+ rateMode.title=tc?'Guardado en este dispositivo para todas las obras. Solo cambia al editarlo.':'No se toma la cotización de los gastos.';
  pickerTrigger('obra',selected);pickerTrigger('referencia',reference);
- if(!arr.length){$('pc-obra').disabled=true;$('pc-referencia').disabled=true;$('pc-tc').value=tc;$('pc-tc-reference').textContent='$ '+referenceTC().toLocaleString('es-AR');$('pc-tc').disabled=true;$('pc-tc-reset').disabled=true;$('pc-tc-reset').hidden=true;root.innerHTML='<div class="pc-empty">No hay obras disponibles.</div>';return}
- const manual=pos(doc.tc)>0;
- if(document.activeElement!==$('pc-tc'))$('pc-tc').value=tc;
- $('pc-tc-reference').textContent='$ '+referenceTC().toLocaleString('es-AR',{maximumFractionDigits:2});
- $('pc-tc-mode').textContent=manual?'Manual · Solo sesión':(latestRate?.stamp?(rateOrigin.includes('Caché')?'Caché Firebase':rateOrigin.includes('Copia local')?'Copia local':rateOrigin==='Última carga de Gastos'?'Última carga':'Última disponible')+' · '+new Date(latestRate.stamp).toLocaleDateString('es-AR'):rateOrigin);$('pc-tc-mode').title=rateOrigin+(latestRate?.stamp?' · '+new Date(latestRate.stamp).toLocaleDateString('es-AR'):'');$('pc-tc-reset').hidden=!manual;
- $('pc-tc').disabled=busy||!canSimulate();$('pc-tc-reset').disabled=busy||!canSimulate()||!manual;
+ if(!arr.length){$('pc-obra').disabled=true;$('pc-referencia').disabled=true;root.innerHTML='<div class="pc-empty">No hay obras disponibles.</div>';return}
  $('pc-referencia').disabled=busy||!!doc.baseline||!refs(selected).length;$('pc-obra').disabled=busy;
  if($('pc-picker-dialog').open){if($('pc-'+pickerRole).disabled)$('pc-picker-dialog').close();else renderPicker();}
  $('pc-refresh').disabled=busy;$('pc-freeze').disabled=!canSimulate()||(!doc.baseline&&(!refWork||!reference));
@@ -19968,6 +19940,7 @@ function render(){
  projectionStorageStatus();
  $('pc-status').textContent=notice||(busy?'Actualizando datos…':doc.baseline?'Referencia fijada: '+label(doc.baseline.refId)+' · '+doc.baseline.date+' · TC inicial $ '+doc.baseline.tc.toLocaleString('es-AR'):'Elegí una obra comparable, terminada o en ejecución. Podés fijar la referencia únicamente para esta sesión.');
  if(!work){root.innerHTML='<div class="pc-empty">'+(busy?'Cargando obra…':'Seleccioná una obra.')+'</div>';return}
+ if(!tc){root.innerHTML='<div class="pc-empty">Ingresá el dólar manual para calcular la proyección.</div>';return}
  const partialRef=referenceInProgress(),closedPair=bothClosed()&&!partialRef,b=currentBase(),completed=projects().find(o=>o.id===selected)?.terminadaGastos===true;
  const rows=calculate(work,b,doc.overrides||{},tc,completed,showAll),t=totals(rows),hasBase=!!b,delta=hasBase?t.projected-t.initial:null,deltaPct=hasBase&&t.initial>0?delta/t.initial:null;
  const cards=[
@@ -20108,11 +20081,10 @@ function monthlyForecast(source,rows,completed,hasBase){
  const foot=(partialRef?'Con referencia en ejecución no se presume un plazo ni un patrón de pagos completo. Con plazo manual, se distribuyen uniformemente los saldos estimados entre los meses pendientes.':'Se distribuye el saldo de cada subrubro (incluida arquitectura) según las fechas de pago de la obra de referencia, descontando lo ya gastado y ajustando al plazo restante. Los importes sin patrón histórico se reparten entre los meses pendientes.')+' Las barras muestran los importes positivos; los créditos/devoluciones se reflejan en la tabla.'+(p.evenly>0?' Sin patrón de pagos: '+money(p.evenly)+'.':'')+(p.undatedCount?' '+p.undatedCount+' movimientos sin fecha quedan fuera del acumulado mensual.':'')+(first<displayFirst?' Se muestran los últimos 181 meses; el acumulado incluye los anteriores.':'')+(total.missing?' Hay subrubros sin estimación: la proyección es parcial.':'')+' Es una estimación de desembolsos, no un cronograma confirmado.';
  return '<div class="pc-forecast">'+controls+(warning?'<div class="pc-warning">'+esc(warning)+'</div>':'')+kpis+table+'<p class="pc-forecast-foot">'+esc(foot)+'</p></div>';
 }
-async function load(id,refreshRate=false){
+async function load(id){
  if(!projects().some(o=>o.id===id))return;
  cqGastosLocalSet(lastProjectionKey,id);
  const seq=++loadId;
- const ratePromise=refreshRate||!rateChecked?readLatestRate():null;
  selected=id;loaded=false;work=null;refWork=null;busy=true;dataOrigin='';referenceOrigin='';
  const saved=projectionRecord(id);doc={...(simulations.get(id)||{}),overrides:effectiveOverrides(id)};reference=doc.baseline?.refId||doc.refId||saved.refId||'';if(reference&&!refs(id).some(o=>o.id===reference))reference='';tc=projectionTC();notice='Leyendo datos de la obra…';render();
  const projectionPromise=readProjectionRemote(id);
@@ -20120,12 +20092,10 @@ async function load(id,refreshRate=false){
    const result=await loadWork(id);if(seq!==loadId)return;
    work=result.data;dataOrigin=result.origin;
    await projectionPromise;if(seq!==loadId)return;updateProjectionDoc(id);
-   if(ratePromise){const r=await ratePromise;if(seq!==loadId)return;latestRate=r.value;rateOrigin=r.origin;rateChecked=true;}
    if(reference&&!doc.baseline){
      try{const r=await loadWork(reference);if(seq!==loadId)return;refWork=r.data;referenceOrigin=r.origin;if(!refWork?.gastos?.length){refWork=null;referenceOrigin='Sin gastos de referencia';}}catch(e){if(seq!==loadId)return;referenceOrigin='No se pudo leer la referencia';}
    }
    if(doc.baseline)referenceOrigin=doc.baseline.origin||'Referencia en memoria';
-   if(rateOrigin!=='Última carga de Gastos'){const candidate=latestFrom([work,refWork]);if(candidate&&(!latestRate||candidate.stamp>latestRate.stamp)){latestRate=candidate;rateOrigin='Última carga disponible';}}
    loaded=true;notice=dataOrigin+' · Los gastos reales no se modifican.';
  }catch(e){if(seq!==loadId)return;notice='No se pudo obtener la obra. Actualizá cuando esté disponible.';}
  finally{if(seq===loadId){busy=false;render();void syncProjection(id);}}
@@ -20135,7 +20105,7 @@ async function changeRef(id){
  doc={...doc,refId:id};simulations.set(selected,doc);projectionRecord(selected).refId=id;persistProjection(selected);
  if(!id){notice='Seleccioná una referencia para calcular el costo pendiente.';render();return}
  busy=true;notice='Leyendo obra de referencia…';render();
- try{const result=await loadWork(id);refWork=result.data;referenceOrigin=result.origin;if(rateOrigin!=='Última carga de Gastos'){const candidate=latestFrom([refWork]);if(candidate&&(!latestRate||candidate.stamp>latestRate.stamp)){latestRate=candidate;rateOrigin='Última carga disponible';}}if(!refWork.gastos?.length){refWork=null;notice='La obra de referencia no tiene gastos disponibles.'}else notice='Referencia cargada · Los costos fijados se conservan por obra.';}
+ try{const result=await loadWork(id);refWork=result.data;referenceOrigin=result.origin;if(!refWork.gastos?.length){refWork=null;notice='La obra de referencia no tiene gastos disponibles.'}else notice='Referencia cargada · Los costos fijados se conservan por obra.';}
  catch{notice='No se pudo leer la obra de referencia.'}
  finally{busy=false;render()}
 }
@@ -20173,7 +20143,7 @@ function simulateAdjustment(){
  $('pc-edit-dialog').close();notice=val!=null||closed?'Costo de proyección actualizado':'Costo restablecido al cálculo automático';queueProjectionChange(selected,r,val,closed);
 }
 const view=$('view-proyeccion');
-view.innerHTML='<div class="pc-head"><div class="pc-head-top"><h2>Proyección de costos</h2><span class="pc-read-only" title="Las simulaciones se guardan por separado; los gastos originales no se modifican">Gastos: solo lectura</span></div><div class="pc-controls"><div class="pc-field pc-project-field pc-project-current"><label for="pc-obra">'+pcIcon('lote')+'<span>Obra a proyectar</span></label><button id="pc-obra" type="button" class="pc-project-picker" aria-haspopup="dialog" aria-controls="pc-picker-dialog" aria-expanded="false">Elegir obra</button></div><div class="pc-field pc-project-field pc-project-reference"><label for="pc-referencia">'+pcIcon('reference')+'<span>Obra de referencia</span></label><button id="pc-referencia" type="button" class="pc-project-picker" aria-haspopup="dialog" aria-controls="pc-picker-dialog" aria-expanded="false">Elegir referencia</button></div><div class="pc-head-actions"><button class="pc-btn" id="pc-refresh" title="Actualizar datos de la obra">↻ Actualizar</button><button class="pc-btn primary" id="pc-freeze" title="Fijar referencia solo para esta sesión">Fijar referencia</button></div></div><div class="pc-tc-line"><div class="pc-tc-edit"><label for="pc-tc" title="Tipo de cambio del saldo pendiente (ARS por U$S)">Dólar <small>saldo pendiente</small></label><input id="pc-tc" type="number" min="0.01" step="any" inputmode="decimal" aria-describedby="pc-tc-mode"></div><div class="pc-tc-reference"><span class="pc-rate-value">Ref. <strong id="pc-tc-reference"></strong></span><button type="button" class="pc-btn" id="pc-tc-reset" title="Usar el último tipo de cambio de Gastos">Restablecer</button><span id="pc-tc-mode"></span></div></div></div><div id="pc-save-status" class="pc-save-status" role="status" hidden></div><div id="pc-status" class="pc-status" role="status"></div><div id="pc-content"></div><dialog id="pc-picker-dialog" aria-labelledby="pc-picker-title"><div class="pc-picker-header"><div class="pc-picker-header-text"><h3 id="pc-picker-title">Elegir obra</h3><small>Todas las obras disponibles</small></div><button type="button" id="pc-picker-close" aria-label="Cerrar selector" autofocus>×</button></div><div class="pc-picker-controls"><label class="pc-picker-search-box" for="pc-picker-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="pc-picker-search" type="search" placeholder="Buscar lote o constructor" aria-label="Buscar obra por lote o constructor" autocomplete="off" spellcheck="false"></label><div id="pc-picker-filters" class="pc-picker-filters" role="group" aria-label="Filtrar por estado"></div><div class="pc-picker-count"><span id="pc-picker-count" role="status"></span><span id="pc-picker-current" class="pc-picker-current"></span></div></div><div id="pc-picker-list" class="pc-picker-list" aria-label="Obras disponibles"></div><div class="pc-picker-footer"><span>Seleccioná una obra para continuar</span><button type="button" id="pc-picker-clear" hidden>Quitar referencia</button></div></dialog><dialog id="pc-edit-dialog"><h3 id="pc-edit-name"></h3><div id="pc-edit-info" class="pc-note"></div><div class="pc-field"><label for="pc-edit-total">Costo total estimado (U$S)</label><input id="pc-edit-total" type="number" min="0" step="0.01"><div class="pc-note">Ingresá el costo total, no el saldo. Queda guardado por obra y subrubro. Vacío = cálculo automático; los gastos reales no cambian.</div></div><label><input id="pc-edit-closed" type="checkbox"> Cerrar subrubro al gasto real de hoy (sin pendiente)</label><div class="pc-actions"><button type="button" id="pc-edit-discard-conflict" class="pc-btn" hidden>Usar costo remoto</button><button type="button" id="pc-edit-reset" class="pc-btn" hidden>Restablecer</button><button id="pc-edit-cancel" class="pc-btn">Cancelar</button><button id="pc-edit-save" class="pc-btn primary" >Guardar costo</button></div></dialog>';
+view.innerHTML='<div class="pc-head"><div class="pc-head-top"><h2>Proyección de costos</h2><span class="pc-read-only" title="Las simulaciones se guardan por separado; los gastos originales no se modifican">Gastos: solo lectura</span></div><div class="pc-controls"><div class="pc-field pc-project-field pc-project-current"><label for="pc-obra">'+pcIcon('lote')+'<span>Obra a proyectar</span></label><button id="pc-obra" type="button" class="pc-project-picker" aria-haspopup="dialog" aria-controls="pc-picker-dialog" aria-expanded="false">Elegir obra</button></div><div class="pc-field pc-project-field pc-project-reference"><label for="pc-referencia">'+pcIcon('reference')+'<span>Obra de referencia</span></label><button id="pc-referencia" type="button" class="pc-project-picker" aria-haspopup="dialog" aria-controls="pc-picker-dialog" aria-expanded="false">Elegir referencia</button></div><div class="pc-head-actions"><button class="pc-btn" id="pc-refresh" title="Actualizar datos de la obra">↻ Actualizar</button><button class="pc-btn primary" id="pc-freeze" title="Fijar referencia solo para esta sesión">Fijar referencia</button></div></div><div class="pc-tc-line"><div class="pc-tc-edit"><label for="pc-tc" title="Tipo de cambio del saldo pendiente (ARS por U$S)">Dólar <small>saldo pendiente</small></label><input id="pc-tc" type="number" min="0.01" step="any" inputmode="decimal" placeholder="Ingresar" aria-describedby="pc-tc-mode"></div><div class="pc-tc-reference"><span id="pc-tc-mode" role="status"></span></div></div></div><div id="pc-save-status" class="pc-save-status" role="status" hidden></div><div id="pc-status" class="pc-status" role="status"></div><div id="pc-content"></div><dialog id="pc-picker-dialog" aria-labelledby="pc-picker-title"><div class="pc-picker-header"><div class="pc-picker-header-text"><h3 id="pc-picker-title">Elegir obra</h3><small>Todas las obras disponibles</small></div><button type="button" id="pc-picker-close" aria-label="Cerrar selector" autofocus>×</button></div><div class="pc-picker-controls"><label class="pc-picker-search-box" for="pc-picker-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input id="pc-picker-search" type="search" placeholder="Buscar lote o constructor" aria-label="Buscar obra por lote o constructor" autocomplete="off" spellcheck="false"></label><div id="pc-picker-filters" class="pc-picker-filters" role="group" aria-label="Filtrar por estado"></div><div class="pc-picker-count"><span id="pc-picker-count" role="status"></span><span id="pc-picker-current" class="pc-picker-current"></span></div></div><div id="pc-picker-list" class="pc-picker-list" aria-label="Obras disponibles"></div><div class="pc-picker-footer"><span>Seleccioná una obra para continuar</span><button type="button" id="pc-picker-clear" hidden>Quitar referencia</button></div></dialog><dialog id="pc-edit-dialog"><h3 id="pc-edit-name"></h3><div id="pc-edit-info" class="pc-note"></div><div class="pc-field"><label for="pc-edit-total">Costo total estimado (U$S)</label><input id="pc-edit-total" type="number" min="0" step="0.01"><div class="pc-note">Ingresá el costo total, no el saldo. Queda guardado por obra y subrubro. Vacío = cálculo automático; los gastos reales no cambian.</div></div><label><input id="pc-edit-closed" type="checkbox"> Cerrar subrubro al gasto real de hoy (sin pendiente)</label><div class="pc-actions"><button type="button" id="pc-edit-discard-conflict" class="pc-btn" hidden>Usar costo remoto</button><button type="button" id="pc-edit-reset" class="pc-btn" hidden>Restablecer</button><button id="pc-edit-cancel" class="pc-btn">Cancelar</button><button id="pc-edit-save" class="pc-btn primary" >Guardar costo</button></div></dialog>';
 $('pc-edit-cancel').onclick=()=>$('pc-edit-dialog').close();$('pc-edit-save').onclick=()=>simulateAdjustment();
 $('pc-edit-closed').onchange=()=>{const checked=$('pc-edit-closed').checked;if(checked)$('pc-edit-total').value='';$('pc-edit-total').disabled=checked};
 $('pc-edit-reset').onclick=()=>{if(!editing||!canSimulate())return;$('pc-edit-total').value='';$('pc-edit-closed').checked=false;$('pc-edit-total').disabled=false;simulateAdjustment()};
@@ -20194,12 +20164,26 @@ $('pc-picker-dialog').addEventListener('click',e=>{
  const box=e.target.getBoundingClientRect();
  if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)e.target.close();
 });
-$('pc-tc').onchange=e=>{if(!canSimulate()){e.target.value=projectionTC();return}const n=Number(e.target.value);if(!Number.isFinite(n)||n<=0){e.target.value=projectionTC();return}applySimulation({...doc,tc:n},'Tipo de cambio de proyección actualizado')};
+$('pc-tc').onchange=e=>{
+ const n=validProjectionRate(e.target.value);
+ if(!n){e.target.value=projectionTC()||'';return}
+ if(!cqGastosLocalSet(projectionRateKey,String(n))){
+  e.target.value=projectionTC()||'';
+  alert('No se pudo guardar el dólar de Proyección en este dispositivo. Se conserva el valor anterior.');
+  return;
+ }
+ manualProjectionRate=n;e.target.value=n;
+ notice='Dólar manual de Proyección guardado';render();
+};
+window.addEventListener('storage',e=>{
+ if(e.key!==projectionRateKey)return;
+ manualProjectionRate=validProjectionRate(e.newValue);
+ if(isActive())render();
+});
 $('pc-tc').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();e.target.blur()}};
-$('pc-tc-reset').onclick=()=>{if(!canSimulate())return;const n={...doc};delete n.tc;applySimulation(n,'Tipo de cambio de referencia restablecido')};
-$('pc-refresh').onclick=()=>void load(selected,true);
+$('pc-refresh').onclick=()=>void load(selected);
 $('pc-freeze').onclick=()=>freeze();
-window.cqOpenProyeccion=function(){const arr=projects();const id=preferredProjection(arr);if(!id){render();return;}if(!busy){void load(id,true);for(const o of arr)if(o.id!==id&&Object.keys(projectionRecord(o.id).pending).length)void syncProjection(o.id)}};
+window.cqOpenProyeccion=function(){const arr=projects();const id=preferredProjection(arr);if(!id){render();return;}if(!busy){void load(id);for(const o of arr)if(o.id!==id&&Object.keys(projectionRecord(o.id).pending).length)void syncProjection(o.id)}};
 window.cqRenderProyeccion=function(){if(isActive()&&!busy)render()};
 })();
 </script>
