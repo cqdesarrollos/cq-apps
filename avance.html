@@ -4474,7 +4474,7 @@ async function saveEditObra() {
         cqCreandoObra=false;
         document.getElementById('modal-obra').classList.remove('open');
         switchObra(newMeta.id);
-        recordMutationForHistory();
+        resetHistoryBase();
         markSaved();
         return true;
       }catch(e){
@@ -5449,6 +5449,7 @@ const cqRemoteObraBaselines = new Map();
 const cqObraWriteQueues = new Map();
 let cqRemoteConfigBaseline = null;
 let cqConfigWriteQueue = Promise.resolve();
+let cqHistoryPendingWrites=0;
 let cqSyncErrorText = '';
 let cqSaveErrorShown = false;
 function cqClone(x){return x===undefined?undefined:JSON.parse(JSON.stringify(x));}
@@ -5512,7 +5513,7 @@ function cqMergeConfig(base,desired,current){
   };
 }
 function cqFirebaseWriteAllowed(){
-  return !!(isFirebaseEnabled() && window._dbReady && firebaseInitialLoadDone && !cqSyncErrorText);
+  return !!(isFirebaseEnabled() && window._dbReady && firebaseInitialLoadDone && !cqSyncErrorText && !window._cqHistoryApplying);
 }
 function cqProtectWrite(reason){
   console.warn('Avances: guardado bloqueado hasta completar Firebase',reason);
@@ -5528,7 +5529,7 @@ function cqSaveFailed(error){
       (copiaLimitada?'\n\nLa copia local también puede estar incompleta. No cierres ni recargues hasta verificar el cambio o tomar nota de él.':'\n\nNo se reemplazaron los datos de otro dispositivo. Recargá Avances antes de volver a editar.'));
   }
   cqSyncErrorText=String(error?.message||error);
-  cqShowFirebaseGate();
+  refreshHistoryButtons();cqShowFirebaseGate();
 }
 function cqDiscardOldPending(){
   try{
@@ -5544,22 +5545,25 @@ function cqDiscardOldPending(){
   }catch(e){console.warn('No se pudieron aislar pendientes antiguos',e);return false;}
 }
 let cqAvancePendientesAntiguosAislados=cqDiscardOldPending();
-async function cqWriteConfigRemote(snapshot,token){
+async function cqWriteConfigRemote(snapshot,token,registrarHistorial=false){
   const desired=cqClone(snapshot);
+  cqHistoryPendingWrites++;refreshHistoryButtons();
   const task=cqConfigWriteQueue.then(async()=>{
     if(!cqFirebaseWriteAllowed()) throw new Error('Firebase todavía no terminó de cargar.');
     const base=cqClone(cqRemoteConfigBaseline);
     if(!base) throw new Error('Falta la configuración inicial de Firebase.');
     const ref=window._doc(window._db,'config','mano_obra_multiobra');
-    let saved;
+    let saved,anterior;
     await window._runTransaction(window._db,async tr=>{
       const snap=await tr.get(ref);
       if(!snap.exists()) throw new Error('El listado de obras no existe en Firebase.');
       const rem=snap.data();
+      anterior={obras:cqClone(rem.obras||[]),constructores:cqClone(rem.constructores||[])};
       saved=cqMergeConfig(base,desired,rem);
       tr.update(ref,{obras:saved.obras,constructores:saved.constructores});
     });
     cqRemoteConfigBaseline=cqClone(saved);
+    if(registrarHistorial)cqRecordConfirmedConfig(anterior,saved);
     cqAvanceConfirmarCopia('mano_obra_config');cqAvanceConfirmarCopia('mano_obra_constructores');
     cqScheduleAtrasosPublish();
     cqClearConfigDirtyIf(token);
@@ -5570,11 +5574,13 @@ async function cqWriteConfigRemote(snapshot,token){
           cqAvanceLocalSet('mano_obra_constructores',JSON.stringify(constructoresConfig));}catch(_){}
     }
   });
-  cqConfigWriteQueue=task.catch(()=>{});
-  return task;
+  const tracked=task.finally(()=>{cqHistoryPendingWrites--;refreshHistoryButtons();});
+  cqConfigWriteQueue=tracked.catch(()=>{});
+  return tracked;
 }
-async function cqWriteObraRemote(id,snapshot,token){
+async function cqWriteObraRemote(id,snapshot,token,registrarHistorial=false){
   const desired=cqClone(snapshot);
+  cqHistoryPendingWrites++;refreshHistoryButtons();
   const prev=cqObraWriteQueues.get(id)||Promise.resolve();
   const task=prev.then(async()=>{
     if(!cqFirebaseWriteAllowed()) throw new Error('Firebase todavía no terminó de cargar.');
@@ -5583,16 +5589,18 @@ async function cqWriteObraRemote(id,snapshot,token){
     if(base===null&&cqAvanceCopiasProtegidas.has('mano_obra_'+id))
       throw new Error('La copia local de esta obra es incompatible y no hay un documento confirmado en Firebase. No se enviará una plantilla provisional.');
     const ref=window._doc(window._db,'obras',id);
-    let saved;
+    let saved,anterior;
     await window._runTransaction(window._db,async tr=>{
       const snap=await tr.get(ref);
       const rem=snap.exists()?snap.data():null;
+      anterior=cqClone(rem);
       if(base===null && rem!==null)
         throw new Error('La obra '+id+' ya fue creada en otra sesión.');
       saved=cqThreeWay(base||{},desired,rem||{},'obra '+id);
       tr.set(ref,saved);
     });
     cqRemoteObraBaselines.set(id,cqClone(saved));
+    if(registrarHistorial)cqRecordConfirmedObra(id,anterior,saved);
     cqAvanceConfirmarCopia('mano_obra_'+id);
     if(obrasConfig[0]?.id===id)cqAvanceConfirmarCopia('simon_state');
     cqScheduleAtrasosPublish(id);
@@ -5610,8 +5618,9 @@ async function cqWriteObraRemote(id,snapshot,token){
       }catch(e){console.info('Los cambios posteriores siguen pendientes',id,e.message);}
     }
   });
-  cqObraWriteQueues.set(id,task.catch(()=>{}));
-  return task;
+  const tracked=task.finally(()=>{cqHistoryPendingWrites--;refreshHistoryButtons();});
+  cqObraWriteQueues.set(id,tracked.catch(()=>{}));
+  return tracked;
 }
 // CREACIÓN ATÓMICA: alta en el listado + estado/cronograma de la obra en
 // una única transacción. No depende de una baseline de obra inexistente.
@@ -5700,6 +5709,7 @@ function toggleFirebaseMode(){
     const ok = confirm('¿Activar MODO PRUEBA?\n\nDesde ahora este archivo NO leerá ni guardará en Firebase. Los cambios quedarán solo en este dispositivo.');
     if(!ok) return;
     firebaseModeEnabled = false;
+    resetHistoryBase();
     const modoGuardado=cqAvanceLocalSet('mano_obra_firebase_mode','off');
     updateFirebaseModeUI();
     alert(modoGuardado?'Modo prueba activado. Podés modificar sin afectar Firebase ni el archivo real.':'Modo prueba activado sólo en esta sesión: no se pudo recordar OFF. No recargues si querés mantener el modo prueba.');
@@ -5745,10 +5755,15 @@ function snapshotApp(){
 function snapshotString(snap){ return JSON.stringify(snap); }
 function refreshHistoryButtons(){
   const u=document.getElementById('undo-btn'), r=document.getElementById('redo-btn'), b=document.getElementById('restore-btn');
-  if(u) u.disabled = undoStack.length === 0;
-  if(r) r.disabled = redoStack.length === 0;
+  const espera=isFirebaseEnabled() && (!firebaseInitialLoadDone || !!cqSyncErrorText || !!window._cqHistoryApplying || cqHistoryPendingWrites>0 || _cqAvancePersistDirty);
+  if(u) u.disabled = espera || undoStack.length === 0;
+  if(r) r.disabled = espera || redoStack.length === 0;
   // Restaurar vuelve al punto manual si existe; si no, al estado inicial de cuando se abrió el archivo.
-  if(b) b.disabled = !(manualRestorePoint || sessionStartSnapshot);
+  if(b){
+    // Restaurar una instantánea global no es una operación segura en Firebase.
+    b.disabled=isFirebaseEnabled() || !(manualRestorePoint || sessionStartSnapshot);
+    b.title=isFirebaseEnabled()?'Restauración global deshabilitada en Firebase; usá Respaldos':'Restaurar';
+  }
 }
 function resetHistoryBase(){
   lastCommittedSnapshot = snapshotApp();
@@ -5761,6 +5776,7 @@ function resetHistoryBase(){
 function recordMutationForHistory(){
   if(suppressHistory) return;
   const current = snapshotApp();
+  if(isFirebaseEnabled()) return; // Sólo registrar escrituras confirmadas en Firebase.
   if(!lastCommittedSnapshot){ lastCommittedSnapshot = current; refreshHistoryButtons(); return; }
   if(snapshotString(current) === snapshotString(lastCommittedSnapshot)) return;
   undoStack.push(lastCommittedSnapshot);
@@ -5774,7 +5790,7 @@ function recordMutationForHistory(){
 // bloqueaba el hilo principal en tablet. Acá se conserva el mismo undo/redo, pero
 // sólo se clona el estado de la obra que realmente cambió.
 function recordCurrentObraMutationForHistory(){
-  if(suppressHistory) return;
+  if(suppressHistory || isFirebaseEnabled()) return;
   if(!lastCommittedSnapshot){
     lastCommittedSnapshot = snapshotApp();
     refreshHistoryButtons();
@@ -5787,8 +5803,8 @@ function recordCurrentObraMutationForHistory(){
   try{ prevStateJson=JSON.stringify(prevState==null?null:prevState); }catch(e){ prevStateJson='__err__'; }
   if(currentStateJson && currentStateJson===prevStateJson) return;
 
-  undoStack.push(lastCommittedSnapshot);
-  if(undoStack.length > HISTORY_LIMIT) undoStack.shift();
+  const before=lastCommittedSnapshot;
+  undoStack.push(before);
   redoStack = [];
 
   const nextEstados={...(lastCommittedSnapshot.estadosObras||{})};
@@ -5801,10 +5817,117 @@ function recordCurrentObraMutationForHistory(){
     currentScreen,
     currentConstructorId
   };
+  if(undoStack.length > HISTORY_LIMIT) undoStack.shift();
   refreshHistoryButtons();
 }
 
+// Sólo una escritura confirmada genera una entrada, a partir de la versión
+// que leyó la transacción (incluyendo cambios ajenos que ya existían).
+function cqRecordConfirmedEntry(before,after){
+  if(!isFirebaseEnabled() || !firebaseInitialLoadDone || suppressHistory || cqSame(before,after))return;
+  undoStack.push({online:true,before,after});
+  if(undoStack.length>HISTORY_LIMIT)undoStack.shift();
+  redoStack=[];refreshHistoryButtons();
+}
+function cqRecordConfirmedObra(id,anterior,saved){
+  if(!anterior || !saved){resetHistoryBase();return;}
+  const a=cqClone(anterior),b=cqClone(saved);
+  delete a._cqUpdatedAt;delete b._cqUpdatedAt;
+  cqRecordConfirmedEntry({estadosObras:{[id]:a}},{estadosObras:{[id]:b}});
+}
+function cqRecordConfirmedConfig(anterior,saved){
+  const ids=x=>(x||[]).map(o=>o.id).sort();
+  if(!cqSame(ids(anterior.obras),ids(saved.obras))||
+     !cqSame(ids(anterior.constructores),ids(saved.constructores))){
+    resetHistoryBase();return; // altas/bajas por sus controles específicos
+  }
+  cqRecordConfirmedEntry(
+    {obrasConfig:cqClone(anterior.obras),constructoresConfig:cqClone(anterior.constructores)},
+    {obrasConfig:cqClone(saved.obras),constructoresConfig:cqClone(saved.constructores)});
+}
+// Firebase: una entrada contiene sólo la diferencia de la acción local.
+// Nunca enviar la instantánea global de una sesión, ni siquiera al restaurar.
+async function cqApplyOnlineHistory(entry,reverse){
+  if(!entry?.online || !cqFirebaseWriteAllowed() || window._cqHistoryApplying || cqHistoryPendingWrites>0 || _cqAvancePersistDirty)return false;
+  const from=reverse?entry.after:entry.before;
+  const to=reverse?entry.before:entry.after;
+  const ids=[...new Set([...Object.keys(from.estadosObras||{}),...Object.keys(to.estadosObras||{})])]
+    .filter(id=>!cqSame(from.estadosObras?.[id],to.estadosObras?.[id]));
+  const cfgChanged=!cqSame(from.obrasConfig,to.obrasConfig)||!cqSame(from.constructoresConfig,to.constructoresConfig);
+  if(!ids.length&&!cfgChanged)return true;
+  if(ids.length+(cfgChanged?1:0)!==1)return false;
+  if(ids.some(id=>!from.estadosObras[id]||!to.estadosObras[id])){alert('Para altas y bajas usá Administrar obras. No se modificó Firebase.');return false;}
+  window._cqHistoryApplying=true;refreshHistoryButtons();cqShowFirebaseGate();markSaving();
+  try{
+    await Promise.all([cqConfigWriteQueue,...cqObraWriteQueues.values()]);
+    if(cqSyncErrorText||!firebaseInitialLoadDone)throw new Error('Hay un cambio sin confirmar. Recargá primero Firebase.');
+    const refs=ids.map(id=>window._doc(window._db,'obras',id));
+    const cfgDocRef=window._doc(window._db,'config','mano_obra_multiobra');
+    const cfgRef=cfgChanged?cfgDocRef:null;
+    let result;
+    await window._runTransaction(window._db,async tr=>{
+      const snaps=await Promise.all([...refs.map(r=>tr.get(r)),tr.get(cfgDocRef)]);
+      if(snaps.some(x=>!x.exists()))throw new Error('Una obra dejó de existir. No se aplicó el cambio.');
+      const currentConfig=snaps[ids.length].data();
+      if(ids.some(id=>!currentConfig.obras?.some(o=>o.id===id)))throw new Error('La obra ya no está en el listado. No se aplicó el cambio.');
+      const values=ids.map((id,i)=>{
+        const before=cqClone(from.estadosObras[id]),after=cqClone(to.estadosObras[id]),current=snaps[i].data();
+        // La marca temporal interna nunca es una edición a deshacer.
+        delete before._cqUpdatedAt;delete after._cqUpdatedAt;
+        const merged=cqThreeWay(before,after,current,'historial '+id);
+        // Impedir incluso en el cliente una regresión que vacíe varios certificados.
+        if(Array.isArray(current.certificados)&&current.certificados.length>=2&&
+          (!Array.isArray(merged.certificados)||merged.certificados.length===0))
+          throw new Error('No se puede eliminar todo el historial de una obra con Deshacer.');
+        merged._cqUpdatedAt=Date.now();return merged;
+      });
+      const cfg=cfgRef?cqMergeConfig(
+        {obras:from.obrasConfig,constructores:from.constructoresConfig},
+        {obras:to.obrasConfig,constructores:to.constructoresConfig},
+        currentConfig):null;
+      // Todas las lecturas se completaron: sólo documentos realmente modificados.
+      ids.forEach((id,i)=>tr.set(refs[i],values[i]));
+      if(cfgRef)tr.update(cfgRef,cfg);
+      result={values,cfg};
+    });
+    if(result.cfg){
+      obrasConfig=cqClone(result.cfg.obras);constructoresConfig=cqClone(result.cfg.constructores);
+      cqRemoteConfigBaseline=cqClone(result.cfg);
+      normalizeConstructoresConfig();normalizeObrasConfig();
+      cqAvanceLocalSet('mano_obra_config',JSON.stringify(obrasConfig));
+      cqAvanceLocalSet('mano_obra_constructores',JSON.stringify(constructoresConfig));
+    }
+    ids.forEach((id,i)=>{
+      const raw=result.values[i],meta=obrasConfig.find(o=>o.id===id);
+      cqRemoteObraBaselines.set(id,cqClone(raw));
+      estadosObras[id]=normalizeState(raw,meta);
+      cqAvanceConfirmarCopia('mano_obra_'+id);
+      cqAvanceLocalSet('mano_obra_'+id,JSON.stringify(estadosObras[id]));
+      if(obrasConfig[0]?.id===id)cqAvanceLocalSet('simon_state',JSON.stringify(estadosObras[id]));
+    });
+    if(!obrasConfig.find(o=>o.id===curObraId))curObraId=obrasConfig[0]?.id;
+    state=estadosObras[curObraId]||state;
+    cqRefreshVisibleAfterRemote('');
+    lastCommittedSnapshot=snapshotApp();
+    markSaved();return true;
+  }catch(e){
+    console.warn('Historial seguro: operación no confirmada',e);markError();
+    // Ante desconexión o respuesta incierta, no repetir ni seguir editando
+    // hasta volver a leer el estado real.
+    cqSyncErrorText=String(e?.message||e);
+    alert('El cambio de historial no se confirmó. Recargá Firebase para verificarlo. '+cqSyncErrorText);
+    return false;
+  }finally{
+    window._cqHistoryApplying=false;refreshHistoryButtons();cqShowFirebaseGate();
+    if(!cqSyncErrorText)cqScheduleAtrasosPublish();
+  }
+}
+
 function applySnapshot(snap, writeFirebase=true){
+  if(isFirebaseEnabled()){
+    console.warn('Instantánea global bloqueada en modo Firebase');
+    return false;
+  }
   if(!snap) return false;
   blockFirebaseHistoryRead(20000);
   suppressHistory = true;
@@ -5842,8 +5965,13 @@ function applySnapshot(snap, writeFirebase=true){
   suppressHistory = false;
   return true;
 }
-function undoChange(){
+async function undoChange(){
   if(!undoStack.length) return;
+  if(isFirebaseEnabled()){
+    const entry=undoStack[undoStack.length-1];
+    if(await cqApplyOnlineHistory(entry,true)){undoStack.pop();redoStack.push(entry);refreshHistoryButtons();}
+    return;
+  }
   const current = snapshotApp();
   redoStack.push(current);
   const prev = undoStack.pop();
@@ -5851,8 +5979,13 @@ function undoChange(){
   lastCommittedSnapshot = snapshotApp();
   refreshHistoryButtons();
 }
-function redoChange(){
+async function redoChange(){
   if(!redoStack.length) return;
+  if(isFirebaseEnabled()){
+    const entry=redoStack[redoStack.length-1];
+    if(await cqApplyOnlineHistory(entry,false)){redoStack.pop();undoStack.push(entry);refreshHistoryButtons();}
+    return;
+  }
   undoStack.push(snapshotApp());
   if(undoStack.length > HISTORY_LIMIT) undoStack.shift();
   const next = redoStack.pop();
@@ -5866,6 +5999,7 @@ function createRestorePoint(){
   alert('Punto de restauración creado. Desde ahora, Restaurar vuelve a este punto.');
 }
 function restoreManualPoint(){
+  if(isFirebaseEnabled()){alert('Para recuperación global usá Respaldos y verificá los cambios antes de restaurar.');return;}
   const target = manualRestorePoint || sessionStartSnapshot;
   if(!target) return;
   const msg = manualRestorePoint
@@ -5893,7 +6027,7 @@ function persistConfig(){
   if(isFirebaseEnabled() && window._dbReady) {
     markSaving();
     const snapshot={obras:obrasConfig,constructores:constructoresConfig};
-    cqWriteConfigRemote(snapshot,token)
+    cqWriteConfigRemote(snapshot,token,true)
       .then(markSaved)
       .catch(cqSaveFailed);
   } else if(localOk&&consOk) {
@@ -5937,7 +6071,7 @@ function persist() {
   if(isFirebaseEnabled() && window._dbReady) {
     markSaving();
     const snapshot=JSON.parse(JSON.stringify(state));
-    cqWriteObraRemote(id,snapshot,token)
+    cqWriteObraRemote(id,snapshot,token,true)
       .then(markSaved)
       .catch(cqSaveFailed);
   } else if(localOk) {
@@ -6205,6 +6339,7 @@ function cqScheduleAvancePersist(delay=750){
   _cqLocallyTouchedObras.add(curObraId);
   estadosObras[curObraId]=state;
   _cqAvancePersistDirty=true;
+  refreshHistoryButtons();
   if(cqAvanceFallosLocales.size)cqAvanceMostrarMemoria();
   if(_cqAvancePersistTimer) clearTimeout(_cqAvancePersistTimer);
   _cqAvancePersistTimer=setTimeout(()=>{
@@ -6217,6 +6352,7 @@ function cqFlushAvancePersist(){
   if(!_cqAvancePersistDirty) return;
   _cqAvancePersistDirty=false;
   persist();
+  refreshHistoryButtons();
 }
 function cqScheduleAvanceSummary(snum,delay=35){
   _cqAvanceSummaryWeek=snum;
@@ -9569,6 +9705,8 @@ function cqStartBackgroundFullSync(skipId){
       state=estadosObras[curObraId] || state;
       firebaseInitialLoadDone=true;
       cqSyncErrorText='';
+      // La primera entrada válida del historial sólo nace tras leer todas las obras.
+      resetHistoryBase();
       cqShowFirebaseGate();
       ensureDailyBackup();
 
@@ -9691,13 +9829,17 @@ async function initApp() {
 function cqShowFirebaseGate(){
   const gate=document.getElementById('cq-verificacion-firebase');
   if(!gate) return;
-  const needed=isFirebaseEnabled() && (!firebaseInitialLoadDone || !!cqSyncErrorText);
+  const needed=isFirebaseEnabled() && (!firebaseInitialLoadDone || !!cqSyncErrorText || !!window._cqHistoryApplying);
   gate.style.display=needed?'flex':'none';
   if(!needed) return;
   const title=document.getElementById('cq-verificacion-titulo');
   const detail=document.getElementById('cq-verificacion-detalle');
   const retry=document.getElementById('cq-verificacion-reintentar');
-  if(cqSyncErrorText){
+  if(window._cqHistoryApplying){
+    title.textContent='Confirmando cambio en Firebase…';
+    detail.textContent='Esperá a que se confirme el cambio de historial.';
+    retry.style.display='none';
+  }else if(cqSyncErrorText){
     title.textContent='No se guardará información desactualizada';
     detail.textContent=cqSyncErrorText+' — Cerrá las otras sesiones si están editando y recargá desde Firebase.';
     retry.style.display='block';
